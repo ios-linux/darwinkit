@@ -730,7 +730,8 @@ impl Generator {
             let l = join(&self.out_dir, link);
             mkdirs(dirname(&l))?;
             if !lexists(&l) {
-                std::os::unix::fs::symlink(relpath(&self.proj(dest), dirname(&l)), &l).with_context(|| format!("linking {l}"))?;
+                let target = relpath(&self.proj(dest), dirname(&l));
+                crate::platform::symlink_auto(Path::new(&target), Path::new(&l)).with_context(|| format!("linking {l}"))?;
             }
         }
         Ok(())
@@ -739,7 +740,8 @@ impl Generator {
     fn link(&self, src: &str, name: &str) -> Result<()> {
         let l = join(&self.out_dir, name);
         if !lexists(&l) {
-            std::os::unix::fs::symlink(relpath(src, &self.out_dir), &l).with_context(|| format!("linking {l}"))?;
+            let target = relpath(src, &self.out_dir);
+            crate::platform::symlink_auto(Path::new(&target), Path::new(&l)).with_context(|| format!("linking {l}"))?;
         }
         Ok(())
     }
@@ -990,7 +992,7 @@ pub fn plist_xml(d: &Dictionary) -> Result<String> {
     Ok(String::from_utf8(b)?.replace("&apos;", "'").replace("&quot;", "\"") + "\n")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 #[cfg(test)]

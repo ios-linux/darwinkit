@@ -5,11 +5,23 @@ PackageLocale: en-US
 Publisher: ios-linux
 PublisherUrl: https://github.com/ios-linux/darwinkit
 PublisherSupportUrl: https://github.com/ios-linux/darwinkit/issues
+Author: ios-linux contributors
 PackageName: darwinkit
 PackageUrl: https://github.com/ios-linux/darwinkit
 License: GPL-3.0-or-later
 LicenseUrl: https://github.com/ios-linux/darwinkit/blob/main/LICENSE
+Copyright: Copyright (c) ios-linux contributors
 ShortDescription: Build, test, sign, package, notarize, and run iOS & macOS apps natively on Linux and Windows without macOS hardware.
+Description: >-
+  DarwinKit (ios-linux/darwinkit) provides native Windows & Linux Apple cross-compilation,
+  signing, UDIF DMG / BOM PKG packaging, notarization, native Win32/DXGI iOS Simulator viewing,
+  and WHPX/WSL2 simulator runtime tooling without macOS hardware.
+ReleaseNotesUrl: https://github.com/ios-linux/darwinkit/releases/tag/v1.2.6
+Documentations:
+  - DocumentLabel: Windows Architecture & Workstation Guide
+    DocumentUrl: https://github.com/ios-linux/darwinkit/blob/main/docs/WINDOWS_ARCHITECTURE.md
+  - DocumentLabel: Code Signing Policy
+    DocumentUrl: https://github.com/ios-linux/darwinkit/blob/main/docs/CODE_SIGNING_POLICY.md
 Tags:
   - ios
   - macos

@@ -2,7 +2,10 @@
   "version": "1.2.6",
   "description": "Build, test, sign, package, notarize, and run iOS & macOS apps natively on Windows without macOS hardware.",
   "homepage": "https://github.com/ios-linux/darwinkit",
-  "license": "GPL-3.0-or-later",
+  "license": {
+    "identifier": "GPL-3.0-or-later",
+    "url": "https://github.com/ios-linux/darwinkit/blob/main/LICENSE"
+  },
   "architecture": {
     "64bit": {
       "url": "https://github.com/ios-linux/darwinkit/releases/download/v1.2.6/darwinkit-1.2.6-windows-x86_64.zip",
@@ -32,7 +35,7 @@
     }
   },
   "notes": [
-    "Run `darwinkit doctor` to verify Windows build, Vulkan GPU, WHPX/WSL2, and optional Defender exclusions.",
+    "Run `darwinkit doctor` to verify Windows build, ReFS Dev Drive CoW, Vulkan GPU, WHPX/WSL2, and optional Defender exclusions.",
     "Run `darwinkit setup --macos --ios --kmp --simulator` to provision local toolchains in %LOCALAPPDATA%\\darwinkit."
   ]
 }

@@ -1,0 +1,23 @@
+pkgbase = darwinkit-bin
+	pkgdesc = Build, test, sign, package, notarize, and run iOS & macOS apps on Linux without macOS hardware
+	pkgver = 1.2.6
+	pkgrel = 1
+	url = https://github.com/ios-linux/darwinkit
+	arch = x86_64
+	license = GPL-3.0-or-later
+	depends = fuse2
+	depends = glibc
+	depends = zlib
+	optdepends = vulkan-icd-loader: hardware Vulkan GPU offload for iOS Simulator
+	optdepends = usbmuxd: physical iPhone USB installation
+	provides = darwinkit
+	provides = x86sim
+	provides = xtool
+	conflicts = darwinkit
+	noextract = darwinkit-1.2.6-x86_64.AppImage
+	options = !strip
+	options = !debug
+	source = darwinkit-1.2.6-x86_64.AppImage::https://github.com/ios-linux/darwinkit/releases/download/v1.2.6/darwinkit-1.2.6-x86_64.AppImage
+	sha256sums = 51436637dd8a847eedb2cfaa566b9da6fa26f3648dd79321f8affd10b47c3523
+
+pkgname = darwinkit-bin

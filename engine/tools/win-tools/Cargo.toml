@@ -1,0 +1,24 @@
+[package]
+name = "darwinkit-win-tools"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Native zero-dependency Windows-compatible protocol shims for OpenAppleMacrosServer and SWBBuildService"
+
+[lib]
+name = "darwinkit_win_tools"
+path = "src/lib.rs"
+
+[[bin]]
+name = "OpenAppleMacrosServer"
+path = "src/bin/open_apple_macros_server.rs"
+
+[[bin]]
+name = "SWBBuildService"
+path = "src/bin/swb_build_service.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

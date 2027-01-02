@@ -1,0 +1,52 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+# Template for automated WinGet release submission (supports x64 + arm64 Windows bundles).
+PackageIdentifier: ios-linux.darwinkit
+PackageVersion: __VERSION__
+PackageLocale: en-US
+Publisher: ios-linux
+PublisherUrl: https://github.com/ios-linux/darwinkit
+PublisherSupportUrl: https://github.com/ios-linux/darwinkit/issues
+Author: ios-linux contributors
+PackageName: darwinkit
+PackageUrl: https://github.com/ios-linux/darwinkit
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/ios-linux/darwinkit/blob/main/LICENSE
+ShortDescription: Build, test, sign, package, notarize, and run iOS & macOS apps natively on Linux and Windows without macOS hardware.
+ReleaseNotesUrl: https://github.com/ios-linux/darwinkit/releases/tag/v__VERSION__
+Tags:
+  - ios
+  - macos
+  - swift
+  - kotlin-multiplatform
+  - simulator
+  - cross-compile
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: bin\darwinkit.exe
+    PortableCommandAlias: darwinkit
+  - RelativeFilePath: bin\x86sim.exe
+    PortableCommandAlias: x86sim
+  - RelativeFilePath: bin\xtool.exe
+    PortableCommandAlias: xtool
+  - RelativeFilePath: bin\actool.exe
+    PortableCommandAlias: actool
+  - RelativeFilePath: bin\darwinkit-pkgtools.exe
+    PortableCommandAlias: darwinkit-pkgtools
+  - RelativeFilePath: bin\rcodesign.exe
+    PortableCommandAlias: rcodesign
+  - RelativeFilePath: bin\mtlvk.exe
+    PortableCommandAlias: mtlvk
+  - RelativeFilePath: bin\OpenAppleMacrosServer.exe
+    PortableCommandAlias: OpenAppleMacrosServer
+  - RelativeFilePath: bin\SWBBuildService.exe
+    PortableCommandAlias: SWBBuildService
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/ios-linux/darwinkit/releases/download/v__VERSION__/darwinkit-__VERSION__-windows-x86_64.zip
+    InstallerSha256: __SHA256_WIN_X64__
+  - Architecture: arm64
+    InstallerUrl: https://github.com/ios-linux/darwinkit/releases/download/v__VERSION__/darwinkit-__VERSION__-windows-arm64.zip
+    InstallerSha256: __SHA256_WIN_ARM64__
+ManifestType: singleton
+ManifestVersion: 1.6.0

@@ -56,7 +56,7 @@ fn ibtool_compiles(path: &str) -> bool {
     }
     let t = tmp.to_string_lossy().into_owned();
     let args: Vec<String> = if path.to_lowercase().ends_with(".xib") { vec!["--compile".into(), join(&t, "probe.nib"), path.into()] } else { vec![path.into(), "--compilation-directory".into(), t] };
-    let mut c = std::process::Command::new(crate::aot::bin());
+    let mut c = std::process::Command::new(crate::dev::current_bin());
     c.args(["tool", "ibtool"]);
     let ok = c.args(&args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok_and(|mut ch| {
         let t0 = std::time::Instant::now();

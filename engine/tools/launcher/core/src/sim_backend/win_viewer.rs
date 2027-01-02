@@ -1,23 +1,32 @@
-//! Native Windows 60 FPS Desktop Viewer (`darwinkit view` / `x86sim view`).
+//! Native Windows 60/120 FPS Desktop Viewer (`darwinkit view` / `x86sim view`, Wave Q / E10).
 //!
-//! Renders the iOS Simulator framebuffer directly via Win32 `StretchDIBits` (32-bit top-down
-//! BGRA, zero pixel swizzle, zero browser, zero H.264/WebCodecs) over a token-authenticated
-//! direct `hv_netvsc` TCP connection to `x86sim raw-stream` inside `darwinkit-runtime`, and
-//! sends full-duplex mouse/touch/edge/wheel/keyboard HID events back on the same socket.
+//! Capabilities:
+//! - **`FRM2` dirty-rect & `FRM1` full-frame receiver + partial-rect blitter** (`frm2.rs`):
+//!   backward compatible with `FRM1`, saving >85% wire bandwidth on 10% screen damage.
+//! - **Runtime-detected AVX2 BGRA bilinear scaler** (`frm2.rs`): 8-pixel SIMD on x86_64 with
+//!   bit-exact scalar fallback on ARM64 (`aarch64-pc-windows-msvc`) and non-AVX2 CPUs.
+//! - **DXGI Flip-Model / Direct-Present (`win_dxgi.rs`):** `VK_KHR_external_memory_win32` +
+//!   `ID3D11Device5::OpenSharedResource1` on HW GPUs, automatic `CreateFileMapping` + D3D11
+//!   staging upload fallback on Lavapipe/CI, and GDI `CreateDIBSection` safety fallback.
+//! - **WASAPI audio bridge (`win_audio.rs`), bidirectional Win32 Clipboard (`WM_CLIPBOARDUPDATE`),
+//!   `WM_DROPFILES` drag-and-drop (`.ipa`/`.app`/media/`.gpx`), `WM_POINTER*` multi-touch/pen,
+//!   Per-Monitor V2 DPI (`SetProcessDpiAwarenessContext` + `WM_DPICHANGED`), dark titlebar,
+//!   and Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) lifecycle binding.**
 
+use super::frm2::{self, dirty_dest_row_ranges, render_frame_to_dib_ex, DirtyRect};
+use super::win_audio;
+use super::win_dxgi::DxgiPresenter;
+use super::win_job::WinJobObject;
 use super::wsl2;
 use anyhow::{bail, Context, Result};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-
-const FRM1_MAGIC: [u8; 4] = *b"FRM1";
-const FRM1_HDR_LEN: usize = 32;
-const MAX_FRAME_DIM: u32 = 8192;
 
 // Win32 constants
 const CS_HREDRAW: u32 = 0x0002;
@@ -27,6 +36,10 @@ const SW_SHOW: i32 = 5;
 const GWLP_USERDATA: i32 = -21;
 const SPI_GETWORKAREA: u32 = 0x0030;
 const IDC_ARROW: usize = 32512;
+const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOACTIVATE: u32 = 0x0010;
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 
 const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
@@ -46,7 +59,16 @@ const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_DROPFILES: u32 = 0x0233;
+const WM_POINTERUPDATE: u32 = 0x0245;
+const WM_POINTERDOWN: u32 = 0x0246;
+const WM_POINTERUP: u32 = 0x0247;
+const WM_DPICHANGED: u32 = 0x02E0;
+const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_APP_STREAM_EOF: u32 = 0x8001;
+
+const PT_TOUCH: u32 = 2;
+const PT_PEN: u32 = 3;
 
 const TIMER_FPS_ID: usize = 1;
 const TIMER_BENCH_ID: usize = 2;
@@ -55,7 +77,7 @@ const BI_RGB: u32 = 0;
 const DIB_RGB_COLORS: u32 = 0;
 const SRCCOPY: u32 = 0x00CC_0020;
 const COLORONCOLOR: i32 = 3;
-const HALFTONE: i32 = 4;
+const HGDI_ERROR: isize = -1;
 
 #[allow(dead_code)]
 #[repr(C)]
@@ -73,6 +95,28 @@ struct Rect {
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct PointerInfo {
+    pointer_type: u32,
+    pointer_id: u32,
+    frame_id: u32,
+    pointer_flags: u32,
+    source_device: isize,
+    hwnd_target: isize,
+    pt_pixel_location: Point,
+    pt_himetric_location: Point,
+    pt_pixel_location_raw: Point,
+    pt_himetric_location_raw: Point,
+    dw_time: u32,
+    history_count: u32,
+    input_data: i32,
+    dw_key_states: u32,
+    performance_count: u64,
+    button_change_type: i32,
 }
 
 #[allow(dead_code)]
@@ -141,6 +185,8 @@ struct BitmapInfo {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(module_name: *const u16) -> isize;
+    fn LoadLibraryA(name: *const u8) -> *mut std::ffi::c_void;
+    fn GetProcAddress(module: *mut std::ffi::c_void, proc_name: *const u8) -> *mut std::ffi::c_void;
 }
 
 #[link(name = "user32")]
@@ -167,6 +213,15 @@ extern "system" {
     fn SetWindowTextW(hwnd: isize, text: *const u16) -> i32;
     fn SetWindowLongPtrW(hwnd: isize, index: i32, new_long: isize) -> isize;
     fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+    fn SetWindowPos(
+        hwnd: isize,
+        hwnd_insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
     fn DefWindowProcW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
@@ -178,7 +233,12 @@ extern "system" {
     fn InvalidateRect(hwnd: isize, rect: *const Rect, erase: i32) -> i32;
     fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
     fn AdjustWindowRectEx(rect: *mut Rect, style: u32, menu: i32, ex_style: u32) -> i32;
-    fn SystemParametersInfoW(action: u32, ui_param: u32, pv_param: *mut Rect, win_ini: u32) -> i32;
+    fn SystemParametersInfoW(
+        action: u32,
+        ui_param: u32,
+        pv_param: *mut Rect,
+        win_ini: u32,
+    ) -> i32;
     fn LoadCursorW(instance: isize, cursor_name: *const u16) -> isize;
     fn SetCapture(hwnd: isize) -> isize;
     fn ReleaseCapture() -> i32;
@@ -187,6 +247,15 @@ extern "system" {
     fn FillRect(hdc: isize, rect: *const Rect, brush: isize) -> i32;
     fn ScreenToClient(hwnd: isize, pt: *mut Point) -> i32;
     fn GetKeyState(vkey: i32) -> i16;
+    fn AddClipboardFormatListener(hwnd: isize) -> i32;
+    fn RemoveClipboardFormatListener(hwnd: isize) -> i32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn DragAcceptFiles(hwnd: isize, f_accept: i32);
+    fn DragQueryFileW(hdrop: usize, i_file: u32, lpsz_file: *mut u16, cch: u32) -> u32;
+    fn DragFinish(hdrop: usize);
 }
 
 #[link(name = "gdi32")]
@@ -233,6 +302,53 @@ extern "system" {
     ) -> i32;
 }
 
+/// Enables Per-Monitor V2 DPI awareness on Windows 10 1703+ (falling back to `SetProcessDPIAware`).
+unsafe fn enable_per_monitor_v2_dpi() -> bool {
+    let user32 = LoadLibraryA(b"user32.dll\0".as_ptr());
+    if !user32.is_null() {
+        let sym = GetProcAddress(user32, b"SetProcessDpiAwarenessContext\0".as_ptr());
+        if !sym.is_null() {
+            let f: unsafe extern "system" fn(isize) -> i32 = std::mem::transmute(sym);
+            if f(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 {
+                return true;
+            }
+        }
+    }
+    SetProcessDPIAware() != 0
+}
+
+/// Requests Windows 11/10 immersive dark titlebar via `dwmapi!DwmSetWindowAttribute`.
+unsafe fn enable_dark_titlebar(hwnd: isize) {
+    let dwm = LoadLibraryA(b"dwmapi.dll\0".as_ptr());
+    if dwm.is_null() {
+        return;
+    }
+    let sym = GetProcAddress(dwm, b"DwmSetWindowAttribute\0".as_ptr());
+    if !sym.is_null() {
+        let f: unsafe extern "system" fn(isize, u32, *const i32, u32) -> i32 =
+            std::mem::transmute(sym);
+        let dark: i32 = 1;
+        let _ = f(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, 4);
+    }
+}
+
+/// Dynamically calls `user32!GetPointerInfo` for `WM_POINTER*` multi-touch & pen messages.
+unsafe fn get_pointer_info(pointer_id: u32) -> Option<PointerInfo> {
+    static FN: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let ptr = *FN.get_or_init(|| {
+        let user32 = LoadLibraryA(b"user32.dll\0".as_ptr());
+        if user32.is_null() {
+            return None;
+        }
+        let sym = GetProcAddress(user32, b"GetPointerInfo\0".as_ptr());
+        (!sym.is_null()).then_some(sym as usize)
+    });
+    let sym = ptr?;
+    let f: unsafe extern "system" fn(u32, *mut PointerInfo) -> i32 = std::mem::transmute(sym);
+    let mut info = PointerInfo::default();
+    (f(pointer_id, &mut info) != 0).then_some(info)
+}
+
 fn to_wide(s: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     std::ffi::OsStr::new(s)
@@ -241,23 +357,129 @@ fn to_wide(s: &str) -> Vec<u16> {
         .collect()
 }
 
-/// Decodes a 32-byte little-endian `FRM1` frame header.
-pub fn decode_frm1_header(hdr: &[u8; FRM1_HDR_LEN]) -> Option<(u32, u32, u32, u64, u64)> {
-    if hdr[0..4] != FRM1_MAGIC {
-        return None;
+/// Action mapped from a file dropped onto the simulator window via `WM_DROPFILES`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropAction {
+    InstallApp(PathBuf),
+    AddMedia(PathBuf),
+    SetLocationGpx(PathBuf),
+    AddDocument(PathBuf),
+}
+
+/// Classifies a host file dropped onto the viewer window into the corresponding simulator action.
+pub fn classify_drop_path(path: &Path) -> DropAction {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "ipa" | "app" => DropAction::InstallApp(path.to_path_buf()),
+        "png" | "jpg" | "jpeg" | "gif" | "heic" | "webp" | "mp4" | "mov" => {
+            DropAction::AddMedia(path.to_path_buf())
+        }
+        "gpx" => DropAction::SetLocationGpx(path.to_path_buf()),
+        _ => DropAction::AddDocument(path.to_path_buf()),
     }
-    let w = u32::from_le_bytes(hdr[4..8].try_into().ok()?);
-    let h = u32::from_le_bytes(hdr[8..12].try_into().ok()?);
-    let stride = u32::from_le_bytes(hdr[12..16].try_into().ok()?);
-    let seq = u64::from_le_bytes(hdr[16..24].try_into().ok()?);
-    let t_ns = u64::from_le_bytes(hdr[24..32].try_into().ok()?);
-    if w == 0 || h == 0 || w > MAX_FRAME_DIM || h > MAX_FRAME_DIM {
-        return None;
+}
+
+/// Multi-touch / pen gesture tracker translating concurrent `WM_POINTER*` contacts strictly into
+/// HID commands accepted by `rawview.rs::apply_hid_command` (`touch down/move/up` and `wheel notch`),
+/// guaranteeing finger 1 is cleanly released (`touch up`) before entering two-finger gestures so
+/// primary touch state can never stick down.
+#[derive(Default)]
+pub struct MultiTouchTracker {
+    contacts: HashMap<u32, (f32, f32)>,
+    primary_id: Option<u32>,
+    last_pinch_dist: Option<f32>,
+    last_centroid: Option<(f32, f32)>,
+}
+
+impl MultiTouchTracker {
+    pub fn on_down(&mut self, id: u32, nx: f32, ny: f32) -> Vec<String> {
+        let mut cmds = Vec::new();
+        self.contacts.insert(id, (nx, ny));
+        if self.contacts.len() == 1 {
+            self.primary_id = Some(id);
+            self.last_pinch_dist = None;
+            self.last_centroid = None;
+            cmds.push(format!("touch down {nx:.5} {ny:.5}"));
+        } else if self.contacts.len() == 2 {
+            // Release any active single-finger touch so finger 1 never stays stuck down on iOS.
+            if let Some(pid) = self.primary_id.take() {
+                let (px, py) = self.contacts.get(&pid).copied().unwrap_or((nx, ny));
+                cmds.push(format!("touch up {px:.5} {py:.5}"));
+            }
+            let pts: Vec<(f32, f32)> = self.contacts.values().copied().collect();
+            let dist = ((pts[0].0 - pts[1].0).hypot(pts[0].1 - pts[1].1)).max(0.01);
+            let cx = (pts[0].0 + pts[1].0) * 0.5;
+            let cy = (pts[0].1 + pts[1].1) * 0.5;
+            self.last_pinch_dist = Some(dist);
+            self.last_centroid = Some((cx, cy));
+        }
+        cmds
     }
-    if stride != w.saturating_mul(4) {
-        return None;
+
+    pub fn on_update(&mut self, id: u32, nx: f32, ny: f32) -> Vec<String> {
+        if !self.contacts.contains_key(&id) {
+            return Vec::new();
+        }
+        self.contacts.insert(id, (nx, ny));
+        if self.contacts.len() == 1 && self.primary_id == Some(id) {
+            return vec![format!("touch move {nx:.5} {ny:.5}")];
+        }
+        if self.contacts.len() == 2 {
+            let pts: Vec<(f32, f32)> = self.contacts.values().copied().collect();
+            let cx = (pts[0].0 + pts[1].0) * 0.5;
+            let cy = (pts[0].1 + pts[1].1) * 0.5;
+            let dist = ((pts[0].0 - pts[1].0).hypot(pts[0].1 - pts[1].1)).max(0.01);
+            let mut cmds = Vec::new();
+            if let Some((pcx, pcy)) = self.last_centroid {
+                let dx = (cx - pcx) * 18.0;
+                let dy = (cy - pcy) * 18.0;
+                if dx.abs() >= 0.08 || dy.abs() >= 0.08 {
+                    self.last_centroid = Some((cx, cy));
+                    cmds.push(format!("wheel notch {dx:.3} {dy:.3} {cx:.5} {cy:.5}"));
+                }
+            } else {
+                self.last_centroid = Some((cx, cy));
+            }
+            if let Some(prev) = self.last_pinch_dist {
+                let ratio = dist / prev;
+                if (ratio - 1.0).abs() >= 0.03 {
+                    self.last_pinch_dist = Some(dist);
+                    if cmds.is_empty() {
+                        let zoom_notches = ((ratio - 1.0) * 6.0).clamp(-3.0, 3.0);
+                        cmds.push(format!(
+                            "wheel notch 0.000 {zoom_notches:.3} {cx:.5} {cy:.5}"
+                        ));
+                    }
+                }
+            } else {
+                self.last_pinch_dist = Some(dist);
+            }
+            return cmds;
+        }
+        Vec::new()
     }
-    Some((w, h, stride, seq, t_ns))
+
+    pub fn on_up(&mut self, id: u32, nx: f32, ny: f32) -> Vec<String> {
+        let was_multi = self.contacts.len() >= 2;
+        self.contacts.remove(&id);
+        self.last_pinch_dist = None;
+        self.last_centroid = None;
+        if self.contacts.is_empty() {
+            if self.primary_id.take().is_some() {
+                return vec![format!("touch up {nx:.5} {ny:.5}")];
+            }
+            if was_multi {
+                return vec!["wheel_end".to_string()];
+            }
+        } else if was_multi {
+            return vec!["wheel_end".to_string()];
+        }
+        Vec::new()
+    }
 }
 
 /// Computes the aspect-ratio-preserving destination rect `(dx, dy, dw, dh)` for a source frame
@@ -288,37 +510,37 @@ pub fn client_to_norm(mx: i32, my: i32, cw: i32, ch: i32, fw: u32, fh: u32) -> (
 /// Maps a Win32 Virtual-Key code (`VK_*`) to its USB HID Keyboard page (0x07) usage ID.
 pub fn vk_to_hid_usage(vk: u32) -> Option<u32> {
     match vk {
-        0x41..=0x5A => Some(0x04 + (vk - 0x41)), // A..Z
-        0x31..=0x39 => Some(0x1E + (vk - 0x31)), // 1..9
-        0x30 => Some(0x27),                      // 0
-        0x0D => Some(0x28),                      // Return
-        0x1B => Some(0x29),                      // Escape
-        0x08 => Some(0x2A),                      // Backspace
-        0x09 => Some(0x2B),                      // Tab
-        0x20 => Some(0x2C),                      // Space
-        0xBD => Some(0x2D),                      // OEM_MINUS
-        0xBB => Some(0x2E),                      // OEM_PLUS (=)
-        0xDB => Some(0x2F),                      // OEM_4 ([)
-        0xDD => Some(0x30),                      // OEM_6 (])
-        0xDC => Some(0x31),                      // OEM_5 (\)
-        0xBA => Some(0x33),                      // OEM_1 (;)
-        0xDE => Some(0x34),                      // OEM_7 (')
-        0xC0 => Some(0x35),                      // OEM_3 (`)
-        0xBC => Some(0x36),                      // OEM_COMMA
-        0xBE => Some(0x37),                      // OEM_PERIOD
-        0xBF => Some(0x38),                      // OEM_2 (/)
-        0x14 => Some(0x39),                      // CapsLock
-        0x2E => Some(0x4C),                      // Delete
-        0x27 => Some(0x4F),                      // Right Arrow
-        0x25 => Some(0x50),                      // Left Arrow
-        0x28 => Some(0x51),                      // Down Arrow
-        0x26 => Some(0x52),                      // Up Arrow
-        0x10 | 0xA0 => Some(0xE1),               // Left Shift
-        0xA1 => Some(0xE5),                      // Right Shift
-        0x11 | 0xA2 => Some(0xE0),               // Left Ctrl
-        0xA3 => Some(0xE4),                      // Right Ctrl
-        0x12 | 0xA4 => Some(0xE2),               // Left Alt
-        0xA5 => Some(0xE6),                      // Right Alt
+        0x41..=0x5A => Some(0x04 + (vk - 0x41)),
+        0x31..=0x39 => Some(0x1E + (vk - 0x31)),
+        0x30 => Some(0x27),
+        0x0D => Some(0x28),
+        0x1B => Some(0x29),
+        0x08 => Some(0x2A),
+        0x09 => Some(0x2B),
+        0x20 => Some(0x2C),
+        0xBD => Some(0x2D),
+        0xBB => Some(0x2E),
+        0xDB => Some(0x2F),
+        0xDD => Some(0x30),
+        0xDC => Some(0x31),
+        0xBA => Some(0x33),
+        0xDE => Some(0x34),
+        0xC0 => Some(0x35),
+        0xBC => Some(0x36),
+        0xBE => Some(0x37),
+        0xBF => Some(0x38),
+        0x14 => Some(0x39),
+        0x2E => Some(0x4C),
+        0x27 => Some(0x4F),
+        0x25 => Some(0x50),
+        0x28 => Some(0x51),
+        0x26 => Some(0x52),
+        0x10 | 0xA0 => Some(0xE1),
+        0xA1 => Some(0xE5),
+        0x11 | 0xA2 => Some(0xE0),
+        0xA3 => Some(0xE4),
+        0x12 | 0xA4 => Some(0xE2),
+        0xA5 => Some(0xE6),
         _ => None,
     }
 }
@@ -330,9 +552,27 @@ struct RawStreamOffer {
     addrs: Vec<String>,
     token: String,
     device: String,
+    #[serde(default)]
+    device_id: Option<String>,
     model: String,
     width: u32,
     height: u32,
+    #[serde(default)]
+    audio_tap_sock: Option<String>,
+    #[serde(default)]
+    shared_nt_handle: Option<u64>,
+}
+
+/// Resolves the guest `simaudio-tap.sock` path matching `instance.rs:212` (`state_dir = var/run-a64{sfx}`)
+/// and `share/audio.rs:70` (`state_dir.join("simaudio-tap.sock")`).
+pub fn resolve_audio_tap_sock(offer_sock: Option<&str>, device_id: Option<&str>) -> String {
+    if let Some(explicit) = offer_sock.map(str::trim).filter(|s| !s.is_empty()) {
+        return explicit.to_string();
+    }
+    let sfx = device_id
+        .and_then(|id| id.strip_prefix("device-a64"))
+        .unwrap_or("");
+    format!("/var/lib/darwinkit/data/var/run-a64{sfx}/simaudio-tap.sock")
 }
 
 struct FrameSlot {
@@ -340,12 +580,115 @@ struct FrameSlot {
     h: u32,
     seq: u64,
     bgra: Vec<u8>,
+    /// `true` whenever a full frame or resize arrived and has NOT yet been consumed by `WM_PAINT`.
+    /// While `true`, incoming incremental `FRM2` partial rects update `bgra` in place but NEVER
+    /// downgrade the pending repaint from full-frame to partial-only.
+    full_dirty: bool,
+    /// Accumulated incremental `FRM2` dirty rects since the last `WM_PAINT` consumption
+    /// (used only when `full_dirty == false`).
+    dirty_rects: Vec<DirtyRect>,
+    /// Optional `VK_KHR_external_memory_win32` NT handle for zero-copy Direct-Present on HW GPUs.
+    shared_nt_handle: Option<isize>,
+}
+
+impl FrameSlot {
+    /// Applies a newly received frame from `rx_thread` into the shared slot without ever
+    /// downgrading an unconsumed full frame (`full_dirty == true`) to partial-rect-only state.
+    fn push_frame(
+        &mut self,
+        width: u32,
+        height: u32,
+        canvas: &[u8],
+        incoming_dirty: Option<&[DirtyRect]>,
+    ) {
+        let resized = self.w != width || self.h != height || self.bgra.len() != canvas.len();
+        self.w = width;
+        self.h = height;
+        self.seq = self.seq.wrapping_add(1);
+        match (incoming_dirty, resized) {
+            (Some(rects), false) => {
+                let stride = (width as usize) * 4;
+                for r in rects {
+                    let rx = (r.x as usize) * 4;
+                    let rb = (r.w as usize) * 4;
+                    for row in 0..(r.h as usize) {
+                        let off = (r.y as usize + row) * stride + rx;
+                        if off + rb <= canvas.len() {
+                            self.bgra[off..off + rb].copy_from_slice(&canvas[off..off + rb]);
+                        }
+                    }
+                }
+                if !self.full_dirty {
+                    if self.dirty_rects.len() + rects.len() <= frm2::MAX_FRM2_RECTS {
+                        self.dirty_rects.extend_from_slice(rects);
+                    } else {
+                        self.full_dirty = true;
+                        self.dirty_rects.clear();
+                    }
+                }
+            }
+            _ => {
+                self.bgra.resize(canvas.len(), 0);
+                self.bgra.copy_from_slice(canvas);
+                self.full_dirty = true;
+                self.dirty_rects.clear();
+            }
+        }
+    }
+
+    /// Consumes pending frame updates into the `WM_PAINT` double-buffer, returning `true` if a new
+    /// sequence was handed off.
+    fn consume_into_paint(
+        &mut self,
+        paint_bgra: &mut Vec<u8>,
+        paint_w: &mut u32,
+        paint_h: &mut u32,
+        paint_seq: &mut u64,
+        paint_dirty: &mut Option<Vec<DirtyRect>>,
+        paint_shared_nt_handle: &mut Option<isize>,
+    ) -> bool {
+        if self.seq == *paint_seq
+            || self.w == 0
+            || self.h == 0
+            || self.bgra.len() < (self.w as usize) * (self.h as usize) * 4
+        {
+            return false;
+        }
+        let size_changed = self.w != *paint_w || self.h != *paint_h;
+        if !size_changed && !self.full_dirty && paint_bgra.len() == self.bgra.len() {
+            let rects = std::mem::take(&mut self.dirty_rects);
+            let stride = (self.w as usize) * 4;
+            for r in &rects {
+                let rx = (r.x as usize) * 4;
+                let rb = (r.w as usize) * 4;
+                for row in 0..(r.h as usize) {
+                    let off = (r.y as usize + row) * stride + rx;
+                    if off + rb <= self.bgra.len() {
+                        paint_bgra[off..off + rb].copy_from_slice(&self.bgra[off..off + rb]);
+                    }
+                }
+            }
+            *paint_dirty = Some(rects);
+        } else {
+            paint_bgra.resize(self.bgra.len(), 0);
+            paint_bgra.copy_from_slice(&self.bgra);
+            *paint_dirty = None;
+            self.full_dirty = false;
+            self.dirty_rects.clear();
+        }
+        *paint_w = self.w;
+        *paint_h = self.h;
+        *paint_seq = self.seq;
+        *paint_shared_nt_handle = self.shared_nt_handle;
+        true
+    }
 }
 
 struct BenchMetrics {
     gaps_ms: Vec<f64>,
     prev_t: Option<Instant>,
     total_bytes: u64,
+    frm2_frames: u64,
 }
 
 const HID_QUEUE_CAP: usize = 256;
@@ -358,8 +701,6 @@ struct HidQueueState {
     closed: bool,
 }
 
-/// Non-blocking off-UI-thread HID command queue with display-paced (~120 Hz) latest-position-wins
-/// `touch move` coalescing so 500–1000 Hz mouse polling never stalls `WndProc` or floods `indigohid`.
 struct HidQueue {
     state: Mutex<HidQueueState>,
     cv: Condvar,
@@ -379,7 +720,6 @@ impl HidQueue {
                 return;
             }
             if line.starts_with("touch up") || line.starts_with("touch down") {
-                // `touch down` / `touch up` carry exact coordinates; drop any superseded intermediate move.
                 st.pending_move = None;
             }
             if st.events.len() >= HID_QUEUE_CAP {
@@ -407,8 +747,6 @@ impl HidQueue {
         }
     }
 
-    /// Pops the next outbound HID command, prioritizing discrete events immediately and pacing
-    /// coalesced `touch move` events to `min_move_interval` (`<= 120 Hz`).
     fn pop_next(&self, last_move: &mut Option<Instant>, min_move_interval: Duration) -> Option<String> {
         let mut st = self.state.lock().ok()?;
         loop {
@@ -445,8 +783,11 @@ struct SharedViewer {
     stop: AtomicBool,
     hid_queue: Arc<HidQueue>,
     hid_shutdown: Mutex<Option<TcpStream>>,
+    device_name: String,
     title_prefix: String,
     transport_label: String,
+    present_label: Mutex<String>,
+    last_clipboard: Mutex<String>,
     fps_last_count: AtomicU64,
     fps_last_tick: Mutex<Instant>,
 }
@@ -459,141 +800,117 @@ impl SharedViewer {
     fn send_touch_move(&self, nx: f32, ny: f32) {
         self.hid_queue.push_move(nx, ny);
     }
-}
 
-const BG_BGRA: u32 = u32::from_le_bytes([0x14, 0x12, 0x12, 0xFF]); // #121214
-const HGDI_ERROR: isize = -1;
-
-/// Scales/copies top-down BGRA `src (fw x fh)` into top-down 32-bit BGRA `dst (cw x ch)` at
-/// `(dx, dy, dw, dh)` using fast fixed-point bilinear interpolation and fills all letterbox margins
-/// (including odd 1px right/bottom margins) with `BG_BGRA`. Eliminates slow GDI `HALFTONE` stalls.
-fn render_frame_to_dib(
-    dst: &mut [u32],
-    cw: usize,
-    ch: usize,
-    src: &[u8],
-    fw: usize,
-    fh: usize,
-    dx: usize,
-    dy: usize,
-    dw: usize,
-    dh: usize,
-) {
-    if cw == 0 || ch == 0 || dst.len() < cw * ch {
-        return;
-    }
-    let dx = dx.min(cw);
-    let dy = dy.min(ch);
-    // Fill top and bottom letterbox bands (handles odd-pixel margins where dy + dh < ch).
-    if dy > 0 {
-        dst[..dy * cw].fill(BG_BGRA);
-    }
-    let bot_start = dy.saturating_add(dh).min(ch);
-    if bot_start < ch {
-        dst[bot_start * cw..ch * cw].fill(BG_BGRA);
-    }
-    if fw == 0 || fh == 0 || dw == 0 || dh == 0 || src.len() < fw * fh * 4 {
-        dst[..cw * ch].fill(BG_BGRA);
-        return;
-    }
-    let right_start = dx.saturating_add(dw).min(cw);
-    let draw_w = right_start.saturating_sub(dx);
-    let draw_h = bot_start.saturating_sub(dy);
-
-    if draw_w == fw && draw_h == fh {
-        let row_bytes = fw * 4;
-        for y in 0..draw_h {
-            let row = &mut dst[(dy + y) * cw..(dy + y + 1) * cw];
-            if dx > 0 {
-                row[..dx].fill(BG_BGRA);
-            }
-            if right_start < cw {
-                row[right_start..].fill(BG_BGRA);
-            }
-            let srow = &src[y * row_bytes..(y + 1) * row_bytes];
-            // SAFETY: `BI_RGB` 32bpp DIBs ignore alpha in `BitBlt(..., SRCCOPY)`; `row[dx..right_start]`
-            // has `draw_w == fw` `u32` elements (`row_bytes` bytes) and does not overlap `srow`.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    srow.as_ptr(),
-                    row[dx..right_start].as_mut_ptr() as *mut u8,
-                    row_bytes,
-                );
-            }
+    /// Asynchronously pushes host Windows clipboard text to guest simulator `pbcopy`.
+    fn sync_host_clipboard_to_guest(self: &Arc<Self>, text: String) {
+        if text.is_empty() || text.len() > 256 * 1024 {
+            return;
         }
-        return;
-    }
-
-    // Reuse cached horizontal 16.16 fixed-point sample table across frames of identical (fw, draw_w).
-    thread_local! {
-        static X_COORDS_CACHE: std::cell::RefCell<(usize, usize, Vec<(usize, usize, u32)>)> =
-            const { std::cell::RefCell::new((0, 0, Vec::new())) };
-    }
-    X_COORDS_CACHE.with(|cache| {
-        let mut guard = cache.borrow_mut();
-        if guard.0 != fw || guard.1 != draw_w || guard.2.len() != draw_w {
-            guard.2.clear();
-            guard.2.reserve(draw_w);
-            let max_x = fw - 1;
-            let x_step = if draw_w > 1 {
-                (((fw as u64) << 16) / draw_w as u64) as u32
-            } else {
-                0
+        if let Ok(mut last) = self.last_clipboard.lock() {
+            if *last == text {
+                return;
+            }
+            *last = text.clone();
+        }
+        let dev = self.device_name.clone();
+        std::thread::spawn(move || {
+            let Ok(wsl) = wsl2::find_wsl_exe() else {
+                return;
             };
-            let mut x_acc = x_step / 2;
-            for _ in 0..draw_w {
-                let x0 = ((x_acc >> 16) as usize).min(max_x);
-                let x1 = (x0 + 1).min(max_x);
-                let fx = (x_acc & 0xFFFF) >> 8; // 0..=255
-                guard.2.push((x0 * 4, x1 * 4, fx));
-                x_acc = x_acc.saturating_add(x_step);
+            let distro = wsl2::distro_name();
+            if let Ok(mut child) = Command::new(&wsl)
+                .args([
+                    "-d",
+                    &distro,
+                    "-u",
+                    "darwinkit",
+                    "--",
+                    "/usr/local/bin/x86sim",
+                    "--phone",
+                    &dev,
+                    "pbcopy",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                let _job = WinJobObject::bind_child(&child);
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
             }
-            guard.0 = fw;
-            guard.1 = draw_w;
-        }
-        let x_coords = &guard.2;
+        });
+    }
 
-        let max_y = fh - 1;
-        let y_step = if draw_h > 1 {
-            (((fh as u64) << 16) / draw_h as u64) as u32
-        } else {
-            0
-        };
-        let mut y_acc = y_step / 2;
-        let src_stride = fw * 4;
-        for y in 0..draw_h {
-            let row = &mut dst[(dy + y) * cw..(dy + y + 1) * cw];
-            if dx > 0 {
-                row[..dx].fill(BG_BGRA);
+    /// Asynchronously pulls guest simulator pasteboard into Windows `CF_UNICODETEXT` clipboard.
+    fn sync_guest_clipboard_to_host(self: &Arc<Self>) {
+        let shared = Arc::clone(self);
+        std::thread::spawn(move || {
+            let distro = wsl2::distro_name();
+            if let Ok((0, out, _)) = wsl2::run_wsl_capture(
+                &[
+                    "-d",
+                    &distro,
+                    "-u",
+                    "darwinkit",
+                    "--",
+                    "/usr/local/bin/x86sim",
+                    "--phone",
+                    &shared.device_name,
+                    "pbpaste",
+                ],
+                Duration::from_secs(4),
+            ) {
+                if !out.is_empty() {
+                    if let Ok(mut last) = shared.last_clipboard.lock() {
+                        *last = out.clone();
+                    }
+                    let _ = crate::platform::win_desktop::clipboard_set(&out);
+                }
             }
-            if right_start < cw {
-                row[right_start..].fill(BG_BGRA);
+        });
+    }
+
+    /// Executes a classified `WM_DROPFILES` drop action off the UI thread.
+    fn dispatch_dropped_files(self: &Arc<Self>, paths: Vec<PathBuf>) {
+        let dev = self.device_name.clone();
+        std::thread::spawn(move || {
+            for p in paths {
+                let guest_p = super::win_to_guest_path(&p.to_string_lossy());
+                let args: Vec<String> = match classify_drop_path(&p) {
+                    DropAction::InstallApp(_) => {
+                        vec!["--phone".into(), dev.clone(), "install".into(), guest_p]
+                    }
+                    DropAction::AddMedia(_) => {
+                        vec!["--phone".into(), dev.clone(), "addmedia".into(), guest_p]
+                    }
+                    DropAction::SetLocationGpx(_) => vec![
+                        "--phone".into(),
+                        dev.clone(),
+                        "location".into(),
+                        "gpx".into(),
+                        guest_p,
+                    ],
+                    DropAction::AddDocument(_) => vec![
+                        "--phone".into(),
+                        dev.clone(),
+                        "documents".into(),
+                        "add".into(),
+                        guest_p,
+                    ],
+                };
+                let _ = wsl2::run_x86sim(&args);
             }
-            let y0 = ((y_acc >> 16) as usize).min(max_y);
-            let y1 = (y0 + 1).min(max_y);
-            let fy = (y_acc & 0xFFFF) >> 8;
-            let iy = 256 - fy;
-            let r0 = &src[y0 * src_stride..(y0 + 1) * src_stride];
-            let r1 = &src[y1 * src_stride..(y1 + 1) * src_stride];
-            for (dpx, &(ox0, ox1, fx)) in row[dx..right_start].iter_mut().zip(x_coords.iter()) {
-                let ix = 256 - fx;
-                let w00 = ix * iy;
-                let w10 = fx * iy;
-                let w01 = ix * fy;
-                let w11 = fx * fy;
-                let b = ((r0[ox0] as u32 * w00 + r0[ox1] as u32 * w10 + r1[ox0] as u32 * w01 + r1[ox1] as u32 * w11 + 32768) >> 16) as u8;
-                let g = ((r0[ox0 + 1] as u32 * w00 + r0[ox1 + 1] as u32 * w10 + r1[ox0 + 1] as u32 * w01 + r1[ox1 + 1] as u32 * w11 + 32768) >> 16) as u8;
-                let r = ((r0[ox0 + 2] as u32 * w00 + r0[ox1 + 2] as u32 * w10 + r1[ox0 + 2] as u32 * w01 + r1[ox1 + 2] as u32 * w11 + 32768) >> 16) as u8;
-                *dpx = u32::from_le_bytes([b, g, r, 0xFF]);
-            }
-            y_acc = y_acc.saturating_add(y_step);
-        }
-    });
+        });
+    }
 }
 
 struct WndData {
     shared: Arc<SharedViewer>,
     bg_brush: isize,
+    dxgi: Option<DxgiPresenter>,
     mem_dc: isize,
     mem_bmp: isize,
     mem_old_bmp: isize,
@@ -604,23 +921,29 @@ struct WndData {
     paint_h: u32,
     paint_seq: u64,
     paint_bgra: Vec<u8>,
+    paint_dirty: Option<Vec<DirtyRect>>,
+    paint_shared_nt_handle: Option<isize>,
     rendered_seq: u64,
     rendered_w: i32,
     rendered_h: i32,
     dragging: bool,
     last_nx: f32,
     last_ny: f32,
+    multitouch: MultiTouchTracker,
     pressed_keys: Vec<u32>,
     suppress_k_keyup: bool,
+    clipboard_listening: bool,
     bench_active: bool,
 }
 
 impl WndData {
-    /// Ensures an offscreen top-down 32-bit `CreateDIBSection` matching `(cw, ch)` exists so
-    /// `WM_PAINT` scales in fast Rust SIMD/bilinear (~1 ms, zero GDI HALFTONE stall) and presents
-    /// atomically in one `BitBlt` with zero flicker.
     unsafe fn ensure_backbuffer(&mut self, hdc: isize, cw: i32, ch: i32) -> isize {
-        if self.mem_dc != 0 && self.mem_bmp != 0 && !self.mem_bits.is_null() && self.mem_w == cw && self.mem_h == ch {
+        if self.mem_dc != 0
+            && self.mem_bmp != 0
+            && !self.mem_bits.is_null()
+            && self.mem_w == cw
+            && self.mem_h == ch
+        {
             return self.mem_dc;
         }
         self.free_backbuffer();
@@ -632,7 +955,7 @@ impl WndData {
             bmi_header: BitmapInfoHeader {
                 bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
                 bi_width: cw,
-                bi_height: -ch, // top-down DIB
+                bi_height: -ch,
                 bi_planes: 1,
                 bi_bit_count: 32,
                 bi_compression: BI_RGB,
@@ -691,6 +1014,37 @@ impl WndData {
         self.rendered_w = 0;
         self.rendered_h = 0;
     }
+
+    fn current_frame_dims(&self) -> (u32, u32) {
+        if self.paint_w > 0 && self.paint_h > 0 {
+            (self.paint_w, self.paint_h)
+        } else {
+            self.shared
+                .frame
+                .lock()
+                .map(|s| (s.w, s.h))
+                .unwrap_or((393, 852))
+        }
+    }
+}
+
+/// Converts source-space `FRM2` dirty rects into destination client-space `DirtyRect`s for DXGI `Present1`.
+fn source_dirty_to_client_rects(
+    cw: usize,
+    fh: usize,
+    dy: usize,
+    dh: usize,
+    dirty: &[DirtyRect],
+) -> Vec<DirtyRect> {
+    dirty_dest_row_ranges(fh, dh, dirty)
+        .into_iter()
+        .map(|(y0, y1)| DirtyRect {
+            x: 0,
+            y: (dy + y0) as u32,
+            w: cw as u32,
+            h: (y1 - y0) as u32,
+        })
+        .collect()
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -716,139 +1070,271 @@ unsafe extern "system" fn wnd_proc(
                 let cw = (rc.right - rc.left).max(1);
                 let ch = (rc.bottom - rc.top).max(1);
 
-                let target_dc = {
-                    let off = data.ensure_backbuffer(hdc, cw, ch);
-                    if off != 0 { off } else { hdc }
-                };
-
-                // O(1) lock-free-paint handoff: swap only when a newer frame arrived, then drop the
-                // mutex immediately BEFORE running GDI StretchDIBits/BitBlt so `rx_thread` never stalls.
+                // O(1) handoff from rx_thread -> paint buffer without holding mutex during scaling/present.
                 if let Ok(mut slot) = data.shared.frame.lock() {
-                    if slot.seq != data.paint_seq
-                        && slot.w > 0
-                        && slot.h > 0
-                        && slot.bgra.len() >= (slot.w as usize) * (slot.h as usize) * 4
-                    {
-                        std::mem::swap(&mut data.paint_bgra, &mut slot.bgra);
-                        data.paint_w = slot.w;
-                        data.paint_h = slot.h;
-                        data.paint_seq = slot.seq;
-                    }
+                    slot.consume_into_paint(
+                        &mut data.paint_bgra,
+                        &mut data.paint_w,
+                        &mut data.paint_h,
+                        &mut data.paint_seq,
+                        &mut data.paint_dirty,
+                        &mut data.paint_shared_nt_handle,
+                    );
                 }
 
-                let painted = if data.paint_w > 0
+                let has_frame = data.paint_w > 0
                     && data.paint_h > 0
-                    && data.paint_bgra.len() >= (data.paint_w as usize) * (data.paint_h as usize) * 4
-                {
-                    let (dx, dy, dw, dh) = aspect_fit_rect(cw, ch, data.paint_w, data.paint_h);
-                    if target_dc != hdc && !data.mem_bits.is_null() {
-                        if data.rendered_seq != data.paint_seq || data.rendered_w != cw || data.rendered_h != ch {
-                            let dst = std::slice::from_raw_parts_mut(
-                                data.mem_bits as *mut u32,
-                                (cw as usize) * (ch as usize),
-                            );
-                            render_frame_to_dib(
-                                dst,
-                                cw as usize,
-                                ch as usize,
-                                &data.paint_bgra,
-                                data.paint_w as usize,
-                                data.paint_h as usize,
-                                dx.max(0) as usize,
-                                dy.max(0) as usize,
-                                dw.max(0) as usize,
-                                dh.max(0) as usize,
-                            );
-                            data.rendered_seq = data.paint_seq;
-                            data.rendered_w = cw;
-                            data.rendered_h = ch;
-                        }
-                    } else {
-                        // Fallback if CreateDIBSection failed: direct COLORONCOLOR StretchDIBits + full-margin letterbox.
-                        if dx > 0 {
-                            let left_bar = Rect { left: 0, top: 0, right: dx, bottom: ch };
-                            FillRect(target_dc, &left_bar, data.bg_brush);
-                        }
-                        if dx + dw < cw {
-                            let right_bar = Rect { left: dx + dw, top: 0, right: cw, bottom: ch };
-                            FillRect(target_dc, &right_bar, data.bg_brush);
-                        }
-                        if dy > 0 {
-                            let top_bar = Rect { left: 0, top: 0, right: cw, bottom: dy };
-                            FillRect(target_dc, &top_bar, data.bg_brush);
-                        }
-                        if dy + dh < ch {
-                            let bot_bar = Rect { left: 0, top: dy + dh, right: cw, bottom: ch };
-                            FillRect(target_dc, &bot_bar, data.bg_brush);
-                        }
-                        let bmi = BitmapInfo {
-                            bmi_header: BitmapInfoHeader {
-                                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                                bi_width: data.paint_w as i32,
-                                bi_height: -(data.paint_h as i32),
-                                bi_planes: 1,
-                                bi_bit_count: 32,
-                                bi_compression: BI_RGB,
-                                bi_size_image: 0,
-                                bi_x_pels_per_meter: 0,
-                                bi_y_pels_per_meter: 0,
-                                bi_clr_used: 0,
-                                bi_clr_important: 0,
-                            },
-                            bmi_colors: [0],
-                        };
-                        SetStretchBltMode(target_dc, COLORONCOLOR);
-                        StretchDIBits(
-                            target_dc,
-                            dx,
-                            dy,
-                            dw,
-                            dh,
-                            0,
-                            0,
-                            data.paint_w as i32,
-                            data.paint_h as i32,
-                            data.paint_bgra.as_ptr(),
-                            &bmi,
-                            DIB_RGB_COLORS,
-                            SRCCOPY,
-                        );
-                    }
-                    true
-                } else {
-                    false
-                };
+                    && data.paint_bgra.len() >= (data.paint_w as usize) * (data.paint_h as usize) * 4;
 
-                if painted {
+                let mut presented_via_dxgi = false;
+                if has_frame {
+                    let (dx, dy, dw, dh) = aspect_fit_rect(cw, ch, data.paint_w, data.paint_h);
+                    let need_full_render = data.rendered_seq == 0
+                        || data.rendered_w != cw
+                        || data.rendered_h != ch
+                        || data.paint_dirty.is_none();
+
+                    if let Some(dxgi) = data.dxgi.as_mut() {
+                        if dxgi.resize(cw as u32, ch as u32).is_ok() {
+                            // Tier 1: Hardware Direct-Present (`VK_KHR_external_memory_win32` -> `ID3D11Device5::OpenSharedResource1`)
+                            if let Some(nt_handle) = data.paint_shared_nt_handle {
+                                if dxgi.present_shared_nt_handle(nt_handle, None).is_ok() {
+                                    presented_via_dxgi = true;
+                                }
+                            }
+                            // Tier 2: `CreateFileMappingW` + D3D11 dynamic staging upload (CI/Lavapipe + HW fallback)
+                            if !presented_via_dxgi {
+                                let dirty_opt = if need_full_render {
+                                    None
+                                } else {
+                                    data.paint_dirty.as_deref()
+                                };
+                                if data.rendered_seq != data.paint_seq
+                                    || data.rendered_w != cw
+                                    || data.rendered_h != ch
+                                {
+                                    render_frame_to_dib_ex(
+                                        dxgi.shared_mem.as_u32_mut(),
+                                        cw as usize,
+                                        ch as usize,
+                                        &data.paint_bgra,
+                                        data.paint_w as usize,
+                                        data.paint_h as usize,
+                                        dx.max(0) as usize,
+                                        dy.max(0) as usize,
+                                        dw.max(0) as usize,
+                                        dh.max(0) as usize,
+                                        dirty_opt,
+                                        false,
+                                    );
+                                    data.rendered_seq = data.paint_seq;
+                                    data.rendered_w = cw;
+                                    data.rendered_h = ch;
+                                }
+                                let client_dirty = dirty_opt.map(|r| {
+                                    source_dirty_to_client_rects(
+                                        cw as usize,
+                                        data.paint_h as usize,
+                                        dy.max(0) as usize,
+                                        dh.max(0) as usize,
+                                        r,
+                                    )
+                                });
+                                if dxgi.present_shared_mem(client_dirty.as_deref()).is_ok() {
+                                    presented_via_dxgi = true;
+                                } else {
+                                    data.rendered_seq = 0;
+                                }
+                            }
+                            if presented_via_dxgi {
+                                if let Ok(mut lbl) = data.shared.present_label.lock() {
+                                    *lbl = dxgi.mode.as_str().to_string();
+                                }
+                            }
+                        }
+                    }
+
+                    // Tier 3: GDI `CreateDIBSection` + AVX2 partial-rect blitter safety fallback.
+                    // Recompute `gdi_need_full` AFTER DXGI fallback may have reset `rendered_seq = 0`
+                    // so a fresh DIBSection always receives a complete full-frame render.
+                    if !presented_via_dxgi {
+                        let target_dc = {
+                            let off = data.ensure_backbuffer(hdc, cw, ch);
+                            if off != 0 { off } else { hdc }
+                        };
+                        if target_dc != hdc && !data.mem_bits.is_null() {
+                            if data.rendered_seq != data.paint_seq
+                                || data.rendered_w != cw
+                                || data.rendered_h != ch
+                            {
+                                let gdi_need_full = data.rendered_seq == 0
+                                    || data.rendered_w != cw
+                                    || data.rendered_h != ch
+                                    || data.paint_dirty.is_none();
+                                let dirty_opt = if gdi_need_full {
+                                    None
+                                } else {
+                                    data.paint_dirty.as_deref()
+                                };
+                                let dst = std::slice::from_raw_parts_mut(
+                                    data.mem_bits as *mut u32,
+                                    (cw as usize) * (ch as usize),
+                                );
+                                render_frame_to_dib_ex(
+                                    dst,
+                                    cw as usize,
+                                    ch as usize,
+                                    &data.paint_bgra,
+                                    data.paint_w as usize,
+                                    data.paint_h as usize,
+                                    dx.max(0) as usize,
+                                    dy.max(0) as usize,
+                                    dw.max(0) as usize,
+                                    dh.max(0) as usize,
+                                    dirty_opt,
+                                    false,
+                                );
+                                data.rendered_seq = data.paint_seq;
+                                data.rendered_w = cw;
+                                data.rendered_h = ch;
+                            }
+                            BitBlt(hdc, 0, 0, cw, ch, target_dc, 0, 0, SRCCOPY);
+                        } else {
+                            let bmi = BitmapInfo {
+                                bmi_header: BitmapInfoHeader {
+                                    bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                                    bi_width: data.paint_w as i32,
+                                    bi_height: -(data.paint_h as i32),
+                                    bi_planes: 1,
+                                    bi_bit_count: 32,
+                                    bi_compression: BI_RGB,
+                                    bi_size_image: 0,
+                                    bi_x_pels_per_meter: 0,
+                                    bi_y_pels_per_meter: 0,
+                                    bi_clr_used: 0,
+                                    bi_clr_important: 0,
+                                },
+                                bmi_colors: [0],
+                            };
+                            SetStretchBltMode(hdc, COLORONCOLOR);
+                            StretchDIBits(
+                                hdc,
+                                dx,
+                                dy,
+                                dw,
+                                dh,
+                                0,
+                                0,
+                                data.paint_w as i32,
+                                data.paint_h as i32,
+                                data.paint_bgra.as_ptr(),
+                                &bmi,
+                                DIB_RGB_COLORS,
+                                SRCCOPY,
+                            );
+                        }
+                    }
                     data.shared.frames_painted.fetch_add(1, Ordering::Relaxed);
                 } else {
-                    FillRect(target_dc, &rc, data.bg_brush);
-                }
-                if target_dc != hdc {
-                    BitBlt(hdc, 0, 0, cw, ch, target_dc, 0, 0, SRCCOPY);
+                    FillRect(hdc, &rc, data.bg_brush);
                 }
                 EndPaint(hwnd, &ps);
             }
             0
         }
         WM_SIZE => {
+            data.rendered_w = 0;
+            data.rendered_h = 0;
             InvalidateRect(hwnd, std::ptr::null(), 0);
             0
+        }
+        WM_DPICHANGED => {
+            if lparam != 0 {
+                let suggested = *(lparam as *const Rect);
+                SetWindowPos(
+                    hwnd,
+                    0,
+                    suggested.left,
+                    suggested.top,
+                    (suggested.right - suggested.left).max(200),
+                    (suggested.bottom - suggested.top).max(320),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            data.rendered_w = 0;
+            data.rendered_h = 0;
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
+        WM_CLIPBOARDUPDATE => {
+            if let Ok(text) = crate::platform::win_desktop::clipboard_get() {
+                data.shared.sync_host_clipboard_to_guest(text);
+            }
+            0
+        }
+        WM_DROPFILES => {
+            let hdrop = wparam;
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
+            let mut paths = Vec::with_capacity(count as usize);
+            for idx in 0..count {
+                let len = DragQueryFileW(hdrop, idx, std::ptr::null_mut(), 0);
+                if len > 0 && len < 32768 {
+                    let mut buf = vec![0u16; (len as usize) + 1];
+                    let got = DragQueryFileW(hdrop, idx, buf.as_mut_ptr(), buf.len() as u32);
+                    if got > 0 {
+                        buf.truncate(got as usize);
+                        use std::os::windows::ffi::OsStringExt;
+                        paths.push(PathBuf::from(std::ffi::OsString::from_wide(&buf)));
+                    }
+                }
+            }
+            DragFinish(hdrop);
+            if !paths.is_empty() {
+                data.shared.dispatch_dropped_files(paths);
+            }
+            0
+        }
+        WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+            let pointer_id = (wparam & 0xFFFF) as u32;
+            if let Some(info) = get_pointer_info(pointer_id) {
+                // Only handle touch & pen here; leave PT_MOUSE to WM_LBUTTON*/WM_MOUSEMOVE.
+                if info.pointer_type == PT_TOUCH || info.pointer_type == PT_PEN {
+                    let mut pt = info.pt_pixel_location;
+                    ScreenToClient(hwnd, &mut pt);
+                    let mut rc = Rect::default();
+                    GetClientRect(hwnd, &mut rc);
+                    let (fw, fh) = data.current_frame_dims();
+                    let (nx, ny) =
+                        client_to_norm(pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
+                    let cmds = match msg {
+                        WM_POINTERDOWN => data.multitouch.on_down(pointer_id, nx, ny),
+                        WM_POINTERUPDATE => data.multitouch.on_update(pointer_id, nx, ny),
+                        _ => data.multitouch.on_up(pointer_id, nx, ny),
+                    };
+                    for cmd in cmds {
+                        if let Some(rest) = cmd.strip_prefix("touch move ") {
+                            let mut parts = rest.split_whitespace();
+                            if let (Some(x), Some(y)) = (
+                                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                            ) {
+                                data.shared.send_touch_move(x, y);
+                                continue;
+                            }
+                        }
+                        data.shared.send_hid(&cmd);
+                    }
+                    return 0;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_LBUTTONDOWN => {
             let mx = (lparam & 0xFFFF) as i16 as i32;
             let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc = Rect::default();
             GetClientRect(hwnd, &mut rc);
-            let (fw, fh) = if data.paint_w > 0 && data.paint_h > 0 {
-                (data.paint_w, data.paint_h)
-            } else {
-                data.shared
-                    .frame
-                    .lock()
-                    .map(|s| (s.w, s.h))
-                    .unwrap_or((393, 852))
-            };
+            let (fw, fh) = data.current_frame_dims();
             let (nx, ny) = client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
             data.dragging = true;
             data.last_nx = nx;
@@ -863,16 +1349,9 @@ unsafe extern "system" fn wnd_proc(
                 let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 let mut rc = Rect::default();
                 GetClientRect(hwnd, &mut rc);
-                let (fw, fh) = if data.paint_w > 0 && data.paint_h > 0 {
-                    (data.paint_w, data.paint_h)
-                } else {
-                    data.shared
-                        .frame
-                        .lock()
-                        .map(|s| (s.w, s.h))
-                        .unwrap_or((393, 852))
-                };
-                let (nx, ny) = client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
+                let (fw, fh) = data.current_frame_dims();
+                let (nx, ny) =
+                    client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
                 data.last_nx = nx;
                 data.last_ny = ny;
                 data.shared.send_touch_move(nx, ny);
@@ -885,16 +1364,9 @@ unsafe extern "system" fn wnd_proc(
                 let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 let mut rc = Rect::default();
                 GetClientRect(hwnd, &mut rc);
-                let (fw, fh) = if data.paint_w > 0 && data.paint_h > 0 {
-                    (data.paint_w, data.paint_h)
-                } else {
-                    data.shared
-                        .frame
-                        .lock()
-                        .map(|s| (s.w, s.h))
-                        .unwrap_or((393, 852))
-                };
-                let (nx, ny) = client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
+                let (fw, fh) = data.current_frame_dims();
+                let (nx, ny) =
+                    client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
                 data.dragging = false;
                 data.last_nx = nx;
                 data.last_ny = ny;
@@ -937,17 +1409,9 @@ unsafe extern "system" fn wnd_proc(
             ScreenToClient(hwnd, &mut pt);
             let mut rc = Rect::default();
             GetClientRect(hwnd, &mut rc);
-            let (fw, fh) = if data.paint_w > 0 && data.paint_h > 0 {
-                (data.paint_w, data.paint_h)
-            } else {
-                data.shared
-                    .frame
-                    .lock()
-                    .map(|s| (s.w, s.h))
-                    .unwrap_or((393, 852))
-            };
-            let (nx, ny) = client_to_norm(pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
-            // Positive HID wheel dy scrolls down (content moves up); Win32 negative delta = wheel down.
+            let (fw, fh) = data.current_frame_dims();
+            let (nx, ny) =
+                client_to_norm(pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
             let notches = -delta * 3.0;
             data.shared
                 .send_hid(&format!("wheel notch 0.000 {notches:.3} {nx:.5} {ny:.5}"));
@@ -955,26 +1419,37 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wparam as u32;
+            let alt_down = (GetKeyState(0x12) < 0) || ((lparam & (1isize << 29)) != 0);
+            // Forward Alt+F4 directly to DefWindowProcW before hotkey dispatch so Alt+F4 closes
+            // the window cleanly without sending "rotate right" to the simulator.
+            if vk == 0x73 && alt_down {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             let is_repeat = (lparam & (1isize << 30)) != 0;
-            let ctrl_down = GetKeyState(0x11) < 0; // VK_CONTROL
-            let shift_down = GetKeyState(0x10) < 0; // VK_SHIFT
+            let ctrl_down = GetKeyState(0x11) < 0;
+            let shift_down = GetKeyState(0x10) < 0;
             match vk {
-                0x70 if !is_repeat => data.shared.send_hid("press home"),     // F1
-                0x71 if !is_repeat => data.shared.send_hid("press lock"),     // F2
-                0x72 if !is_repeat => data.shared.send_hid("rotate left"),    // F3
-                0x73 if !is_repeat => data.shared.send_hid("rotate right"),   // F4
-                0x74 if !is_repeat => data.shared.send_hid("shake"),          // F5
-                0x75 if !is_repeat => data.shared.send_hid("softkb"),         // F6 (Toggle Software Keyboard)
-                0x70..=0x75 => {}
+                0x70 if !is_repeat => data.shared.send_hid("press home"),
+                0x71 if !is_repeat => data.shared.send_hid("press lock"),
+                0x72 if !is_repeat => data.shared.send_hid("rotate left"),
+                0x73 if !is_repeat => data.shared.send_hid("rotate right"),
+                0x74 if !is_repeat => data.shared.send_hid("shake"),
+                0x75 if !is_repeat => data.shared.send_hid("softkb"),
+                0x76 if !is_repeat => data.shared.sync_guest_clipboard_to_host(), // F7: pull guest pasteboard
+                0x70..=0x76 => {}
                 0x4B if ctrl_down => {
                     data.suppress_k_keyup = true;
                     if !is_repeat {
                         if shift_down {
-                            data.shared.send_hid("hwkb toggle");    // Ctrl+Shift+K (Toggle Hardware Keyboard)
+                            data.shared.send_hid("hwkb toggle");
                         } else {
-                            data.shared.send_hid("softkb");         // Ctrl+K (Toggle Software Keyboard)
+                            data.shared.send_hid("softkb");
                         }
                     }
+                }
+                0x43 if ctrl_down && shift_down && !is_repeat => {
+                    // Ctrl+Shift+C: explicitly pull simulator pasteboard -> Windows clipboard
+                    data.shared.sync_guest_clipboard_to_host();
                 }
                 _ => {
                     if !is_repeat {
@@ -986,10 +1461,6 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 }
-            }
-            if msg == WM_SYSKEYDOWN && vk == 0x73 && GetKeyState(0x12) < 0 {
-                // Allow Alt+F4 to close the window via DefWindowProcW.
-                return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
             0
         }
@@ -1022,19 +1493,24 @@ unsafe extern "system" fn wnd_proc(
                     .unwrap_or(0.5)
                     .max(0.05);
                 let fps = (cur.saturating_sub(prev) as f64) / dt;
-                let (fw, fh) = if data.paint_w > 0 && data.paint_h > 0 {
-                    (data.paint_w, data.paint_h)
-                } else {
-                    data.shared
-                        .frame
-                        .lock()
-                        .map(|s| (s.w, s.h))
-                        .unwrap_or((0, 0))
-                };
+                let (fw, fh) = data.current_frame_dims();
+                let present = data
+                    .shared
+                    .present_label
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_else(|_| "gdi-dib".to_string());
+                let simd_tag = if frm2::cpu_has_avx2() { "AVX2" } else { "scalar" };
                 let title = if fw > 0 && fh > 0 {
                     format!(
-                        "{} · {}x{} · {:.1} FPS · {}",
-                        data.shared.title_prefix, fw, fh, fps, data.shared.transport_label
+                        "{} · {}x{} · {:.1} FPS · {} ({}/{})",
+                        data.shared.title_prefix,
+                        fw,
+                        fh,
+                        fps,
+                        data.shared.transport_label,
+                        present,
+                        simd_tag
                     )
                 } else {
                     format!("{} · waiting for frames…", data.shared.title_prefix)
@@ -1059,6 +1535,10 @@ unsafe extern "system" fn wnd_proc(
             KillTimer(hwnd, TIMER_FPS_ID);
             if data.bench_active {
                 KillTimer(hwnd, TIMER_BENCH_ID);
+            }
+            if data.clipboard_listening {
+                RemoveClipboardFormatListener(hwnd);
+                data.clipboard_listening = false;
             }
             data.shared.hwnd.store(0, Ordering::SeqCst);
             data.shared.stop.store(true, Ordering::SeqCst);
@@ -1124,14 +1604,18 @@ fn connect_raw_stream(offer: &RawStreamOffer) -> Result<(TcpStream, SocketAddr)>
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    bail!("could not connect to guest raw-stream on port {} ({last_err})", offer.port)
+    bail!(
+        "could not connect to guest raw-stream on port {} ({last_err})",
+        offer.port
+    )
 }
 
-/// Runs `darwinkit view [DEVICE] [--scale F] [--start] [--bench-secs N] [--title TEXT]`.
+/// Runs `darwinkit view [DEVICE] [--scale F] [--start] [--no-audio] [--bench-secs N] [--title TEXT]`.
 pub fn run_view(args: &[String]) -> Result<i32> {
     let mut device: Option<String> = None;
     let mut scale: f64 = 1.0;
     let mut auto_start = false;
+    let mut enable_audio = std::env::var("X86SIM_AUDIO_PLAYBACK").as_deref() != Ok("0");
     let mut bench_secs: Option<u64> = None;
     let mut custom_title: Option<String> = None;
 
@@ -1139,25 +1623,28 @@ pub fn run_view(args: &[String]) -> Result<i32> {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" | "help" => {
-                println!("Usage: darwinkit view [DEVICE] [--scale F] [--start] [--bench-secs N] [--title TEXT]");
+                println!("Usage: darwinkit view [DEVICE] [--scale F] [--start] [--no-audio] [--bench-secs N] [--title TEXT]");
                 println!();
-                println!("Opens a native 60 FPS Win32 desktop simulator window (zero browser/H.264 overhead)");
-                println!("streaming raw BGRA frames over direct hv_netvsc TCP from simfb.");
+                println!("Opens a native 60/120 FPS Win32/DXGI desktop simulator window (FRM2 dirty-rect + AVX2 scaler +");
+                println!("DXGI Flip-Model Direct-Present / CreateFileMapping staging + WASAPI audio + clipboard + drag-and-drop).");
                 println!();
                 println!("Controls:");
-                println!("  Left Drag         Touch / Swipe / Edge gestures (Home bar & Control Center)");
-                println!("  Mouse Wheel       Scroll");
-                println!("  Right Click / F1  Home button");
-                println!("  F2                Lock / Power button");
-                println!("  F3 / F4           Rotate Left / Right");
-                println!("  F5                Shake gesture");
-                println!("  F6 / Ctrl+K       Toggle iOS on-screen software keyboard");
-                println!("  Ctrl+Shift+K      Toggle hardware keyboard attachment");
-                println!("  Keyboard          Direct hardware keyboard HID input");
+                println!("  Left Drag / Touch   Single/Multi-touch (WM_POINTER* pinch & pan) / Swipe / Edge gestures");
+                println!("  Drag & Drop Files   Drop .ipa/.app to install, PNG/JPG/MP4 to Photos, .gpx for GPS");
+                println!("  Clipboard           Automatic host->guest sync (WM_CLIPBOARDUPDATE); F7 / Ctrl+Shift+C to pull");
+                println!("  Mouse Wheel         Scroll");
+                println!("  Right Click / F1    Home button");
+                println!("  F2 / F3 / F4 / F5   Lock / Rotate Left / Rotate Right / Shake");
+                println!("  F6 / Ctrl+K         Toggle iOS on-screen software keyboard");
+                println!("  Ctrl+Shift+K        Toggle hardware keyboard attachment");
                 return Ok(0);
             }
             "--start" => {
                 auto_start = true;
+                i += 1;
+            }
+            "--no-audio" => {
+                enable_audio = false;
                 i += 1;
             }
             "--scale" => {
@@ -1220,34 +1707,67 @@ pub fn run_view(args: &[String]) -> Result<i32> {
 
     let wsl = wsl2::find_wsl_exe()?;
     let distro = wsl2::distro_name();
-    let mut cmd = Command::new(&wsl);
-    cmd.args(["-d", &distro, "-u", "darwinkit", "--", "/usr/local/bin/x86sim", "raw-stream"]);
-    if let Some(dev) = &device {
-        cmd.arg(dev);
-    }
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
 
-    let mut child: Child = cmd.spawn().context("spawning guest x86sim raw-stream")?;
-    let _child_stdin = child.stdin.take();
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("missing stdout pipe from x86sim raw-stream"))?;
+    // Request FRM2 dirty-rect streaming first (`--frm2` + `X86SIM_RAW_STREAM_FRM2=1`);
+    // fall back cleanly once to legacy FRM1 if running against an older simrootfs binary.
+    let spawn_raw_stream = |request_frm2: bool| -> Result<(Child, Option<WinJobObject>, Option<std::process::ChildStdin>, String)> {
+        let mut cmd = Command::new(&wsl);
+        cmd.args([
+            "-d",
+            &distro,
+            "-u",
+            "darwinkit",
+            "--",
+            "/usr/bin/env",
+            if request_frm2 {
+                "X86SIM_RAW_STREAM_FRM2=1"
+            } else {
+                "X86SIM_RAW_STREAM_FRM2=0"
+            },
+            "/usr/local/bin/x86sim",
+            "raw-stream",
+        ]);
+        if request_frm2 {
+            cmd.arg("--frm2");
+        }
+        if let Some(dev) = &device {
+            cmd.arg(dev);
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
 
-    let mut offer_line = String::new();
-    let mut out_reader = BufReader::new(stdout);
-    let n = out_reader
-        .read_line(&mut offer_line)
-        .context("reading raw-stream handshake offer")?;
-    if n == 0 {
-        let st = child.wait().ok();
-        bail!("guest x86sim raw-stream exited before offering a stream ({st:?})");
-    }
+        let mut child = cmd.spawn().context("spawning guest x86sim raw-stream")?;
+        let job = WinJobObject::bind_child(&child);
+        let child_stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("missing stdout pipe from x86sim raw-stream"))?;
+        let mut offer_line = String::new();
+        let mut out_reader = BufReader::new(stdout);
+        let n = out_reader
+            .read_line(&mut offer_line)
+            .context("reading raw-stream handshake offer")?;
+        if n == 0 {
+            let st = child.wait().ok();
+            bail!("guest x86sim raw-stream exited before offering a stream ({st:?})");
+        }
+        Ok((child, job, child_stdin, offer_line))
+    };
+
+    let prefer_frm2 = std::env::var("X86SIM_RAW_STREAM_FRM2").as_deref() != Ok("0");
+    let (mut child, _child_job, _child_stdin, offer_line) = if prefer_frm2 {
+        match spawn_raw_stream(true) {
+            Ok(ok) => ok,
+            Err(_) => spawn_raw_stream(false)?,
+        }
+    } else {
+        spawn_raw_stream(false)?
+    };
     let offer: RawStreamOffer = serde_json::from_str(offer_line.trim())
         .with_context(|| format!("invalid raw-stream offer: {}", offer_line.trim()))?;
-    if offer.proto != "frm1" {
+    if offer.proto != "frm1" && offer.proto != "frm2" {
         let _ = child.kill();
         let _ = child.wait();
         bail!("unsupported raw-stream protocol '{}'", offer.proto);
@@ -1269,12 +1789,17 @@ pub fn run_view(args: &[String]) -> Result<i32> {
         .context("cloning raw-stream TCP socket for shutdown")?;
 
     let transport_label = if connected_addr.ip().is_loopback() {
-        "loopback TCP".to_string()
+        format!("loopback TCP/{}", offer.proto.to_uppercase())
     } else {
-        "hv_netvsc TCP".to_string()
+        format!("hv_netvsc TCP/{}", offer.proto.to_uppercase())
     };
-    let title_prefix = custom_title
-        .unwrap_or_else(|| format!("DarwinKit — {} ({})", offer.device, offer.model));
+    let title_prefix =
+        custom_title.unwrap_or_else(|| format!("DarwinKit — {} ({})", offer.device, offer.model));
+
+    let shared_nt_handle = offer
+        .shared_nt_handle
+        .filter(|&h| h != 0)
+        .map(|h| h as isize);
 
     let hid_queue = Arc::new(HidQueue::new());
     let shared = Arc::new(SharedViewer {
@@ -1283,11 +1808,15 @@ pub fn run_view(args: &[String]) -> Result<i32> {
             h: offer.height,
             seq: 0,
             bgra: Vec::new(),
+            full_dirty: true,
+            dirty_rects: Vec::new(),
+            shared_nt_handle,
         }),
         metrics: Mutex::new(BenchMetrics {
             gaps_ms: Vec::new(),
             prev_t: None,
             total_bytes: 0,
+            frm2_frames: 0,
         }),
         bench_enabled: bench_secs.is_some(),
         frames_rx: AtomicU64::new(0),
@@ -1296,14 +1825,31 @@ pub fn run_view(args: &[String]) -> Result<i32> {
         stop: AtomicBool::new(false),
         hid_queue: Arc::clone(&hid_queue),
         hid_shutdown: Mutex::new(Some(shutdown_stream)),
+        device_name: offer.device.clone(),
         title_prefix: title_prefix.clone(),
         transport_label: transport_label.clone(),
+        present_label: Mutex::new("gdi-dib".to_string()),
+        last_clipboard: Mutex::new(String::new()),
         fps_last_count: AtomicU64::new(0),
         fps_last_tick: Mutex::new(Instant::now()),
     });
 
-    // Dedicated off-UI-thread HID sender: drains discrete events immediately and paces coalesced
-    // `touch move` events to <= 120 Hz using a single write per command.
+    // Optional WASAPI audio playback bridge (disabled automatically on headless CI or --no-audio).
+    let audio_stop = Arc::new(AtomicBool::new(false));
+    let audio_handle = if enable_audio && bench_secs.is_none() {
+        let tap_sock = resolve_audio_tap_sock(
+            offer.audio_tap_sock.as_deref(),
+            offer.device_id.as_deref(),
+        );
+        Some(win_audio::spawn_wasapi_tap_bridge(
+            tap_sock,
+            Arc::clone(&audio_stop),
+        ))
+    } else {
+        None
+    };
+
+    // Dedicated off-UI-thread HID sender.
     let tx_queue = Arc::clone(&hid_queue);
     let tx_thread = std::thread::spawn(move || {
         let mut last_move: Option<Instant> = None;
@@ -1318,59 +1864,35 @@ pub fn run_view(args: &[String]) -> Result<i32> {
         }
     });
 
-    /// Reads exactly `buf.len()` bytes without losing partial progress on read timeouts (`WouldBlock`/`TimedOut`),
-    /// preventing `FRM1` stream desynchronization when a timeout lands mid-header or mid-frame.
-    fn read_full_resumable(stream: &mut TcpStream, buf: &mut [u8], stop: &AtomicBool) -> bool {
-        let mut off = 0usize;
-        while off < buf.len() {
-            if stop.load(Ordering::SeqCst) {
-                return false;
-            }
-            match stream.read(&mut buf[off..]) {
-                Ok(0) => return false,
-                Ok(n) => off += n,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::Interrupted
-                            | std::io::ErrorKind::WouldBlock
-                            | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    continue;
-                }
-                Err(_) => return false,
-            }
-        }
-        true
-    }
-
-    // Dedicated TCP receiver thread: zero-allocation double-buffered swap into SharedViewer.
+    // Dedicated TCP receiver thread supporting BOTH FRM1 full frames and FRM2 dirty-rect deltas.
     let rx_shared = Arc::clone(&shared);
     let rx_thread = std::thread::spawn(move || {
-        let mut hdr = [0u8; FRM1_HDR_LEN];
-        let mut recv_buf: Vec<u8> = Vec::new();
+        let mut canvas_w: u32 = 0;
+        let mut canvas_h: u32 = 0;
+        let mut canvas: Vec<u8> = Vec::new();
+        let mut scratch: Vec<u8> = Vec::new();
+
         while !rx_shared.stop.load(Ordering::SeqCst) {
-            if !read_full_resumable(&mut rx_stream, &mut hdr, &rx_shared.stop) {
-                break;
-            }
-            let Some((w, h, stride, _seq, _t_ns)) = decode_frm1_header(&hdr) else {
+            let Some(info) = frm2::read_next_frame_into_canvas(
+                &mut rx_stream,
+                &mut canvas_w,
+                &mut canvas_h,
+                &mut canvas,
+                &mut scratch,
+                &rx_shared.stop,
+            ) else {
                 break;
             };
-            let need = (stride as usize).saturating_mul(h as usize);
-            if recv_buf.len() != need {
-                recv_buf.resize(need, 0);
-            }
-            if !read_full_resumable(&mut rx_stream, &mut recv_buf, &rx_shared.stop) {
-                break;
-            }
 
             if let Ok(mut slot) = rx_shared.frame.lock() {
-                slot.w = w;
-                slot.h = h;
-                slot.seq = slot.seq.wrapping_add(1);
-                std::mem::swap(&mut slot.bgra, &mut recv_buf);
+                slot.push_frame(
+                    info.width,
+                    info.height,
+                    &canvas,
+                    info.dirty_rects.as_deref(),
+                );
             }
+
             rx_shared.frames_rx.fetch_add(1, Ordering::Relaxed);
             if rx_shared.bench_enabled {
                 let now = Instant::now();
@@ -1379,7 +1901,10 @@ pub fn run_view(args: &[String]) -> Result<i32> {
                         m.gaps_ms.push(now.duration_since(prev).as_secs_f64() * 1000.0);
                     }
                     m.prev_t = Some(now);
-                    m.total_bytes = m.total_bytes.saturating_add((FRM1_HDR_LEN + need) as u64);
+                    m.total_bytes = m.total_bytes.saturating_add(info.wire_bytes as u64);
+                    if info.is_frm2 {
+                        m.frm2_frames += 1;
+                    }
                 }
             }
 
@@ -1400,10 +1925,17 @@ pub fn run_view(args: &[String]) -> Result<i32> {
     });
 
     let bench_start = Instant::now();
-    let win_res = run_win32_window(Arc::clone(&shared), offer.width, offer.height, scale, bench_secs);
+    let win_res = run_win32_window(
+        Arc::clone(&shared),
+        offer.width,
+        offer.height,
+        scale,
+        bench_secs,
+    );
 
-    // Tear down TCP + HID sender + WSL child cleanly so zero orphan processes remain.
+    // Tear down TCP + audio + HID sender + WSL child cleanly so zero orphan processes remain.
     shared.stop.store(true, Ordering::Release);
+    audio_stop.store(true, Ordering::Release);
     shared.hid_queue.close();
     if let Ok(mut g) = shared.hid_shutdown.lock() {
         if let Some(s) = g.take() {
@@ -1415,6 +1947,9 @@ pub fn run_view(args: &[String]) -> Result<i32> {
     let _ = child.wait();
     let _ = tx_thread.join();
     let _ = rx_thread.join();
+    if let Some(ah) = audio_handle {
+        ah.stop_and_join();
+    }
 
     win_res?;
 
@@ -1423,7 +1958,12 @@ pub fn run_view(args: &[String]) -> Result<i32> {
         let rx_n = shared.frames_rx.load(Ordering::Relaxed);
         let paint_n = shared.frames_painted.load(Ordering::Relaxed);
         let (fw, fh) = shared.frame.lock().map(|s| (s.w, s.h)).unwrap_or((0, 0));
-        let (p50, p95, p99, max_gap, avg_mb) = shared
+        let present = shared
+            .present_label
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| "gdi-dib".to_string());
+        let (p50, p95, p99, max_gap, avg_mb, frm2_n) = shared
             .metrics
             .lock()
             .map(|mut m| {
@@ -1447,11 +1987,14 @@ pub fn run_view(args: &[String]) -> Result<i32> {
                     pct(0.99),
                     m.gaps_ms.last().copied().unwrap_or(0.0),
                     avg,
+                    m.frm2_frames,
                 )
             })
-            .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0));
+            .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0));
         let report = serde_json::json!({
-            "viewer": "windows-win32-native",
+            "viewer": "windows-win32-dxgi-native",
+            "present_mode": present,
+            "avx2_enabled": frm2::cpu_has_avx2(),
             "transport": transport_label,
             "addr": connected_addr.to_string(),
             "device": offer.device,
@@ -1459,6 +2002,7 @@ pub fn run_view(args: &[String]) -> Result<i32> {
             "height": fh,
             "elapsed_s": (elapsed * 100.0).round() / 100.0,
             "frames_rx": rx_n,
+            "frames_frm2": frm2_n,
             "frames_painted": paint_n,
             "fps_rx": ((rx_n as f64 / elapsed) * 100.0).round() / 100.0,
             "fps_painted": ((paint_n as f64 / elapsed) * 100.0).round() / 100.0,
@@ -1482,10 +2026,10 @@ fn run_win32_window(
     bench_secs: Option<u64>,
 ) -> Result<()> {
     unsafe {
-        let _ = SetProcessDPIAware();
+        let _ = enable_per_monitor_v2_dpi();
         let hinst = GetModuleHandleW(std::ptr::null());
         let class_name = to_wide("DarwinKitNativeSimViewer");
-        let bg_brush = CreateSolidBrush(0x0014_1212); // COLORREF 0x00BBGGRR for #121214
+        let bg_brush = CreateSolidBrush(0x0014_1212);
 
         let wc = WndClassExW {
             cb_size: std::mem::size_of::<WndClassExW>() as u32,
@@ -1551,9 +2095,29 @@ fn run_win32_window(
             bail!("CreateWindowExW failed");
         }
 
+        enable_dark_titlebar(hwnd);
+        DragAcceptFiles(hwnd, 1);
+        let clipboard_listening = AddClipboardFormatListener(hwnd) != 0;
+
+        let mut init_rc = Rect::default();
+        GetClientRect(hwnd, &mut init_rc);
+        let init_cw = (init_rc.right - init_rc.left).max(1) as u32;
+        let init_ch = (init_rc.bottom - init_rc.top).max(1) as u32;
+        let dxgi = if std::env::var("DARWINKIT_VIEWER_FORCE_GDI").as_deref() == Ok("1") {
+            None
+        } else {
+            DxgiPresenter::new(hwnd, init_cw, init_ch).ok()
+        };
+        if let Some(d) = &dxgi {
+            if let Ok(mut lbl) = shared.present_label.lock() {
+                *lbl = d.mode.as_str().to_string();
+            }
+        }
+
         let wnd_data = Box::into_raw(Box::new(WndData {
             shared: Arc::clone(&shared),
             bg_brush,
+            dxgi,
             mem_dc: 0,
             mem_bmp: 0,
             mem_old_bmp: 0,
@@ -1564,14 +2128,18 @@ fn run_win32_window(
             paint_h: 0,
             paint_seq: 0,
             paint_bgra: Vec::new(),
+            paint_dirty: None,
+            paint_shared_nt_handle: None,
             rendered_seq: 0,
             rendered_w: 0,
             rendered_h: 0,
             dragging: false,
             last_nx: 0.5,
             last_ny: 0.5,
+            multitouch: MultiTouchTracker::default(),
             pressed_keys: Vec::new(),
             suppress_k_keyup: false,
+            clipboard_listening,
             bench_active: bench_secs.is_some(),
         }));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, wnd_data as isize);
@@ -1596,12 +2164,12 @@ fn run_win32_window(
         }
 
         shared.hwnd.store(0, Ordering::SeqCst);
-        // Guard against abnormal GetMessageW exit (-1 or external WM_QUIT) before WM_NCDESTROY.
         if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             DestroyWindow(hwnd);
         }
         let mut boxed = Box::from_raw(wnd_data);
+        boxed.dxgi = None;
         boxed.free_backbuffer();
         DeleteObject(boxed.bg_brush);
     }
@@ -1611,6 +2179,7 @@ fn run_win32_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim_backend::frm2::{decode_frm1_header, BG_BGRA, FRM1_HDR_LEN};
 
     #[test]
     fn frm1_header_decodes_packed_frames_and_rejects_invalid() {
@@ -1629,25 +2198,23 @@ mod tests {
 
     #[test]
     fn aspect_fit_and_client_to_norm_map_accurately() {
-        // 393x852 inside 800x852 -> dx=203, dw=393
         assert_eq!(aspect_fit_rect(800, 852, 393, 852), (203, 0, 393, 852));
         let (x0, y0) = client_to_norm(203, 0, 800, 852, 393, 852);
         assert!((x0 - 0.0).abs() < 1e-6 && (y0 - 0.0).abs() < 1e-6);
         let (x1, y1) = client_to_norm(203 + 393, 852, 800, 852, 393, 852);
         assert!((x1 - 1.0).abs() < 1e-6 && (y1 - 1.0).abs() < 1e-6);
-        // Outside left letterbox clamps to 0.0
         let (xc, _) = client_to_norm(-50, 426, 800, 852, 393, 852);
         assert_eq!(xc, 0.0);
     }
 
     #[test]
     fn vk_to_hid_maps_common_keys() {
-        assert_eq!(vk_to_hid_usage(0x41), Some(0x04)); // 'A'
-        assert_eq!(vk_to_hid_usage(0x5A), Some(0x1D)); // 'Z'
-        assert_eq!(vk_to_hid_usage(0x0D), Some(0x28)); // Enter
-        assert_eq!(vk_to_hid_usage(0x08), Some(0x2A)); // Backspace
-        assert_eq!(vk_to_hid_usage(0x20), Some(0x2C)); // Space
-        assert_eq!(vk_to_hid_usage(0x25), Some(0x50)); // Left arrow
+        assert_eq!(vk_to_hid_usage(0x41), Some(0x04));
+        assert_eq!(vk_to_hid_usage(0x5A), Some(0x1D));
+        assert_eq!(vk_to_hid_usage(0x0D), Some(0x28));
+        assert_eq!(vk_to_hid_usage(0x08), Some(0x2A));
+        assert_eq!(vk_to_hid_usage(0x20), Some(0x2C));
+        assert_eq!(vk_to_hid_usage(0x25), Some(0x50));
     }
 
     #[test]
@@ -1662,12 +2229,10 @@ mod tests {
             q.pop_next(&mut last_move, Duration::from_millis(8)).as_deref(),
             Some("touch down 0.10000 0.20000")
         );
-        // All 50 rapid moves coalesce to the final position (0.59, 0.69).
         assert_eq!(
             q.pop_next(&mut last_move, Duration::from_millis(8)).as_deref(),
             Some("touch move 0.59000 0.69000")
         );
-        // `touch up` clears any pending intermediate move and emits immediately.
         q.push_move(0.70, 0.80);
         q.push_event("touch up 0.75000 0.85000".to_string());
         q.close();
@@ -1680,12 +2245,10 @@ mod tests {
 
     #[test]
     fn render_frame_to_dib_fills_odd_letterbox_and_scales_cleanly() {
-        // 2x2 solid red BGRA frame rendered into 5x5 client area at dx=0, dy=0, dw=4, dh=4
-        // -> rightmost column (x=4) and bottom row (y=4) must be filled with BG_BGRA (no 1px garbage).
         let red_px = [0u8, 0, 255, 255];
         let src: Vec<u8> = (0..4).flat_map(|_| red_px).collect();
         let mut dst = vec![0xDEAD_BEEFu32; 25];
-        render_frame_to_dib(&mut dst, 5, 5, &src, 2, 2, 0, 0, 4, 4);
+        frm2::render_frame_to_dib(&mut dst, 5, 5, &src, 2, 2, 0, 0, 4, 4);
         let red_u32 = u32::from_le_bytes([0, 0, 255, 255]);
         for y in 0..5 {
             for x in 0..5 {
@@ -1693,5 +2256,137 @@ mod tests {
                 assert_eq!(dst[y * 5 + x], want, "pixel ({x},{y})");
             }
         }
+    }
+
+    #[test]
+    fn drop_classifier_and_multitouch_tracker_work_accurately() {
+        assert_eq!(
+            classify_drop_path(Path::new(r"C:\builds\Demo.ipa")),
+            DropAction::InstallApp(PathBuf::from(r"C:\builds\Demo.ipa"))
+        );
+        assert_eq!(
+            classify_drop_path(Path::new(r"D:\photos\img.PNG")),
+            DropAction::AddMedia(PathBuf::from(r"D:\photos\img.PNG"))
+        );
+        assert_eq!(
+            classify_drop_path(Path::new(r"D:\route.gpx")),
+            DropAction::SetLocationGpx(PathBuf::from(r"D:\route.gpx"))
+        );
+        assert_eq!(
+            classify_drop_path(Path::new(r"D:\notes.pdf")),
+            DropAction::AddDocument(PathBuf::from(r"D:\notes.pdf"))
+        );
+
+        let mut mt = MultiTouchTracker::default();
+        assert_eq!(mt.on_down(1, 0.3, 0.5), vec!["touch down 0.30000 0.50000"]);
+        assert_eq!(mt.on_update(1, 0.4, 0.5), vec!["touch move 0.40000 0.50000"]);
+        // Second finger cleanly releases finger 1 so iOS touch never sticks down.
+        assert_eq!(mt.on_down(2, 0.6, 0.5), vec!["touch up 0.40000 0.50000"]);
+        // Two-finger spread/pan emits valid `wheel notch` HID commands (never unsupported `pinch`).
+        let gest = mt.on_update(2, 0.9, 0.5);
+        assert_eq!(gest.len(), 1);
+        assert!(gest[0].starts_with("wheel notch "));
+        assert_eq!(mt.on_up(2, 0.9, 0.5), vec!["wheel_end"]);
+        assert!(mt.on_up(1, 0.4, 0.5).is_empty());
+
+        // Verify exact simaudio-tap.sock path resolution matching instance.rs & share/audio.rs.
+        assert_eq!(
+            resolve_audio_tap_sock(None, Some("device-a64")),
+            "/var/lib/darwinkit/data/var/run-a64/simaudio-tap.sock"
+        );
+        assert_eq!(
+            resolve_audio_tap_sock(None, Some("device-a64-qa")),
+            "/var/lib/darwinkit/data/var/run-a64-qa/simaudio-tap.sock"
+        );
+        assert_eq!(
+            resolve_audio_tap_sock(Some("/custom/simaudio-tap.sock"), Some("device-a64-qa")),
+            "/custom/simaudio-tap.sock"
+        );
+    }
+
+    #[test]
+    fn frame_slot_preserves_full_dirty_when_partial_frm2_arrives_before_paint() {
+        let mut slot = FrameSlot {
+            w: 4,
+            h: 4,
+            seq: 0,
+            bgra: Vec::new(),
+            full_dirty: true,
+            dirty_rects: Vec::new(),
+            shared_nt_handle: None,
+        };
+        let mut paint_bgra = Vec::new();
+        let mut paint_w = 0u32;
+        let mut paint_h = 0u32;
+        let mut paint_seq = 0u64;
+        let mut paint_dirty: Option<Vec<DirtyRect>> = Some(Vec::new());
+        let mut paint_nt: Option<isize> = None;
+
+        // 1. First full frame arrives and is painted (baseline synchronized).
+        let canvas0 = vec![0x11u8; 4 * 4 * 4];
+        slot.push_frame(4, 4, &canvas0, None);
+        assert!(slot.full_dirty);
+        assert!(slot.consume_into_paint(
+            &mut paint_bgra,
+            &mut paint_w,
+            &mut paint_h,
+            &mut paint_seq,
+            &mut paint_dirty,
+            &mut paint_nt,
+        ));
+        assert!(paint_dirty.is_none());
+        assert!(!slot.full_dirty);
+
+        // 2. A second full frame arrives, then a partial FRM2 frame arrives BEFORE WM_PAINT runs.
+        let mut canvas1 = vec![0x22u8; 4 * 4 * 4];
+        slot.push_frame(4, 4, &canvas1, None);
+        assert!(slot.full_dirty);
+
+        let r1 = DirtyRect { x: 1, y: 1, w: 2, h: 2 };
+        for row in 1..3usize {
+            for col in 1..3usize {
+                let off = (row * 4 + col) * 4;
+                canvas1[off..off + 4].copy_from_slice(&[0x99, 0x88, 0x77, 0xFF]);
+            }
+        }
+        slot.push_frame(4, 4, &canvas1, Some(&[r1]));
+        // Critical invariant: partial FRM2 must NEVER downgrade an unconsumed full frame!
+        assert!(slot.full_dirty);
+
+        assert!(slot.consume_into_paint(
+            &mut paint_bgra,
+            &mut paint_w,
+            &mut paint_h,
+            &mut paint_seq,
+            &mut paint_dirty,
+            &mut paint_nt,
+        ));
+        assert!(paint_dirty.is_none(), "WM_PAINT must receive full repaint");
+        assert_eq!(paint_bgra, canvas1);
+        assert!(!slot.full_dirty);
+
+        // 3. Now that full frame is consumed, a subsequent partial FRM2 frame stays incremental.
+        let r2 = DirtyRect { x: 0, y: 0, w: 1, h: 1 };
+        canvas1[0..4].copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xFF]);
+        slot.push_frame(4, 4, &canvas1, Some(&[r2]));
+        assert!(!slot.full_dirty);
+        assert!(slot.consume_into_paint(
+            &mut paint_bgra,
+            &mut paint_w,
+            &mut paint_h,
+            &mut paint_seq,
+            &mut paint_dirty,
+            &mut paint_nt,
+        ));
+        assert_eq!(paint_dirty, Some(vec![r2]));
+        assert_eq!(&paint_bgra[0..4], &[0xAA, 0xBB, 0xCC, 0xFF]);
+    }
+
+    #[test]
+    fn pointer_info_and_per_monitor_dpi_probe_are_safe() {
+        // Verify PointerInfo ABI size on 64-bit Windows (96 bytes).
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<PointerInfo>(), 96);
+        let _ = unsafe { enable_per_monitor_v2_dpi() };
     }
 }

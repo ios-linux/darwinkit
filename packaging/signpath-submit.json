@@ -1,0 +1,63 @@
+{
+  "$schema": "https://signpath.io/schemas/submit-signing-request-v1.json",
+  "projectSlug": "darwinkit",
+  "signingPolicySlug": "release-signing",
+  "artifactConfigurationSlug": "windows-portable-zip",
+  "repository": "https://github.com/ios-linux/darwinkit",
+  "codeSigningPolicyUrl": "https://github.com/ios-linux/darwinkit/blob/main/docs/CODE_SIGNING_POLICY.md",
+  "license": "GPL-3.0-or-later",
+  "requiredSecrets": [
+    "SIGNPATH_API_TOKEN",
+    "SIGNPATH_ORGANIZATION_ID",
+    "SIGNPATH_PROJECT_SLUG",
+    "SIGNPATH_SIGNING_POLICY_SLUG"
+  ],
+  "branchRestrictions": {
+    "allowedRefs": [
+      "refs/tags/v*"
+    ],
+    "allowPullRequests": false,
+    "requireSlsaProvenance": true,
+    "requireSha256Sums": true
+  },
+  "artifactsToSign": [
+    {
+      "archivePattern": "darwinkit-*-windows-x86_64.zip",
+      "architecture": "x64",
+      "peMembers": [
+        "bin/darwinkit.exe",
+        "bin/x86sim.exe",
+        "bin/darwinkit-shim.exe",
+        "bin/darwinkit-pkgtools.exe",
+        "bin/mtlvk.exe",
+        "bin/xtool.exe",
+        "bin/actool.exe",
+        "bin/rcodesign.exe",
+        "bin/OpenAppleMacrosServer.exe",
+        "bin/SWBBuildService.exe"
+      ]
+    },
+    {
+      "archivePattern": "darwinkit-*-windows-arm64.zip",
+      "architecture": "arm64",
+      "peMembers": [
+        "bin/darwinkit.exe",
+        "bin/x86sim.exe",
+        "bin/darwinkit-shim.exe",
+        "bin/darwinkit-pkgtools.exe",
+        "bin/mtlvk.exe",
+        "bin/xtool.exe",
+        "bin/actool.exe",
+        "bin/rcodesign.exe",
+        "bin/OpenAppleMacrosServer.exe",
+        "bin/SWBBuildService.exe"
+      ]
+    }
+  ],
+  "verification": {
+    "requireTimestamp": true,
+    "timestampAuthority": "RFC3161",
+    "digestAlgorithm": "SHA256",
+    "verifyWithSigntool": true
+  }
+}
