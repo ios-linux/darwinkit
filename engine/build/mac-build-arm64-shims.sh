@@ -3,7 +3,7 @@
 # the guest's frameworks, so they must be guest code): simshim, SimFramebuffer (simfb), the host side of Apple's SimulatorHID (indigohid),
 # metalhostd (+vkmtl), iosurfaced, mtlprobe, openurl, netconfig, fpsim2host, nisimhost, fseventsd, mmhost, pairsimhost. Output under host/<name>/arm64/ (mksimdevice picks
 # them up).
-# Usage: build/mac-build-arm64-shims.sh [simshim simax simnet simaudio simfb indigohid metalhostd iosurfaced mtlprobe openurl netconfig fpsim2host nisimhost fseventsd mmhost pairsimhost simswt xcrt ideagent]
+# Usage: build/mac-build-arm64-shims.sh [simshim simax simnet simhw simaudio simfb indigohid metalhostd iosurfaced mtlprobe openurl netconfig fpsim2host nisimhost fseventsd mmhost pairsimhost simswt xcrt ideagent]
 # Platforms 1: X86SIM_PLATFORM=tvos|watchos builds the same for the tvOS / watchOS simulator (dyld_sim takes only
 # Mach-Os of its own platform) into host/<name>/arm64-tvos|arm64-watchos (default ios: host/<name>/arm64).
 set -e
@@ -45,6 +45,15 @@ simnet)
 	tar cf - -C "$X/host/simnet" simnet.m | build a64net "$X/host/simnet/arm64$SUF/libsimnet.dylib" "$CC \
 		-O2 -Wall -Wno-unused-function -Wno-deprecated-declarations -Wno-unguarded-availability-new -fobjc-arc -dynamiclib \
 		-framework Foundation -o libsimnet.dylib simnet.m" ;;
+simhw)
+	# Wave S Virtual Hardware Suite (simcam, simble, simstorekit, simapns, simauth, simmotion):
+	# libsimshim dlopens libsimhw.dylib lazily whenever $X86SIM_SIMHW_DIR has active virtual hardware config.
+	tar cf - -C "$X/host/simhw" simhw_proto.h simhw_jws.h simhw_jws.c simhw_init.m simcam.m simble.m simstorekit_hook.m simapns.m simauth.m simmotion.m |
+	build a64hw "$X/host/simhw/arm64$SUF/libsimhw.dylib" "$CC \
+		-O2 -Wall -Wno-unused-function -Wno-deprecated-declarations -Wno-unguarded-availability-new -fobjc-arc -dynamiclib \
+		-framework Foundation -framework Security -framework CoreGraphics -framework ImageIO \
+		-Wl,-undefined,dynamic_lookup -o libsimhw.dylib \
+		simhw_jws.c simhw_init.m simcam.m simble.m simstorekit_hook.m simapns.m simauth.m simmotion.m" ;;
 simax)
 	# the accessibility reader for agents (snapshot / type; libsimshim dlopens it in processes with UIKit)
 	# WebKit where the platform has it (not tvOS / watchOS); the visionOS / watchOS SDKs with headers are the -xcode ones

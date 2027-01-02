@@ -1082,8 +1082,12 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         .collect();
     let mut child =
         Env::default().set("SIMULATOR_AUDIO_SETTINGS_PATH", dv(&audio_settings)).set("SIMULATOR_AUDIO_DEVICES_PLIST_PATH", dv(&audio_devices)).set("DYLD_INSERT_LIBRARIES", insert.join(":"));
-    // simax (the accessibility reader for agents) and simnet (network capture), dlopened by libsimshim
-    for (k, lib) in [("X86SIM_AX_DYLIB", "host/simax/libsimax.dylib"), ("X86SIM_NET_DYLIB", "host/simnet/libsimnet.dylib")] {
+    // simax (accessibility), simnet (network capture/HAR/chaos), and simhw (virtual hardware), dlopened by libsimshim
+    for (k, lib) in [
+        ("X86SIM_AX_DYLIB", "host/simax/libsimax.dylib"),
+        ("X86SIM_NET_DYLIB", "host/simnet/libsimnet.dylib"),
+        ("X86SIM_SIMHW_DYLIB", "host/simhw/libsimhw.dylib"),
+    ] {
         if let Some(p) = host(lib) {
             child.put(k, p);
         }
@@ -1091,6 +1095,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let fw = format!("{rt}/System/Library/Frameworks");
     for (k, v) in [
         ("X86SIM_NET_DIR", &dv(data.join("x86sim-net"))),
+        ("X86SIM_SIMHW_DIR", &dv(data.join("tmp/x86sim-simhw"))),
         ("CFFIXED_USER_HOME", &home),
         ("HOME", &home),
         ("TMPDIR", &format!("{home}/tmp/")),

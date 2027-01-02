@@ -319,11 +319,13 @@ static void* remote_server(void* arg)
 			uint8_t* grown = realloc(out, ncap);
 			if (grown) { out = grown; out_cap = ncap; }
 		}
-		mach_msg_header_t* rm = (mach_msg_header_t*)out;
+		mig_reply_error_t fallback_err;
+		mach_msg_header_t* rm = out ? (mach_msg_header_t*)out : &fallback_err.Head;
 		mach_msg_size_t rs = (r && out) ? bytes_to_msg(r.bytes, r.length, rm, out_cap) : 0;
 		if (!rs) {
 			// a MIG error reply (mig_reply_error_t): the client's routine returns err, as when the remote end is gone
-			mig_reply_error_t* e = (mig_reply_error_t*)out;
+			mig_reply_error_t* e = out ? (mig_reply_error_t*)out : &fallback_err;
+			rm = &e->Head;
 			memset(e, 0, sizeof *e);
 			e->Head.msgh_id = m->msgh_id + 100;
 			e->Head.msgh_size = sizeof *e;

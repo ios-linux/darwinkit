@@ -433,7 +433,18 @@ static NSDictionary* timing_of(NSURLSessionTaskMetrics* m, double t0) {
 @property (assign) BOOL stopped;
 @property (copy) NSString* mockId;
 @property (assign) double bandwidthBps;
+@property (copy) NSString* spoolPath;
+@property (strong) dispatch_queue_t paceQueue;
+@property (assign) double paceDeadline;
 @end
+
+static bool simnet_active(void) {
+	if (capture_on()) return true;
+	if (har_entries().count > 0) return true;
+	NSDictionary* chaos = chaos_config();
+	if (chaos && [chaos[@"enabled"] boolValue]) return true;
+	return false;
+}
 
 @implementation X86NetProtocol
 
@@ -441,7 +452,7 @@ static NSDictionary* timing_of(NSURLSessionTaskMetrics* m, double t0) {
 	NSString* s = r.URL.scheme.lowercaseString;
 	if (!([s isEqualToString:@"http"] || [s isEqualToString:@"https"])) return NO;
 	if ([NSURLProtocol propertyForKey:kMarker inRequest:r]) return NO;
-	return capture_on();
+	return simnet_active();
 }
 
 + (BOOL)canInitWithTask:(NSURLSessionTask*)task {
@@ -464,16 +475,37 @@ static NSDictionary* timing_of(NSURLSessionTaskMetrics* m, double t0) {
 	b();
 }
 
-static NSData* read_stream(NSInputStream* in, long* out_total) {
-	// an upload's body reaches a protocol as a stream: read it, so it can be recorded and sent again. CFNetwork feeds
-	// it from another thread (a read before it has data answered 0 and the body went empty): wait for data or its end.
-	// Cap buffered bytes to avoid unbounded OOM on multi-GB uploads, and back off sleeps instead of spinning at 2 kHz.
+static bool write_all_fd(int fd, const uint8_t* p, size_t n) {
+	while (n > 0) {
+		ssize_t w = write(fd, p, n);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			return false;
+		}
+		p += w;
+		n -= (size_t)w;
+	}
+	return true;
+}
+
+static NSData* read_stream(NSInputStream* in, long* out_total, NSString** out_spool_path) {
+	// An upload's body reaches a protocol as a stream: read it so it can be recorded and sent again.
+	// Up to 16 MiB stays in RAM; streams exceeding 16 MiB spool their COMPLETE uncorrupted bytes to a
+	// private 0600 temp file (re-attached as an NSInputStream and unlinked on request finish/dealloc)
+	// while keeping only `g_limit` bytes in memory for the capture log.
 	const size_t kMaxCaptureBuf = 16u * 1024u * 1024u;
+	static atomic_ulong s_spool_seq;
 	NSMutableData* d = [NSMutableData data];
 	long total = 0;
+	int spool_fd = -1;
+	NSString* spool_path = nil;
+	long log_cap = atomic_load(&g_limit);
+	if (log_cap < 0) log_cap = 0;
+	if ((size_t)log_cap > kMaxCaptureBuf) log_cap = (long)kMaxCaptureBuf;
+
 	[in open];
 	uint8_t buf[65536];
-	double deadline = now_s() + 30;
+	double deadline = now_s() + 300;
 	useconds_t backoff_us = 500;
 	while (now_s() < deadline) {
 		NSStreamStatus st = in.streamStatus;
@@ -487,19 +519,55 @@ static NSData* read_stream(NSInputStream* in, long* out_total) {
 		backoff_us = 500;
 		NSInteger k = [in read:buf maxLength:sizeof buf];
 		if (k > 0) {
-			total += (long)k;
-			if (d.length < kMaxCaptureBuf) {
-				size_t take = (size_t)k;
-				if (d.length + take > kMaxCaptureBuf) take = kMaxCaptureBuf - d.length;
-				[d appendBytes:buf length:take];
+			size_t uk = (size_t)k;
+			total += (long)uk;
+			if (spool_fd < 0 && d.length + uk <= kMaxCaptureBuf) {
+				[d appendBytes:buf length:uk];
+			} else {
+				if (spool_fd < 0) {
+					unsigned long seq = atomic_fetch_add(&s_spool_seq, 1) + 1;
+					NSString* candidate = [NSTemporaryDirectory() stringByAppendingPathComponent:
+						[NSString stringWithFormat:@"x86sim-net-body-%d-%lu.bin", getpid(), seq]];
+					spool_fd = open(candidate.fileSystemRepresentation, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
+					if (spool_fd >= 0) {
+						if (d.length == 0 || write_all_fd(spool_fd, d.bytes, d.length)) {
+							spool_path = candidate;
+							if (d.length > (NSUInteger)log_cap) {
+								[d setLength:(NSUInteger)log_cap];
+							}
+						} else {
+							close(spool_fd);
+							spool_fd = -1;
+							unlink(candidate.fileSystemRepresentation);
+						}
+					}
+				}
+				if (spool_fd >= 0) {
+					if (!write_all_fd(spool_fd, buf, uk)) {
+						close(spool_fd);
+						spool_fd = -1;
+						if (spool_path) {
+							unlink(spool_path.fileSystemRepresentation);
+							spool_path = nil;
+						}
+						break;
+					}
+				}
+				if ((long)d.length < log_cap) {
+					size_t take = uk;
+					if ((long)d.length + (long)take > log_cap) take = (size_t)(log_cap - (long)d.length);
+					if (take > 0) [d appendBytes:buf length:take];
+				}
 			}
 		} else if (k < 0 || in.streamStatus != NSStreamStatusOpen) break;
 		else if (in.streamStatus == NSStreamStatusOpen && !in.hasBytesAvailable) continue;
 		else break;
 	}
-	nlog(@"body stream %@: %lu/%ld bytes, status %lu %@", [in class], (unsigned long)d.length, total, (unsigned long)in.streamStatus, in.streamError);
+	if (spool_fd >= 0) close(spool_fd);
+	nlog(@"body stream %@: %lu/%ld bytes (spooled=%@), status %lu %@", [in class], (unsigned long)d.length, total, spool_path ? @"yes" : @"no", (unsigned long)in.streamStatus, in.streamError);
 	[in close];
 	if (out_total) *out_total = total;
+	if (out_spool_path) *out_spool_path = spool_path;
 	return d;
 }
 
@@ -536,41 +604,61 @@ static NSData* task_body(NSURLSessionTask* t) {
 	[NSURLProtocol setProperty:@YES forKey:kMarker inRequest:r];
 	nlog(@"start %@ %@ body %lu stream %@ task %@", r.HTTPMethod, r.URL, (unsigned long)r.HTTPBody.length, [r.HTTPBodyStream class], [self.task class]);
 	long streamTotal = 0;
+	NSData* capturedBody = nil;
 	if (r.HTTPBodyStream && !r.HTTPBody) {
-		// (setting the stream to nil also drops the body: in this order)
-		NSData* b = read_stream(r.HTTPBodyStream, &streamTotal);
-		r.HTTPBodyStream = nil;
-		r.HTTPBody = b;
+		NSString* spoolPath = nil;
+		NSData* b = read_stream(r.HTTPBodyStream, &streamTotal, &spoolPath);
+		capturedBody = b;
+		if (spoolPath.length) {
+			self.spoolPath = spoolPath;
+			r.HTTPBody = nil;
+			r.HTTPBodyStream = [NSInputStream inputStreamWithFileAtPath:spoolPath];
+		} else {
+			// (setting the stream to nil also drops the body: in this order)
+			r.HTTPBodyStream = nil;
+			r.HTTPBody = b;
+		}
 	}
-	if (!r.HTTPBody.length) {
+	if (!r.HTTPBody.length && !r.HTTPBodyStream) {
 		NSData* b = task_body(self.task);
 		if (!b.length) b = self.task.originalRequest.HTTPBody;
 		if (b.length) r.HTTPBody = b;
 	}
-	self.reqBody = r.HTTPBody;
-	self.reqSize = streamTotal > (long)r.HTTPBody.length ? streamTotal : (long)r.HTTPBody.length;
+	self.reqBody = capturedBody ?: r.HTTPBody;
+	self.reqSize = streamTotal > (long)self.reqBody.length ? streamTotal : (long)self.reqBody.length;
 	self.sent = r;
-	write_record(@{ @"k": @"start", @"n": @(self.n), @"ts": @(self.t0), @"method": r.HTTPMethod ?: @"GET", @"url": r.URL.absoluteString ?: @"" });
+	if (capture_on()) {
+		write_record(@{ @"k": @"start", @"n": @(self.n), @"ts": @(self.t0), @"method": r.HTTPMethod ?: @"GET", @"url": r.URL.absoluteString ?: @"" });
+	}
 
 	NSDictionary* chaos = chaos_rule_for_url(self.request.URL.absoluteString, self.request.HTTPMethod);
 	if (chaos) {
 		double bps = [chaos[@"bandwidth_bps"] doubleValue];
-		if (bps > 0.0) self.bandwidthBps = bps;
+		if (bps > 0.0) {
+			self.bandwidthBps = bps;
+			self.paceQueue = dispatch_queue_create("com.x86sim.net.pace", DISPATCH_QUEUE_SERIAL);
+			self.paceDeadline = now_s();
+		}
 		double lat_ms = [chaos[@"latency_ms"] doubleValue];
 		double jit_ms = [chaos[@"jitter_ms"] doubleValue];
 		if (jit_ms > 0.0) lat_ms += ((double)arc4random_uniform(10000) / 10000.0) * jit_ms;
 		double drop_rate = [chaos[@"drop_rate"] doubleValue];
 		BOOL drop_now = chaos_roll(drop_rate);
-		NSNumber* status_ov = [chaos[@"status_override"] isKindOfClass:NSNumber.class] ? chaos[@"status_override"] : nil;
-		if (drop_now || status_ov != nil) {
+		NSNumber* status_ov = [chaos[@"status"] isKindOfClass:NSNumber.class]
+			? chaos[@"status"]
+			: ([chaos[@"status_override"] isKindOfClass:NSNumber.class] ? chaos[@"status_override"] : nil);
+		id hdrs_ov = chaos[@"headers"] ?: chaos[@"headers_override"];
+		id body_ov = chaos[@"body"] ?: chaos[@"body_override"];
+		BOOL explicit_fail = (!drop_now && drop_rate <= 0.0 && [chaos[@"fail"] isKindOfClass:NSString.class] && [chaos[@"fail"] length] > 0);
+		if (drop_now || explicit_fail || status_ov != nil) {
 			NSMutableDictionary* crule = [NSMutableDictionary dictionary];
 			crule[@"id"] = [NSString stringWithFormat:@"chaos:%@", chaos[@"id"] ?: @"rule"];
-			if (drop_now) {
+			if (drop_now || explicit_fail) {
 				crule[@"fail"] = [chaos[@"fail"] isKindOfClass:NSString.class] ? chaos[@"fail"] : @"reset";
 			} else {
 				crule[@"status"] = status_ov;
-				if (chaos[@"headers_override"]) crule[@"headers"] = chaos[@"headers_override"];
-				if (chaos[@"body_override"]) crule[@"body"] = chaos[@"body_override"];
+				if (hdrs_ov) crule[@"headers"] = hdrs_ov;
+				if (body_ov) crule[@"body"] = body_ov;
 			}
 			self.mockId = crule[@"id"];
 			int64_t delay_ns = lat_ms > 0.0 ? (int64_t)(lat_ms * (double)NSEC_PER_MSEC) : 0;
@@ -679,12 +767,29 @@ static NSData* task_body(NSURLSessionTask* t) {
 	if (!self.done) [self finishWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:@{ NSLocalizedDescriptionKey: @"cancelled" }]];
 }
 
+- (void)cleanupSpool {
+	NSString* p = nil;
+	@synchronized(self) {
+		p = self.spoolPath;
+		self.spoolPath = nil;
+	}
+	if (p.length) {
+		unlink(p.fileSystemRepresentation);
+	}
+}
+
+- (void)dealloc {
+	[self cleanupSpool];
+}
+
 // the record of this request (once)
 - (void)finishWithError:(NSError*)e {
 	@synchronized(self) {
 		if (self.done) return;
 		self.done = YES;
 	}
+	[self cleanupSpool];
+	if (!capture_on()) return;
 	double t1 = now_s();
 	NSMutableDictionary* o = [NSMutableDictionary dictionary];
 	o[@"k"] = @"req";
@@ -733,16 +838,27 @@ static NSData* task_body(NSURLSessionTask* t) {
 
 - (void)innerData:(NSData*)d {
 	if (self.redirectTo || self.stopped) return;
-	if (self.bandwidthBps > 0.0 && d.length > 0) {
-		double wait_s = (double)d.length / self.bandwidthBps;
-		if (wait_s > 0.001) {
-			if (wait_s > 5.0) wait_s = 5.0;
-			usleep((useconds_t)(wait_s * 1e6));
-		}
-	}
 	self.received += (long)d.length;
 	long limit = atomic_load(&g_limit);
 	if ((long)self.body.length < limit) [self.body appendData:d.length > (NSUInteger)(limit - (long)self.body.length) ? [d subdataWithRange:NSMakeRange(0, (NSUInteger)(limit - (long)self.body.length))] : d];
+	if (self.bandwidthBps > 0.0 && d.length > 0 && self.paceQueue) {
+		double wait_s = (double)d.length / self.bandwidthBps;
+		if (wait_s > 5.0) wait_s = 5.0;
+		double now = now_s();
+		double base = self.paceDeadline > now ? self.paceDeadline : now;
+		double deliver_at = base + wait_s;
+		self.paceDeadline = deliver_at;
+		double delay_s = deliver_at - now;
+		if (delay_s > 0.001) {
+			NSData* chunk = [d copy];
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_s * (double)NSEC_PER_SEC)), self.paceQueue, ^{
+				[self onClient:^{
+					if (!self.stopped && !self.redirectTo) [self.client URLProtocol:self didLoadData:chunk];
+				}];
+			});
+			return;
+		}
+	}
 	[self onClient:^{ [self.client URLProtocol:self didLoadData:d]; }];
 }
 
@@ -780,6 +896,20 @@ static NSString* kRedirect = @"redirect";
 
 - (void)innerComplete:(NSError*)e {
 	if (self.redirectTo) return;
+	if (self.paceQueue) {
+		double delay_s = self.paceDeadline - now_s();
+		if (delay_s > 0.001 && !self.stopped) {
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_s * (double)NSEC_PER_SEC)), self.paceQueue, ^{
+				[self finishWithError:e];
+				[self onClient:^{
+					if (self.stopped) return;
+					if (e) [self.client URLProtocol:self didFailWithError:e];
+					else [self.client URLProtocolDidFinishLoading:self];
+				}];
+			});
+			return;
+		}
+	}
 	// the record first: told it finished, the client may call stopLoading at once, which would record a load that
 	// completed (200, its body) as cancelled (-999)
 	[self finishWithError:e];
@@ -987,15 +1117,16 @@ static void record_ws_message(NSURLSessionTask* task, NSString* dir, id msg, NSE
 
 static void hook_websocket_class(Class cls) {
 	if (!cls) return;
-	static NSMutableSet* hooked;
-	if (!hooked) hooked = [NSMutableSet set];
-	NSString* cname = NSStringFromClass(cls);
-	if ([hooked containsObject:cname]) return;
-	[hooked addObject:cname];
+	// Deduplicate by Method pointer so inherited methods shared across WebSocket task subclasses
+	// (NSURLSessionWebSocketTask / __NSURLSessionWebSocketTask / __NSCFURLLocalSessionWebSocketTask)
+	// are never wrapped multiple times.
+	static NSMutableSet<NSValue*>* hookedMethods;
+	if (!hookedMethods) hookedMethods = [NSMutableSet set];
 
 	SEL sendSel = NSSelectorFromString(@"sendMessage:completionHandler:");
 	Method sm = class_getInstanceMethod(cls, sendSel);
-	if (sm) {
+	if (sm && ![hookedMethods containsObject:[NSValue valueWithPointer:sm]]) {
+		[hookedMethods addObject:[NSValue valueWithPointer:sm]];
 		void (*origSend)(id, SEL, id, void (^)(NSError*)) = (void (*)(id, SEL, id, void (^)(NSError*)))method_getImplementation(sm);
 		method_setImplementation(sm, imp_implementationWithBlock(^(NSURLSessionTask* selfTask, id msg, void (^completion)(NSError*)) {
 			NSString* url = selfTask.currentRequest.URL.absoluteString ?: (selfTask.originalRequest.URL.absoluteString ?: @"");
@@ -1034,7 +1165,8 @@ static void hook_websocket_class(Class cls) {
 
 	SEL recvSel = NSSelectorFromString(@"receiveMessageWithCompletionHandler:");
 	Method rm = class_getInstanceMethod(cls, recvSel);
-	if (rm) {
+	if (rm && ![hookedMethods containsObject:[NSValue valueWithPointer:rm]]) {
+		[hookedMethods addObject:[NSValue valueWithPointer:rm]];
 		void (*origRecv)(id, SEL, void (^)(id, NSError*)) = (void (*)(id, SEL, void (^)(id, NSError*)))method_getImplementation(rm);
 		method_setImplementation(rm, imp_implementationWithBlock(^(NSURLSessionTask* selfTask, void (^completion)(id, NSError*)) {
 			origRecv(selfTask, recvSel, ^(id msg, NSError* err) {

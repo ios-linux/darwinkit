@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::str::FromStr;
 use x86sim_core::devlife;
@@ -237,43 +238,47 @@ enum NetCmd {
 pub fn main(a: Vec<String>) -> Result<i32> {
     let cli: Cli = super::parse("x86sim simhw", a);
     let dev = devlife::configured_device();
-    let res = run(&dev, cli.cmd);
+    let mut stdout = std::io::stdout();
+    let res = run(&dev, cli.cmd, &mut stdout);
     res.map(|_| 0)
         .map_err(|e| x86sim_core::exit::fail(x86sim_core::exit::code(&e), format!("x86sim simhw: {e:#}")))
 }
 
-fn run(dev: &std::path::Path, cmd: Cmd) -> Result<()> {
+fn run(dev: &std::path::Path, cmd: Cmd, out: &mut dyn Write) -> Result<()> {
     match cmd {
         Cmd::Status { json } => {
-            let st = simhw::status(dev)?;
+            let st = simhw::status(dev)?.redacted();
             if json {
-                println!("{}", serde_json::to_string_pretty(&st)?);
+                writeln!(out, "{}", serde_json::to_string_pretty(&st)?)?;
             } else {
-                println!("simhw_dir: {}", st.simhw_dir.display());
-                println!("camera: {}", if st.camera.is_some() { "configured" } else { "off" });
-                println!("ble: {}", st.ble.as_ref().map(|b| b.peripherals.len()).unwrap_or(0));
-                println!(
+                writeln!(out, "simhw_dir: {}", st.simhw_dir.display())?;
+                writeln!(out, "camera: {}", if st.camera.is_some() { "configured" } else { "off" })?;
+                writeln!(out, "ble: {}", st.ble.as_ref().map(|b| b.peripherals.len()).unwrap_or(0))?;
+                writeln!(
+                    out,
                     "storekit: {}",
                     st.storekit
                         .as_ref()
                         .map(|s| format!("{} ({} products, {} tx)", s.catalog.bundle_id, s.catalog.products.len(), s.transactions.len()))
                         .unwrap_or_else(|| "off".to_string())
-                );
-                println!("apns_queued: {}", st.apns_queued);
-                println!(
+                )?;
+                writeln!(out, "apns_queued: {}", st.apns_queued)?;
+                writeln!(
+                    out,
                     "auth: {:?} enrolled={} policy={:?} passkeys={} root_certs={}",
                     st.auth.biometry,
                     st.auth.enrolled,
                     st.auth.policy,
                     st.auth.passkeys.len(),
                     st.auth.staged_root_certs.len()
-                );
-                println!("motion: {}", if st.motion.is_some() { "configured" } else { "off" });
-                println!(
+                )?;
+                writeln!(out, "motion: {}", if st.motion.is_some() { "configured" } else { "off" })?;
+                writeln!(
+                    out,
                     "net: har={} chaos_rules={}",
                     st.net_har_loaded,
                     st.net_chaos.as_ref().map(|c| c.rules.len()).unwrap_or(0)
-                );
+                )?;
             }
         }
         Cmd::Cam { cmd } => match cmd {
@@ -290,11 +295,11 @@ fn run(dev: &std::path::Path, cmd: Cmd) -> Result<()> {
                     mirrored,
                 };
                 let saved = simhw::set_camera(dev, cfg)?;
-                println!("{}", serde_json::to_string_pretty(&saved)?);
+                writeln!(out, "{}", serde_json::to_string_pretty(&saved)?)?;
             }
             CamCmd::Clear => {
                 simhw::clear_camera(dev)?;
-                println!("camera cleared");
+                writeln!(out, "camera cleared")?;
             }
         },
         Cmd::Ble { cmd } => match cmd {
@@ -303,21 +308,21 @@ fn run(dev: &std::path::Path, cmd: Cmd) -> Result<()> {
                 let profile: BleProfile = serde_json::from_slice(&raw)
                     .with_context(|| format!("parse BLE profile {}", file.display()))?;
                 let saved = simhw::set_ble_profile(dev, profile)?;
-                println!("loaded {} BLE peripheral(s)", saved.peripherals.len());
+                writeln!(out, "loaded {} BLE peripheral(s)", saved.peripherals.len())?;
             }
             BleCmd::Clear => {
                 simhw::clear_ble_profile(dev)?;
-                println!("ble profile cleared");
+                writeln!(out, "ble profile cleared")?;
             }
         },
         Cmd::Storekit { cmd } => match cmd {
             StorekitCmd::Load { file, bundle_id } => {
                 let st = simhw::configure_storekit(dev, &file, &bundle_id)?;
-                println!("{}", serde_json::to_string_pretty(&st)?);
+                writeln!(out, "{}", serde_json::to_string_pretty(&st)?)?;
             }
             StorekitCmd::Buy { product_id, quantity } => {
                 let tx = simhw::issue_storekit_transaction(dev, &product_id, quantity)?;
-                println!("{}", serde_json::to_string_pretty(&tx)?);
+                writeln!(out, "{}", serde_json::to_string_pretty(&tx)?)?;
             }
             StorekitCmd::Verify { jws, no_pin } => {
                 let expected = if no_pin {
@@ -331,7 +336,8 @@ fn run(dev: &std::path::Path, cmd: Cmd) -> Result<()> {
                     }
                 };
                 let verified = simhw::verify_storekit_jws(&jws, expected.as_deref())?;
-                println!(
+                writeln!(
+                    out,
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "valid": true,
@@ -339,7 +345,7 @@ fn run(dev: &std::path::Path, cmd: Cmd) -> Result<()> {
                         "cert_sha256": verified.cert_sha256,
                         "payload": verified.payload,
                     }))?
-                );
+                )?;
             }
         },
         Cmd::Apns { cmd } => match cmd {
@@ -361,21 +367,21 @@ fn run(dev: &std::path::Path, cmd: Cmd) -> Result<()> {
                     custom,
                 )?;
                 let queued = simhw::enqueue_apns(dev, push)?;
-                println!("{}", serde_json::to_string_pretty(&queued)?);
+                writeln!(out, "{}", serde_json::to_string_pretty(&queued)?)?;
             }
             ApnsCmd::Queue { json } => {
                 let q = simhw::list_apns_queue(dev)?;
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&q)?);
+                    writeln!(out, "{}", serde_json::to_string_pretty(&q)?)?;
                 } else {
                     for p in &q {
-                        println!("{} {:?} topic={} priority={}", p.id, p.push_type, p.topic, p.priority);
+                        writeln!(out, "{} {:?} topic={} priority={}", p.id, p.push_type, p.topic, p.priority)?;
                     }
                 }
             }
             ApnsCmd::Clear => {
                 simhw::clear_apns_queue(dev)?;
-                println!("apns queue cleared");
+                writeln!(out, "apns queue cleared")?;
             }
         },
         Cmd::Auth { cmd } => match cmd {
@@ -385,12 +391,14 @@ fn run(dev: &std::path::Path, cmd: Cmd) -> Result<()> {
                     BiometryKind::from_str(&biometry)?,
                     enrolled,
                     BiometryPolicy::from_str(&policy)?,
-                )?;
-                println!("{}", serde_json::to_string_pretty(&cfg)?);
+                )?
+                .redacted();
+                writeln!(out, "{}", serde_json::to_string_pretty(&cfg)?)?;
             }
             AuthCmd::PasskeyAdd { rp_id, user_id, user_name } => {
                 let cred = simhw::add_passkey(dev, &rp_id, &user_id, &user_name)?;
-                println!(
+                writeln!(
+                    out,
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "rp_id": cred.rp_id,
@@ -399,12 +407,12 @@ fn run(dev: &std::path::Path, cmd: Cmd) -> Result<()> {
                         "credential_id": cred.credential_id,
                         "public_key_spki_b64": cred.public_key_spki_b64,
                     }))?
-                );
+                )?;
             }
             AuthCmd::AddRootCert { cert, label } => {
                 let raw = fs::read(&cert).with_context(|| format!("read {}", cert.display()))?;
                 let staged = simhw::stage_root_cert(dev, &raw, &label)?;
-                println!("{}", serde_json::to_string_pretty(&staged)?);
+                writeln!(out, "{}", serde_json::to_string_pretty(&staged)?)?;
             }
         },
         Cmd::Motion { cmd } => match cmd {
@@ -415,25 +423,25 @@ fn run(dev: &std::path::Path, cmd: Cmd) -> Result<()> {
                     ..ImuSample::default()
                 };
                 let cfg = simhw::set_motion_imu(dev, imu, rate_hz)?;
-                println!("{}", serde_json::to_string_pretty(&cfg)?);
+                writeln!(out, "{}", serde_json::to_string_pretty(&cfg)?)?;
             }
             MotionCmd::Gpx { file, loop_route } => {
                 let cfg = simhw::load_gpx_route(dev, &file, loop_route)?;
-                println!("{}", serde_json::to_string_pretty(&cfg)?);
+                writeln!(out, "{}", serde_json::to_string_pretty(&cfg)?)?;
             }
             MotionCmd::Clear => {
                 simhw::clear_motion(dev)?;
-                println!("motion cleared");
+                writeln!(out, "motion cleared")?;
             }
         },
         Cmd::Net { cmd } => match cmd {
             NetCmd::Har { file } => {
                 let n = simhw::load_har_replay_file(dev, &file)?;
-                println!("loaded {n} HAR 1.2 replay entries");
+                writeln!(out, "loaded {n} HAR 1.2 replay entries")?;
             }
             NetCmd::HarClear => {
                 simhw::clear_har_replay(dev)?;
-                println!("har replay cleared");
+                writeln!(out, "har replay cleared")?;
             }
             NetCmd::Chaos { file, url, method, latency_ms, jitter_ms, drop_rate, fail, status, bandwidth_bps } => {
                 let cfg = if let Some(p) = file {
@@ -458,13 +466,66 @@ fn run(dev: &std::path::Path, cmd: Cmd) -> Result<()> {
                     }
                 };
                 let saved = simhw::set_chaos(dev, cfg)?;
-                println!("{}", serde_json::to_string_pretty(&saved)?);
+                writeln!(out, "{}", serde_json::to_string_pretty(&saved)?)?;
             }
             NetCmd::ChaosClear => {
                 simhw::clear_chaos(dev)?;
-                println!("chaos proxy cleared");
+                writeln!(out, "chaos proxy cleared")?;
             }
         },
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_stdout_never_emits_passkey_private_key_pem() {
+        let dev = std::env::temp_dir().join(format!("x86sim-ctl-simhw-redact-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dev);
+        fs::create_dir_all(&dev).unwrap();
+
+        let mut add_buf = Vec::new();
+        run(
+            &dev,
+            Cmd::Auth {
+                cmd: AuthCmd::PasskeyAdd {
+                    rp_id: "example.com".into(),
+                    user_id: "u-1".into(),
+                    user_name: "alice".into(),
+                },
+            },
+            &mut add_buf,
+        )
+        .unwrap();
+        let add_out = String::from_utf8(add_buf).unwrap();
+        assert!(!add_out.contains("BEGIN PRIVATE KEY"), "passkey-add leaked private key");
+
+        let mut set_buf = Vec::new();
+        run(
+            &dev,
+            Cmd::Auth {
+                cmd: AuthCmd::Set {
+                    biometry: "faceid".into(),
+                    enrolled: true,
+                    policy: "match".into(),
+                },
+            },
+            &mut set_buf,
+        )
+        .unwrap();
+        let set_out = String::from_utf8(set_buf).unwrap();
+        assert!(!set_out.contains("BEGIN PRIVATE KEY"), "auth set leaked private key");
+        assert!(set_out.contains("\"[REDACTED]\""), "expected [REDACTED] marker in auth set output");
+
+        let mut st_buf = Vec::new();
+        run(&dev, Cmd::Status { json: true }, &mut st_buf).unwrap();
+        let st_out = String::from_utf8(st_buf).unwrap();
+        assert!(!st_out.contains("BEGIN PRIVATE KEY"), "status --json leaked private key");
+        assert!(st_out.contains("\"[REDACTED]\""), "expected [REDACTED] marker in status --json output");
+
+        let _ = fs::remove_dir_all(&dev);
+    }
 }

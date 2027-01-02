@@ -1024,12 +1024,16 @@ fn xtool_login(apple_id: &str, password: &str, ask: &mut dyn Ask) -> Result<()> 
     let mut c = crate::dev::command(xt);
     c.args(["auth", "login", "--mode", "password", "--username", apple_id]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut ch = crate::proc_guard::ChildGuard::new(crate::proc_guard::spawn_guarded(&mut c).context("running xtool auth login")?);
-    let mut stdin = ch.child_mut().stdin.take().unwrap();
+    let mut stdin = ch.child_mut().context("xtool child missing")?.stdin.take().unwrap();
     stdin.write_all(password.as_bytes())?;
     stdin.write_all(b"\n")?;
     // stdout and stderr in one stream, read by a thread; prompts end without a newline
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    for mut r in [Box::new(ch.child_mut().stdout.take().unwrap()) as Box<dyn Read + Send>, Box::new(ch.child_mut().stderr.take().unwrap())] {
+    let (stdout, stderr) = {
+        let child = ch.child_mut().context("xtool child missing")?;
+        (child.stdout.take().unwrap(), child.stderr.take().unwrap())
+    };
+    for mut r in [Box::new(stdout) as Box<dyn Read + Send>, Box::new(stderr)] {
         let tx = tx.clone();
         std::thread::spawn(move || {
             let mut b = [0u8; 4096];
@@ -1087,7 +1091,7 @@ fn xtool_login(apple_id: &str, password: &str, ask: &mut dyn Ask) -> Result<()> 
         }
     }
     drop(stdin);
-    let st = ch.into_inner().wait()?;
+    let st = ch.wait()?;
     if !st.success() {
         bail!("xtool's sign-in failed (exit {}): device builds still need `x86sim dev auth`", st.code().unwrap_or(-1));
     }
@@ -1496,7 +1500,7 @@ pub fn download_xcode(version: Option<&str>, dir: &Path, say: &mut dyn FnMut(&st
             .stderr(Stdio::piped());
         let mut ch = crate::proc_guard::ChildGuard::new(crate::proc_guard::spawn_guarded(&mut c).context("running curl")?);
         // Drain curl stderr concurrently so verbose retries never fill the 64 KiB pipe buffer and deadlock curl.
-        let stderr_reader = ch.child_mut().stderr.take().map(|mut er| {
+        let stderr_reader = ch.child_mut().and_then(|child| child.stderr.take()).map(|mut er| {
             std::thread::spawn(move || {
                 let mut e = String::new();
                 let _ = er.read_to_string(&mut e);
@@ -1506,7 +1510,8 @@ pub fn download_xcode(version: Option<&str>, dir: &Path, say: &mut dyn FnMut(&st
         let t0 = Instant::now();
         let mut last = (Instant::now(), have);
         loop {
-            if let Some(st) = ch.child_mut().try_wait()? {
+            if let Some(st) = ch.child_mut().context("curl child missing")?.try_wait()? {
+                let _ = ch.take();
                 let e = stderr_reader.and_then(|t| t.join().ok()).unwrap_or_default();
                 if !st.success() {
                     bail!("the download stopped ({}): run it again to resume from {}", e.trim(), part.display());

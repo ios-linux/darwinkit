@@ -150,6 +150,7 @@ struct dev {
 	float* ring; size_t ringcap, ringr, ringw;   // input: frames read from Linux
 	uint8_t* out_pend; size_t out_pend_cap, out_pend_off, out_pend_len; // partial O_NONBLOCK output frame tail
 	int in_io;                    // non-zero while iothread is invoking IOProcs
+	pthread_t io_tid;             // thread id owning current in_io cycle (avoids DestroyIOProcID self-deadlock)
 	pthread_cond_t io_cond;       // signalled when an IO cycle finishes (guards DestroyIOProcID)
 	pthread_mutex_t lock;
 	float volume; int mute;
@@ -385,14 +386,24 @@ static void ring_read(struct dev* in, float* buf, size_t n) {
 	pthread_mutex_unlock(&in->lock);
 }
 
-static void stamp(struct dev* d, double sample, AudioTimeStamp* t) {
+static void stamp_from(double sample0, uint64_t t0, double rate, double sample, AudioTimeStamp* t) {
 	memset(t, 0, sizeof(*t));
 	t->mSampleTime = sample;
-	double delta = sample - d->sample0;
+	double delta = sample - sample0;
 	if (delta < 0.0) delta = 0.0;
-	t->mHostTime = d->t0 + (uint64_t)(delta / d->rate * ticks_per_sec);
+	double r = rate > 0.0 ? rate : 48000.0;
+	t->mHostTime = t0 + (uint64_t)(delta / r * ticks_per_sec);
 	t->mRateScalar = 1.0;
 	t->mFlags = TS_SAMPLE | TS_HOST | TS_RATE;
+}
+
+static void stamp(struct dev* d, double sample, AudioTimeStamp* t) {
+	pthread_mutex_lock(&d->lock);
+	double sample0 = d->sample0;
+	uint64_t t0 = d->t0;
+	double rate = d->rate;
+	pthread_mutex_unlock(&d->lock);
+	stamp_from(sample0, t0, rate, sample, t);
 }
 
 static void audio_lock_acquire(struct dev* d);
@@ -491,6 +502,8 @@ static void* iothread(void* arg) {
 		UInt32 frames = d->frames;
 		double rate = d->rate;
 		double sample = d->cur_sample;
+		double sample0 = d->sample0;
+		uint64_t t0 = d->t0;
 		pthread_mutex_unlock(&d->lock);
 		if (!run) break;
 		size_t need = (size_t)frames * ch;
@@ -501,12 +514,15 @@ static void* iothread(void* arg) {
 			in = realloc(in, cap * 4);
 		}
 		AudioTimeStamp now, intime, outtime;
-		stamp(d, sample, &now);
+		stamp_from(sample0, t0, rate, sample, &now);
 		uint64_t wake = now.mHostTime + (uint64_t)(frames / rate * ticks_per_sec);
 		mach_wait_until(wake);
 		pthread_mutex_lock(&d->lock);
 		run = d->threadrun;
 		if (!run) { pthread_mutex_unlock(&d->lock); break; }
+		sample0 = d->sample0;
+		t0 = d->t0;
+		rate = d->rate;
 		struct ioproc snap[MAXPROCS];
 		int nsnap = 0;
 		for (int i = 0; i < MAXPROCS; i++) {
@@ -515,12 +531,13 @@ static void* iothread(void* arg) {
 			if (snap[nsnap].block) snap[nsnap].block = Block_copy(snap[nsnap].block);
 			nsnap++;
 		}
+		d->io_tid = pthread_self();
 		d->in_io = 1;
 		pthread_mutex_unlock(&d->lock);
 
-		stamp(d, sample + frames, &now);
-		stamp(d, sample, &intime);
-		stamp(d, sample + 2.0 * frames, &outtime);
+		stamp_from(sample0, t0, rate, sample + frames, &now);
+		stamp_from(sample0, t0, rate, sample, &intime);
+		stamp_from(sample0, t0, rate, sample + 2.0 * frames, &outtime);
 		memset(mix, 0, need * 4);
 		AudioBufferList inl = { 1, { { ch, (UInt32)(need * 4), in } } };
 		if (d->input) ring_read(d, in, need);
@@ -550,10 +567,11 @@ static void* iothread(void* arg) {
 		}
 		pthread_mutex_lock(&d->lock);
 		d->in_io = 0;
+		int still_run = d->threadrun;
 		pthread_cond_broadcast(&d->io_cond);
 		pthread_mutex_unlock(&d->lock);
 
-		if (!d->input) {
+		if (!d->input && still_run) {
 			// CoreAudio's in-process AQMEIO_HAL keeps the output IOProc pumping all-zero PCM
 			// across AVAudioEngine.stop()/reset()/AVAudioSession.setActive(false). Release the
 			// RunningBoard active-audio flock after 2.0s of pure silence and re-acquire immediately
@@ -576,7 +594,9 @@ static void* iothread(void* arg) {
 			}
 			float g = d->mute || d->appmute ? 0 : d->volume * d->appvol;
 			if (g != 1) for (size_t k = 0; k < need; k++) mix[k] *= g;
-			output_write_framed(d, mix, need * 4);
+			pthread_mutex_lock(&d->lock);
+			if (d->threadrun) output_write_framed(d, mix, need * 4);
+			pthread_mutex_unlock(&d->lock);
 		}
 		double next_sample = sample + (double)frames;
 		// fell far behind (the process was stopped, e.g. in a debugger): restart the clock
@@ -588,6 +608,20 @@ static void* iothread(void* arg) {
 			d->t0 = after;
 		}
 		pthread_mutex_unlock(&d->lock);
+	}
+	if (!d->input) {
+		// Ensure output socket FD is closed even if dev_stop() was called from inside an IOProc
+		// on this thread (where dev_stop() detached instead of joining).
+		pthread_mutex_lock(&d->lock);
+		if (!d->threadrun && d->sock >= 0) {
+			shutdown(d->sock, SHUT_RDWR);
+			close(d->sock);
+			d->sock = -1;
+			d->out_pend_off = 0;
+			d->out_pend_len = 0;
+		}
+		pthread_mutex_unlock(&d->lock);
+		audio_lock_release(d);
 	}
 	free(mix); free(buf); free(in); free(din);
 	return NULL;
@@ -1117,8 +1151,8 @@ static OSStatus my_DestroyIOProcID(AudioObjectID o, AudioDeviceIOProcID id) {
 	p->running = 0;
 	int need_stop_dup = was_running && !anyduplex_locked(d);
 	int need_stop_dev = was_running && !anyrunning_locked(d);
-	// Wait for any in-flight IO cycle to finish before releasing block/user data (skip if called from iothread).
-	while (d->in_io && !(d->threadrun && pthread_equal(pthread_self(), d->thread))) {
+	// Wait for any in-flight IO cycle to finish before releasing block/user data (skip if called from the active iothread).
+	while (d->in_io && !pthread_equal(pthread_self(), d->io_tid)) {
 		pthread_cond_wait(&d->io_cond, &d->lock);
 	}
 	AudioDeviceIOBlock blk = p->block;

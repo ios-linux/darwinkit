@@ -2000,6 +2000,60 @@ __attribute__((constructor)) static void shim_ax_init(void)
 	_dyld_register_func_for_add_image(shim_ax_added);
 }
 
+// Wave S Virtual Hardware Suite (host/simhw/libsimhw.dylib): loaded lazily into simulator apps
+// and hooked daemons whenever $X86SIM_SIMHW_DIR contains any active virtual hardware config
+// (cam.json, ble.json, storekit/storekit-local.json, apns-queue.jsonl, auth.json, motion.json).
+static int shim_simhw_has_config(const char* dir)
+{
+	static const char* const files[] = {
+		"cam.json",
+		"ble.json",
+		"storekit/storekit-local.json",
+		"apns-queue.jsonl",
+		"auth.json",
+		"motion.json",
+	};
+	struct stat st;
+	char p[1024];
+	for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+		int n = snprintf(p, sizeof(p), "%s/%s", dir, files[i]);
+		if (n > 0 && (size_t) n < sizeof(p) && stat(p, &st) == 0 && st.st_size > 0)
+			return 1;
+	}
+	return 0;
+}
+
+__attribute__((constructor)) static void shim_simhw_init(void)
+{
+	const char* lib = getenv("X86SIM_SIMHW_DYLIB");
+	if (!lib || !*lib || getenv("X86SIM_SIMHW_OFF"))
+		return;
+	const char* dir = getenv("X86SIM_SIMHW_DIR");
+	char fallback[1024];
+	if (!dir || !*dir) {
+		const char* home = getenv("HOME");
+		if (home && *home) {
+			int n = snprintf(fallback, sizeof(fallback), "%s/tmp/x86sim-simhw", home);
+			if (n > 0 && (size_t) n < sizeof(fallback))
+				dir = fallback;
+		}
+	}
+	if (!dir || !*dir)
+		dir = "/tmp/x86sim-simhw";
+	if (!shim_simhw_has_config(dir))
+		return;
+	void* h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
+	if (!h) {
+		char b[512];
+		int k = snprintf(b, sizeof(b), "simshim: simhw: %s\n", dlerror() ?: "dlopen failed");
+		write(2, b, (size_t) k);
+		return;
+	}
+	void (*start)(const char*) = (void (*)(const char*)) dlsym(h, "simhw_start_all");
+	if (start)
+		start(dir);
+}
+
 // x86Sim (Web Inspector): webinspectord's debugger socket. The job (com.apple.webinspectord) declares a launchd socket
 // (SecureSocketWithKey RWI_LISTEN_SOCKET, the socket Safari's Develop menu connects to on a Mac). launchd_sim binds it in
 // a mkdtemp directory of the device's /private/var/tmp, which on the host is longer than a sun_path: Darling truncates it

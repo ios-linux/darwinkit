@@ -39,16 +39,20 @@ use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
 use x509_cert::time::{Time, Validity};
 use x509_cert::{Certificate, TbsCertificate, Version};
 
-/// Seam C contract (`simhw` <-> `simstubd`): Mach services that MUST remain live (never parked by
-/// `simstubd`) so the Wave S virtual hardware shims and Apple frameworks they hook remain functional.
+/// Seam C contract (`simhw` <-> `simstubd`): real iOS Simulator Mach services that MUST remain
+/// live (never parked by `simstubd`) when `<device>/simhw.json` is present so the Wave S virtual
+/// hardware shims and Apple frameworks they hook remain functional.
 pub const SIMHW_REQUIRED_MACH_SERVICES: &[&str] = &[
-    // Apple guest daemons hooked or fronted by simhw shims
+    // Real iOS Simulator daemons hooked or fronted by simhw shims
     "com.apple.storekitd",
     "com.apple.bluetoothd",
     "com.apple.apsd",
-    "com.apple.CoreLocation.agent",
-    "com.apple.LocalAuthentication.Daemon",
-    "com.apple.cmio.AVCAssistant",
+    "com.apple.locationd",
+    "com.apple.usernotificationsd",
+    "com.apple.CoreAuthentication.daemon",
+    "com.apple.LocalAuthenticationUIService",
+    "com.apple.cameracaptured",
+    "com.apple.cmio.registerassistantservice",
     // simhw guest shim endpoints
     "com.x86sim.simhw.cam",
     "com.x86sim.simhw.ble",
@@ -71,6 +75,11 @@ pub fn simhw_dir(device: &Path) -> PathBuf {
 /// Device-local `simnet` directory read by `libsimnet.dylib` (`<device>/data/x86sim-net`).
 pub fn simnet_dir(device: &Path) -> PathBuf {
     device.join("data/x86sim-net")
+}
+
+/// Seam C activation marker read by `simstubd` / boot (`<device>/simhw.json`).
+pub fn simhw_marker_path(device: &Path) -> PathBuf {
+    device.join("simhw.json")
 }
 
 /// Private local-testing certificate & StoreKit catalog directory (explicitly separate from
@@ -110,7 +119,36 @@ fn sha256_hex(data: &[u8]) -> String {
     crate::hex(&Sha256::digest(data))
 }
 
-/// Atomically writes `bytes` to `path` via a unique sibling temp file and rename.
+#[cfg(windows)]
+fn replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(lp_existing: *const u16, lp_new: *const u16, dw_flags: u32) -> i32;
+    }
+    let mut from: Vec<u16> = src.as_os_str().encode_wide().collect();
+    from.push(0);
+    let mut to: Vec<u16> = dst.as_os_str().encode_wide().collect();
+    to.push(0);
+    // SAFETY: NUL-terminated UTF-16 buffers live across the synchronous MoveFileExW call.
+    let ok = unsafe {
+        MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+    };
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::rename(src, dst)
+}
+
+/// Atomically writes `bytes` to `path` via a unique sibling temp file and atomic replace.
 /// When `private_mode` is true, restricts permissions to `0600` on Unix before persisting.
 fn write_atomic(path: &Path, bytes: &[u8], private_mode: bool) -> Result<()> {
     if let Some(parent) = path.parent() {
@@ -153,9 +191,9 @@ fn write_atomic(path: &Path, bytes: &[u8], private_mode: bool) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    if let Err(e) = fs::rename(&tmp, path) {
+    if let Err(e) = replace_file(&tmp, path) {
         let _ = fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("rename {} -> {}", tmp.display(), path.display()));
+        return Err(e).with_context(|| format!("replace {} -> {}", tmp.display(), path.display()));
     }
     Ok(())
 }
@@ -415,6 +453,7 @@ pub fn set_camera(device: &Path, mut cfg: CamConfig) -> Result<CamConfig> {
         }
     }
     write_json_atomic(&root.join("cam.json"), &cfg, false)?;
+    sync_simhw_marker(device)?;
     Ok(cfg)
 }
 
@@ -428,6 +467,7 @@ pub fn clear_camera(device: &Path) -> Result<()> {
     remove_if_exists(&root.join("cam-qrcode.png"))?;
     remove_if_exists(&root.join("cam-asset.png"))?;
     remove_if_exists(&root.join("cam-asset.mp4"))?;
+    sync_simhw_marker(device)?;
     Ok(())
 }
 
@@ -557,6 +597,7 @@ impl BleProfile {
 pub fn set_ble_profile(device: &Path, profile: BleProfile) -> Result<BleProfile> {
     profile.validate()?;
     write_json_atomic(&simhw_dir(device).join("ble.json"), &profile, false)?;
+    sync_simhw_marker(device)?;
     Ok(profile)
 }
 
@@ -566,6 +607,7 @@ pub fn get_ble_profile(device: &Path) -> Result<Option<BleProfile>> {
 
 pub fn clear_ble_profile(device: &Path) -> Result<()> {
     remove_if_exists(&simhw_dir(device).join("ble.json"))?;
+    sync_simhw_marker(device)?;
     Ok(())
 }
 
@@ -993,6 +1035,7 @@ pub fn configure_storekit(device: &Path, storekit_path: &Path, bundle_id: &str) 
         transactions: Vec::new(),
     };
     write_json_atomic(&storekit_dir(device).join("storekit-local.json"), &state, false)?;
+    sync_simhw_marker(device)?;
     Ok(state)
 }
 
@@ -1152,6 +1195,7 @@ pub fn enqueue_apns(device: &Path, push: ApnsPush) -> Result<ApnsPush> {
         .open(&path)
         .with_context(|| format!("open {}", path.display()))?;
     f.write_all(line.as_bytes()).with_context(|| format!("append {}", path.display()))?;
+    sync_simhw_marker(device)?;
     Ok(push)
 }
 
@@ -1176,6 +1220,7 @@ pub fn list_apns_queue(device: &Path) -> Result<Vec<ApnsPush>> {
 
 pub fn clear_apns_queue(device: &Path) -> Result<()> {
     remove_if_exists(&simhw_dir(device).join("apns-queue.jsonl"))?;
+    sync_simhw_marker(device)?;
     Ok(())
 }
 
@@ -1280,6 +1325,18 @@ impl Default for AuthConfig {
     }
 }
 
+impl AuthConfig {
+    /// Returns a clone with all passkey `private_key_pem` material replaced with `"[REDACTED]"`
+    /// so CLI JSON output never leaks private signing keys to stdout/logs.
+    pub fn redacted(&self) -> Self {
+        let mut out = self.clone();
+        for p in &mut out.passkeys {
+            p.private_key_pem = "[REDACTED]".to_string();
+        }
+        out
+    }
+}
+
 pub fn get_auth_config(device: &Path) -> Result<AuthConfig> {
     Ok(read_json_opt(&simhw_dir(device).join("auth.json"))?.unwrap_or_default())
 }
@@ -1295,6 +1352,7 @@ pub fn set_auth_policy(
     cfg.enrolled = enrolled;
     cfg.policy = if enrolled { policy } else { BiometryPolicy::NotEnrolled };
     write_json_atomic(&simhw_dir(device).join("auth.json"), &cfg, true)?;
+    sync_simhw_marker(device)?;
     Ok(cfg)
 }
 
@@ -1325,6 +1383,7 @@ pub fn add_passkey(
     cfg.passkeys.retain(|p| !(p.rp_id == cred.rp_id && p.user_id == cred.user_id));
     cfg.passkeys.push(cred.clone());
     write_json_atomic(&simhw_dir(device).join("auth.json"), &cfg, true)?;
+    sync_simhw_marker(device)?;
     Ok(cred)
 }
 
@@ -1424,6 +1483,7 @@ pub fn stage_root_cert(device: &Path, raw_cert: &[u8], label: &str) -> Result<St
     cfg.staged_root_certs.retain(|c| c.sha256 != fp);
     cfg.staged_root_certs.push(staged.clone());
     write_json_atomic(&simhw_dir(device).join("auth.json"), &cfg, true)?;
+    sync_simhw_marker(device)?;
     Ok(staged)
 }
 
@@ -1686,6 +1746,7 @@ pub fn set_motion_imu(device: &Path, imu: ImuSample, rate_hz: u32) -> Result<Mot
         waypoint_count: 0,
     };
     write_json_atomic(&simhw_dir(device).join("motion.json"), &cfg, false)?;
+    sync_simhw_marker(device)?;
     Ok(cfg)
 }
 
@@ -1704,6 +1765,7 @@ pub fn load_gpx_route(device: &Path, gpx_path: &Path, loop_route: bool) -> Resul
         waypoint_count: waypoints.len(),
     };
     write_json_atomic(&root.join("motion.json"), &cfg, false)?;
+    sync_simhw_marker(device)?;
     Ok(cfg)
 }
 
@@ -1715,6 +1777,7 @@ pub fn clear_motion(device: &Path) -> Result<()> {
     let root = simhw_dir(device);
     remove_if_exists(&root.join("motion.json"))?;
     remove_if_exists(&root.join("motion-track.json"))?;
+    sync_simhw_marker(device)?;
     Ok(())
 }
 
@@ -1778,6 +1841,7 @@ impl ChaosConfig {
 pub fn set_chaos(device: &Path, cfg: ChaosConfig) -> Result<ChaosConfig> {
     cfg.validate()?;
     write_json_atomic(&simnet_dir(device).join("chaos.json"), &cfg, false)?;
+    sync_simhw_marker(device)?;
     Ok(cfg)
 }
 
@@ -1787,6 +1851,7 @@ pub fn get_chaos(device: &Path) -> Result<Option<ChaosConfig>> {
 
 pub fn clear_chaos(device: &Path) -> Result<()> {
     remove_if_exists(&simnet_dir(device).join("chaos.json"))?;
+    sync_simhw_marker(device)?;
     Ok(())
 }
 
@@ -1811,6 +1876,7 @@ pub fn load_har_replay_str(device: &Path, raw: &str) -> Result<usize> {
         anyhow::ensure!(status.is_some(), "HAR entry {idx} missing response.status");
     }
     write_json_atomic(&simnet_dir(device).join("har.json"), &val, false)?;
+    sync_simhw_marker(device)?;
     Ok(entries.len())
 }
 
@@ -1821,6 +1887,35 @@ pub fn load_har_replay_file(device: &Path, har_path: &Path) -> Result<usize> {
 
 pub fn clear_har_replay(device: &Path) -> Result<()> {
     remove_if_exists(&simnet_dir(device).join("har.json"))?;
+    sync_simhw_marker(device)?;
+    Ok(())
+}
+
+/// Keeps `<device>/simhw.json` synchronized with active virtual hardware configuration so
+/// `simstubd` / boot (Seam C) knows whether to keep `SIMHW_REQUIRED_MACH_SERVICES` live.
+pub fn sync_simhw_marker(device: &Path) -> Result<()> {
+    let active = simhw_dir(device).join("cam.json").is_file()
+        || simhw_dir(device).join("ble.json").is_file()
+        || storekit_dir(device).join("storekit-local.json").is_file()
+        || !list_apns_queue(device)?.is_empty()
+        || simhw_dir(device).join("auth.json").is_file()
+        || simhw_dir(device).join("motion.json").is_file()
+        || simnet_dir(device).join("har.json").is_file()
+        || get_chaos(device)?.is_some_and(|c| c.enabled && !c.rules.is_empty());
+    let marker = simhw_marker_path(device);
+    if active {
+        write_json_atomic(
+            &marker,
+            &json!({
+                "enabled": true,
+                "simhw_dir": "data/tmp/x86sim-simhw",
+                "required_mach_services": SIMHW_REQUIRED_MACH_SERVICES,
+            }),
+            false,
+        )?;
+    } else {
+        remove_if_exists(&marker)?;
+    }
     Ok(())
 }
 
@@ -1840,6 +1935,15 @@ pub struct SimHwStatus {
     pub motion: Option<MotionConfig>,
     pub net_chaos: Option<ChaosConfig>,
     pub net_har_loaded: bool,
+}
+
+impl SimHwStatus {
+    /// Returns a clone with all private key material redacted for safe CLI/JSON output.
+    pub fn redacted(&self) -> Self {
+        let mut out = self.clone();
+        out.auth = self.auth.redacted();
+        out
+    }
 }
 
 pub fn status(device: &Path) -> Result<SimHwStatus> {
@@ -1874,11 +1978,43 @@ mod tests {
         assert!(SIMHW_REQUIRED_MACH_SERVICES.contains(&"com.apple.storekitd"));
         assert!(SIMHW_REQUIRED_MACH_SERVICES.contains(&"com.apple.bluetoothd"));
         assert!(SIMHW_REQUIRED_MACH_SERVICES.contains(&"com.apple.apsd"));
-        assert!(SIMHW_REQUIRED_MACH_SERVICES.contains(&"com.apple.LocalAuthentication.Daemon"));
+        assert!(SIMHW_REQUIRED_MACH_SERVICES.contains(&"com.apple.locationd"));
+        assert!(SIMHW_REQUIRED_MACH_SERVICES.contains(&"com.apple.usernotificationsd"));
+        assert!(SIMHW_REQUIRED_MACH_SERVICES.contains(&"com.apple.CoreAuthentication.daemon"));
+        assert!(SIMHW_REQUIRED_MACH_SERVICES.contains(&"com.apple.LocalAuthenticationUIService"));
+        assert!(SIMHW_REQUIRED_MACH_SERVICES.contains(&"com.apple.cameracaptured"));
+        assert!(SIMHW_REQUIRED_MACH_SERVICES.contains(&"com.apple.cmio.registerassistantservice"));
         let mut uniq: Vec<&str> = SIMHW_REQUIRED_MACH_SERVICES.to_vec();
         uniq.sort_unstable();
         uniq.dedup();
         assert_eq!(uniq.len(), SIMHW_REQUIRED_MACH_SERVICES.len());
+    }
+
+    #[test]
+    fn simhw_marker_syncs_and_cli_redacts_private_keys() {
+        let dev = temp_device("marker-redact");
+        assert!(!simhw_marker_path(&dev).exists());
+
+        set_camera(&dev, CamConfig::default()).unwrap();
+        assert!(simhw_marker_path(&dev).is_file());
+        let marker_val: Value = serde_json::from_slice(&fs::read(simhw_marker_path(&dev)).unwrap()).unwrap();
+        assert_eq!(marker_val["enabled"], true);
+        clear_camera(&dev).unwrap();
+        assert!(!simhw_marker_path(&dev).exists());
+
+        let cred = add_passkey(&dev, "example.com", "u1", "alice").unwrap();
+        assert!(simhw_marker_path(&dev).is_file());
+        assert!(cred.private_key_pem.contains("BEGIN PRIVATE KEY"));
+
+        let st_json = serde_json::to_string_pretty(&status(&dev).unwrap().redacted()).unwrap();
+        assert!(!st_json.contains("BEGIN PRIVATE KEY"), "private_key_pem leaked into status JSON");
+        assert!(st_json.contains("\"[REDACTED]\""));
+
+        let auth_json = serde_json::to_string_pretty(&get_auth_config(&dev).unwrap().redacted()).unwrap();
+        assert!(!auth_json.contains("BEGIN PRIVATE KEY"), "private_key_pem leaked into auth JSON");
+        assert!(auth_json.contains("\"[REDACTED]\""));
+
+        let _ = fs::remove_dir_all(&dev);
     }
 
     #[test]

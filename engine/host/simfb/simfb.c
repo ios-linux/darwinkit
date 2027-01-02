@@ -186,6 +186,7 @@ struct disp {
 	uint32_t id, w, h;
 	uint32_t type;   // SFBDisplayGetType: 0 a built-in panel, 1 an external display (see main_display_type)
 	uint32_t refresh_centihz;   // configured refresh rate in centi-Hz (6000 = 60 Hz, 12000 = 120 Hz)
+	uint64_t vs_period_ns;      // per-display vsync pacing period in ns (1 = pacing disabled via SIMFB_HZ<=0)
 	CFStringRef name, devname, uid;
 	char ring_path[1024];
 	// frame ring
@@ -554,17 +555,36 @@ EXPORT void SFBDisplayGetPreferredMode(SFBDisplayRef d, SFBDisplayMode* out) { f
 EXPORT void SFBDisplayGetCurrentMode(SFBDisplayRef d, SFBDisplayMode* out) { fill_mode(d, out); }
 EXPORT bool SFBDisplayGetExtendedProperties(SFBDisplayRef d, void* out) { return false; }
 EXPORT CFArrayRef SFBDisplayCopyExtendedPropertyProtocols(SFBDisplayRef d) { return CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks); }
-static uint64_t vs_period_ns;
+static bool simfb_pacing_disabled_env(void) {
+	const char* hz = getenv("SIMFB_HZ");
+	if (!hz || !*hz) hz = getenv("SIMFB_REFRESH_HZ");
+	if (!hz || !*hz) return false;
+	char* end = NULL;
+	double v = strtod(hz, &end);
+	return end != hz && isfinite(v) && v <= 0.0;
+}
+
+static uint64_t simfb_vsync_period_ns(struct disp* D) {
+	if (simfb_pacing_disabled_env()) {
+		D->vs_period_ns = 1;
+		return 1;
+	}
+	if (D->vs_period_ns <= 1) {
+		uint32_t chz = disp_refresh_centihz(D);
+		D->vs_period_ns = 100000000000ull / (uint64_t)chz;
+	}
+	return D->vs_period_ns;
+}
+
 EXPORT bool SFBDisplaySetCurrentMode(SFBDisplayRef d, const SFBDisplayMode* m, CFErrorRef* e) {
 	(void)e;
 	if (m && m->refresh_centihz >= 100u && m->refresh_centihz <= 24000u) {
 		struct disp* D = disp_of(d);
 		pthread_mutex_lock(&gpu_lock);
 		D->refresh_centihz = m->refresh_centihz;
-		const char* hz_env = getenv("SIMFB_HZ");
-		if (!hz_env || atof(hz_env) > 0.0) {
-			vs_period_ns = 100000000000ull / (uint64_t)m->refresh_centihz;
-		}
+		D->vs_period_ns = simfb_pacing_disabled_env()
+			? 1
+			: (100000000000ull / (uint64_t)m->refresh_centihz);
 		pthread_mutex_unlock(&gpu_lock);
 	}
 	return true;
@@ -1469,8 +1489,9 @@ static void vsync_fire(struct disp* D) {   // on dump_q
 	D->vs_sc = NULL; D->vs_armed = false;
 	if (p.count == 0u) { pthread_mutex_unlock(&gpu_lock); if (sc) CFRelease(sc); return; }
 	uint64_t now = now_ns();
+	uint64_t period_ns = simfb_vsync_period_ns(D);
 	// keep the slot grid while frames keep coming; start a new one after a pause
-	D->vs_last_ns = (now - D->vs_last_ns < 2 * vs_period_ns) ? D->vs_last_ns + vs_period_ns : now;
+	D->vs_last_ns = (now - D->vs_last_ns < 2 * period_ns) ? D->vs_last_ns + period_ns : now;
 	if (D->vs_last_ns > now) D->vs_last_ns = now;
 	pthread_mutex_unlock(&gpu_lock);
 	dump(sc, &p, t0ns, avoid_sync);
@@ -1491,16 +1512,8 @@ static void present_fire_locked(struct disp* D, size_t i, bool avoid_sync, struc
 	memmove(&present[i], &present[i + 1], (D->npresent - i - 1) * sizeof(present[0]));
 	D->npresent--;
 	stat_frames++;
-	if (!vs_period_ns) {
-		const char* hz = getenv("SIMFB_HZ");
-		if (hz && *hz && atof(hz) <= 0.0) {
-			vs_period_ns = 1;
-		} else {
-			uint32_t chz = disp_refresh_centihz(D);
-			vs_period_ns = 100000000000ull / (uint64_t)chz;
-		}
-	}
-	if (vs_period_ns <= 1) {
+	uint64_t period_ns = simfb_vsync_period_ns(D);
+	if (period_ns <= 1) {
 		struct simfb_async_present* ap = (struct simfb_async_present*)malloc(sizeof(*ap));
 		if (ap) {
 			ap->sc = sc;
@@ -1522,7 +1535,7 @@ static void present_fire_locked(struct disp* D, size_t i, bool avoid_sync, struc
 	D->vs_sc = sc; D->vs_t0ns = t0ns; D->vs_avoid_sync = avoid_sync;
 	if (!D->vs_armed) {
 		D->vs_armed = true;
-		uint64_t now = now_ns(), next = D->vs_last_ns + vs_period_ns;
+		uint64_t now = now_ns(), next = D->vs_last_ns + period_ns;
 		if (next <= now) {
 			dispatch_async_f(dump_q, D, vsync_fire_cb);
 		} else {
@@ -1532,7 +1545,7 @@ static void present_fire_locked(struct disp* D, size_t i, bool avoid_sync, struc
 				dispatch_source_set_event_handler_f(D->vs_timer, vsync_fire_cb);
 				dispatch_resume(D->vs_timer);
 			}
-			uint64_t leeway = vs_period_ns <= 10000000ull ? (500ull * NSEC_PER_USEC) : (1ull * NSEC_PER_MSEC);
+			uint64_t leeway = period_ns <= 10000000ull ? (500ull * NSEC_PER_USEC) : (1ull * NSEC_PER_MSEC);
 			dispatch_source_set_timer(D->vs_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(next - now)),
 				DISPATCH_TIME_FOREVER, leeway);
 		}

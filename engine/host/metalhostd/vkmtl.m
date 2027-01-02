@@ -1320,7 +1320,8 @@ static void* vk_event_port_loop(void* arg) {
 - (void)setSignaledValue:(uint64_t)v {
 	uint64_t p[2] = { _vkid, v };
 	vk_send(VKMTL_EVENT_SET, p, sizeof(p));
-	[self vkRecordSignaled:v];
+	// Store unconditionally so lowering an event value never leaves a stale higher cache entry.
+	atomic_store_explicit(&_lastSignaled, v, memory_order_release);
 	vk_event_notify_waiters();
 	[self checkListeners];
 }

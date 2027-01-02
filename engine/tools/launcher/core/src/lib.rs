@@ -274,7 +274,6 @@ pub mod saved;
 #[cfg(unix)]
 pub mod xctest;
 /// the services a phone's boot starts (jetsam, simaudio, mdnsresponder, fmrelay, prefetch): x86sim ctl <tool>
-#[cfg(unix)]
 pub mod services;
 #[cfg(unix)]
 pub mod setup;

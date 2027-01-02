@@ -292,6 +292,8 @@ pub fn guard(dev: &Path, st: &Path, prefix: &Path, at_home: impl FnOnce()) {
     tracing::debug!("{v:?}");
     let Verdict::Stalled(why) = v else {
         if v == Verdict::Home {
+            // Release boot concurrency claim immediately upon reaching Home (OPT-O2-1 / HIGH-5).
+            let _ = crate::limits::Claim::release_at_home(dev, None);
             at_home();
         }
         return;

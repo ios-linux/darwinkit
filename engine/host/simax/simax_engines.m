@@ -26,7 +26,7 @@
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
+#include <mach/vm_map.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <sys/mman.h>
@@ -67,7 +67,7 @@ static int rebind_image(const struct mach_header_64* mh, intptr_t slide, void* f
 					// Never write to a page we failed to make writable (avoids immediate SIGSEGV).
 					BOOL writable = mprotect((void*)a, page, PROT_READ | PROT_WRITE) == 0;
 					if (!writable) {
-						writable = mach_vm_protect(mach_task_self(), (mach_vm_address_t)a, (mach_vm_size_t)page,
+						writable = vm_protect(mach_task_self(), (vm_address_t)a, (vm_size_t)page,
 							FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) == KERN_SUCCESS;
 					}
 					if (!writable) continue;
