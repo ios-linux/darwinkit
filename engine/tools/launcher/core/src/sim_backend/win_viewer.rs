@@ -580,10 +580,108 @@ struct FrameSlot {
     h: u32,
     seq: u64,
     bgra: Vec<u8>,
-    /// `None` = full repaint required; `Some(rects)` = accumulated incremental `FRM2` dirty rects.
-    dirty_rects: Option<Vec<DirtyRect>>,
+    /// `true` whenever a full frame or resize arrived and has NOT yet been consumed by `WM_PAINT`.
+    /// While `true`, incoming incremental `FRM2` partial rects update `bgra` in place but NEVER
+    /// downgrade the pending repaint from full-frame to partial-only.
+    full_dirty: bool,
+    /// Accumulated incremental `FRM2` dirty rects since the last `WM_PAINT` consumption
+    /// (used only when `full_dirty == false`).
+    dirty_rects: Vec<DirtyRect>,
     /// Optional `VK_KHR_external_memory_win32` NT handle for zero-copy Direct-Present on HW GPUs.
     shared_nt_handle: Option<isize>,
+}
+
+impl FrameSlot {
+    /// Applies a newly received frame from `rx_thread` into the shared slot without ever
+    /// downgrading an unconsumed full frame (`full_dirty == true`) to partial-rect-only state.
+    fn push_frame(
+        &mut self,
+        width: u32,
+        height: u32,
+        canvas: &[u8],
+        incoming_dirty: Option<&[DirtyRect]>,
+    ) {
+        let resized = self.w != width || self.h != height || self.bgra.len() != canvas.len();
+        self.w = width;
+        self.h = height;
+        self.seq = self.seq.wrapping_add(1);
+        match (incoming_dirty, resized) {
+            (Some(rects), false) => {
+                let stride = (width as usize) * 4;
+                for r in rects {
+                    let rx = (r.x as usize) * 4;
+                    let rb = (r.w as usize) * 4;
+                    for row in 0..(r.h as usize) {
+                        let off = (r.y as usize + row) * stride + rx;
+                        if off + rb <= canvas.len() {
+                            self.bgra[off..off + rb].copy_from_slice(&canvas[off..off + rb]);
+                        }
+                    }
+                }
+                if !self.full_dirty {
+                    if self.dirty_rects.len() + rects.len() <= frm2::MAX_FRM2_RECTS {
+                        self.dirty_rects.extend_from_slice(rects);
+                    } else {
+                        self.full_dirty = true;
+                        self.dirty_rects.clear();
+                    }
+                }
+            }
+            _ => {
+                self.bgra.resize(canvas.len(), 0);
+                self.bgra.copy_from_slice(canvas);
+                self.full_dirty = true;
+                self.dirty_rects.clear();
+            }
+        }
+    }
+
+    /// Consumes pending frame updates into the `WM_PAINT` double-buffer, returning `true` if a new
+    /// sequence was handed off.
+    fn consume_into_paint(
+        &mut self,
+        paint_bgra: &mut Vec<u8>,
+        paint_w: &mut u32,
+        paint_h: &mut u32,
+        paint_seq: &mut u64,
+        paint_dirty: &mut Option<Vec<DirtyRect>>,
+        paint_shared_nt_handle: &mut Option<isize>,
+    ) -> bool {
+        if self.seq == *paint_seq
+            || self.w == 0
+            || self.h == 0
+            || self.bgra.len() < (self.w as usize) * (self.h as usize) * 4
+        {
+            return false;
+        }
+        let size_changed = self.w != *paint_w || self.h != *paint_h;
+        if !size_changed && !self.full_dirty && paint_bgra.len() == self.bgra.len() {
+            let rects = std::mem::take(&mut self.dirty_rects);
+            let stride = (self.w as usize) * 4;
+            for r in &rects {
+                let rx = (r.x as usize) * 4;
+                let rb = (r.w as usize) * 4;
+                for row in 0..(r.h as usize) {
+                    let off = (r.y as usize + row) * stride + rx;
+                    if off + rb <= self.bgra.len() {
+                        paint_bgra[off..off + rb].copy_from_slice(&self.bgra[off..off + rb]);
+                    }
+                }
+            }
+            *paint_dirty = Some(rects);
+        } else {
+            paint_bgra.resize(self.bgra.len(), 0);
+            paint_bgra.copy_from_slice(&self.bgra);
+            *paint_dirty = None;
+            self.full_dirty = false;
+            self.dirty_rects.clear();
+        }
+        *paint_w = self.w;
+        *paint_h = self.h;
+        *paint_seq = self.seq;
+        *paint_shared_nt_handle = self.shared_nt_handle;
+        true
+    }
 }
 
 struct BenchMetrics {
@@ -974,44 +1072,14 @@ unsafe extern "system" fn wnd_proc(
 
                 // O(1) handoff from rx_thread -> paint buffer without holding mutex during scaling/present.
                 if let Ok(mut slot) = data.shared.frame.lock() {
-                    if slot.seq != data.paint_seq
-                        && slot.w > 0
-                        && slot.h > 0
-                        && slot.bgra.len() >= (slot.w as usize) * (slot.h as usize) * 4
-                    {
-                        let size_changed = slot.w != data.paint_w || slot.h != data.paint_h;
-                        // Keep full canvas synchronized across double-buffered swaps:
-                        // If incremental dirty rects arrived without resize, copy only dirty rects into paint_bgra
-                        // so we avoid cloning the full 12 MB canvas on every FRM2 frame.
-                        if !size_changed
-                            && data.paint_bgra.len() == slot.bgra.len()
-                            && slot.dirty_rects.is_some()
-                        {
-                            let rects = slot.dirty_rects.take().unwrap_or_default();
-                            let stride = (slot.w as usize) * 4;
-                            for r in &rects {
-                                let rx = (r.x as usize) * 4;
-                                let rb = (r.w as usize) * 4;
-                                for row in 0..(r.h as usize) {
-                                    let off = (r.y as usize + row) * stride + rx;
-                                    if off + rb <= slot.bgra.len() {
-                                        data.paint_bgra[off..off + rb]
-                                            .copy_from_slice(&slot.bgra[off..off + rb]);
-                                    }
-                                }
-                            }
-                            data.paint_dirty = Some(rects);
-                        } else {
-                            data.paint_bgra.resize(slot.bgra.len(), 0);
-                            data.paint_bgra.copy_from_slice(&slot.bgra);
-                            data.paint_dirty = None;
-                            slot.dirty_rects = None;
-                        }
-                        data.paint_w = slot.w;
-                        data.paint_h = slot.h;
-                        data.paint_seq = slot.seq;
-                        data.paint_shared_nt_handle = slot.shared_nt_handle;
-                    }
+                    slot.consume_into_paint(
+                        &mut data.paint_bgra,
+                        &mut data.paint_w,
+                        &mut data.paint_h,
+                        &mut data.paint_seq,
+                        &mut data.paint_dirty,
+                        &mut data.paint_shared_nt_handle,
+                    );
                 }
 
                 let has_frame = data.paint_w > 0
@@ -1740,7 +1808,8 @@ pub fn run_view(args: &[String]) -> Result<i32> {
             h: offer.height,
             seq: 0,
             bgra: Vec::new(),
-            dirty_rects: None,
+            full_dirty: true,
+            dirty_rects: Vec::new(),
             shared_nt_handle,
         }),
         metrics: Mutex::new(BenchMetrics {
@@ -1816,42 +1885,12 @@ pub fn run_view(args: &[String]) -> Result<i32> {
             };
 
             if let Ok(mut slot) = rx_shared.frame.lock() {
-                let resized = slot.w != info.width
-                    || slot.h != info.height
-                    || slot.bgra.len() != canvas.len();
-                slot.w = info.width;
-                slot.h = info.height;
-                slot.seq = slot.seq.wrapping_add(1);
-                match (&info.dirty_rects, resized) {
-                    (Some(rects), false) => {
-                        let stride = (info.width as usize) * 4;
-                        for r in rects {
-                            let rx = (r.x as usize) * 4;
-                            let rb = (r.w as usize) * 4;
-                            for row in 0..(r.h as usize) {
-                                let off = (r.y as usize + row) * stride + rx;
-                                if off + rb <= canvas.len() {
-                                    slot.bgra[off..off + rb]
-                                        .copy_from_slice(&canvas[off..off + rb]);
-                                }
-                            }
-                        }
-                        if let Some(existing) = slot.dirty_rects.as_mut() {
-                            if existing.len() + rects.len() <= frm2::MAX_FRM2_RECTS {
-                                existing.extend_from_slice(rects);
-                            } else {
-                                slot.dirty_rects = None;
-                            }
-                        } else {
-                            slot.dirty_rects = Some(rects.clone());
-                        }
-                    }
-                    _ => {
-                        slot.bgra.resize(canvas.len(), 0);
-                        slot.bgra.copy_from_slice(&canvas);
-                        slot.dirty_rects = None;
-                    }
-                }
+                slot.push_frame(
+                    info.width,
+                    info.height,
+                    &canvas,
+                    info.dirty_rects.as_deref(),
+                );
             }
 
             rx_shared.frames_rx.fetch_add(1, Ordering::Relaxed);
@@ -2263,6 +2302,84 @@ mod tests {
             resolve_audio_tap_sock(Some("/custom/simaudio-tap.sock"), Some("device-a64-qa")),
             "/custom/simaudio-tap.sock"
         );
+    }
+
+    #[test]
+    fn frame_slot_preserves_full_dirty_when_partial_frm2_arrives_before_paint() {
+        let mut slot = FrameSlot {
+            w: 4,
+            h: 4,
+            seq: 0,
+            bgra: Vec::new(),
+            full_dirty: true,
+            dirty_rects: Vec::new(),
+            shared_nt_handle: None,
+        };
+        let mut paint_bgra = Vec::new();
+        let mut paint_w = 0u32;
+        let mut paint_h = 0u32;
+        let mut paint_seq = 0u64;
+        let mut paint_dirty: Option<Vec<DirtyRect>> = Some(Vec::new());
+        let mut paint_nt: Option<isize> = None;
+
+        // 1. First full frame arrives and is painted (baseline synchronized).
+        let canvas0 = vec![0x11u8; 4 * 4 * 4];
+        slot.push_frame(4, 4, &canvas0, None);
+        assert!(slot.full_dirty);
+        assert!(slot.consume_into_paint(
+            &mut paint_bgra,
+            &mut paint_w,
+            &mut paint_h,
+            &mut paint_seq,
+            &mut paint_dirty,
+            &mut paint_nt,
+        ));
+        assert!(paint_dirty.is_none());
+        assert!(!slot.full_dirty);
+
+        // 2. A second full frame arrives, then a partial FRM2 frame arrives BEFORE WM_PAINT runs.
+        let mut canvas1 = vec![0x22u8; 4 * 4 * 4];
+        slot.push_frame(4, 4, &canvas1, None);
+        assert!(slot.full_dirty);
+
+        let r1 = DirtyRect { x: 1, y: 1, w: 2, h: 2 };
+        for row in 1..3usize {
+            for col in 1..3usize {
+                let off = (row * 4 + col) * 4;
+                canvas1[off..off + 4].copy_from_slice(&[0x99, 0x88, 0x77, 0xFF]);
+            }
+        }
+        slot.push_frame(4, 4, &canvas1, Some(&[r1]));
+        // Critical invariant: partial FRM2 must NEVER downgrade an unconsumed full frame!
+        assert!(slot.full_dirty);
+
+        assert!(slot.consume_into_paint(
+            &mut paint_bgra,
+            &mut paint_w,
+            &mut paint_h,
+            &mut paint_seq,
+            &mut paint_dirty,
+            &mut paint_nt,
+        ));
+        assert!(paint_dirty.is_none(), "WM_PAINT must receive full repaint");
+        assert_eq!(paint_bgra, canvas1);
+        assert!(!slot.full_dirty);
+
+        // 3. Now that full frame is consumed, a subsequent partial FRM2 frame stays incremental.
+        let r2 = DirtyRect { x: 0, y: 0, w: 1, h: 1 };
+        canvas1[0..4].copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xFF]);
+        slot.push_frame(4, 4, &canvas1, Some(&[r2]));
+        assert!(!slot.full_dirty);
+        assert!(slot.consume_into_paint(
+            &mut paint_bgra,
+            &mut paint_w,
+            &mut paint_h,
+            &mut paint_seq,
+            &mut paint_dirty,
+            &mut paint_nt,
+        ));
+        assert_eq!(paint_dirty, Some(vec![r2]));
+        assert_eq!(&paint_bgra[0..4], &[0xAA, 0xBB, 0xCC, 0xFF]);
     }
 
     #[test]

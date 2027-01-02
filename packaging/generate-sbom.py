@@ -25,6 +25,7 @@ CARGO_LOCK_GLOBS = (
     "engine/tools/launcher/Cargo.lock",
     "engine/tools/pkgtools/Cargo.lock",
     "engine/tools/shim/Cargo.lock",
+    "engine/tools/win-tools/Cargo.lock",
     "engine/linux/mtlvk/Cargo.lock",
 )
 ZERO_DEP_CARGO_TOMLS = (

@@ -498,8 +498,31 @@ impl DxgiPresenter {
             bail!("IDXGIFactory2::CreateSwapChainForHwnd(FLIP) failed: hr=0x{hr:08x}");
         }
 
-        let staging_tex = Self::create_dynamic_texture(device, width, height)?;
-        let shared_mem = SharedMemStagingBuffer::new(width, height)?;
+        let staging_tex = match Self::create_dynamic_texture(device, width, height) {
+            Ok(t) => t,
+            Err(e) => {
+                unsafe {
+                    com_release(swap_chain);
+                    com_release(device5);
+                    com_release(context);
+                    com_release(device);
+                }
+                return Err(e);
+            }
+        };
+        let shared_mem = match SharedMemStagingBuffer::new(width, height) {
+            Ok(m) => m,
+            Err(e) => {
+                unsafe {
+                    com_release(staging_tex);
+                    com_release(swap_chain);
+                    com_release(device5);
+                    com_release(context);
+                    com_release(device);
+                }
+                return Err(e);
+            }
+        };
 
         Ok(Self {
             device,
@@ -577,14 +600,21 @@ impl DxgiPresenter {
         if hr < 0 {
             bail!("IDXGISwapChain::ResizeBuffers({width}x{height}) failed: hr=0x{hr:08x}");
         }
+        // Swap chain buffers were resized: DXGI Flip-Model mandates dirty_rects_count == 0 on next Present1.
+        self.first_present = true;
         let new_tex = Self::create_dynamic_texture(self.device, width, height)?;
-        let new_shmem = SharedMemStagingBuffer::new(width, height)?;
+        let new_shmem = match SharedMemStagingBuffer::new(width, height) {
+            Ok(m) => m,
+            Err(e) => {
+                unsafe { com_release(new_tex) };
+                return Err(e);
+            }
+        };
         unsafe { com_release(self.staging_tex) };
         self.staging_tex = new_tex;
         self.shared_mem = new_shmem;
         self.width = width;
         self.height = height;
-        self.first_present = true;
         Ok(())
     }
 

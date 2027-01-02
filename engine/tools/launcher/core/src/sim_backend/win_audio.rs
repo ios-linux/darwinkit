@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 #[cfg(windows)]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
 use std::sync::{Arc, Mutex};
 
@@ -629,7 +629,7 @@ pub use wasapi_win::WasapiRenderer;
 #[cfg(windows)]
 pub struct AudioBridgeHandle {
     stop: Arc<AtomicBool>,
-    active_hv_fd: Arc<AtomicUsize>,
+    active_hv_fd: Arc<Mutex<Option<usize>>>,
     active_job: Arc<Mutex<Option<super::win_job::WinJobObject>>>,
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -640,9 +640,12 @@ impl AudioBridgeHandle {
     /// and joins the background audio thread cleanly without ever deadlocking.
     pub fn stop_and_join(mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let fd = self.active_hv_fd.swap(0, Ordering::SeqCst);
-        if fd != 0 {
-            super::socket_bridge::shutdown_raw_socket(fd);
+        // Shutdown socket while holding the mutex so it can never race with `drop(hv)` closing
+        // and the OS reusing the Winsock handle.
+        if let Ok(mut guard) = self.active_hv_fd.lock() {
+            if let Some(fd) = guard.take() {
+                super::socket_bridge::shutdown_raw_socket(fd);
+            }
         }
         // Dropping the kill-on-close WinJobObject immediately terminates the child wsl.exe
         // process in the Windows kernel so blocking `out.read()` receives EOF right away.
@@ -664,7 +667,7 @@ pub fn spawn_wasapi_tap_bridge(
     guest_tap_sock: String,
     stop: Arc<AtomicBool>,
 ) -> AudioBridgeHandle {
-    let active_hv_fd = Arc::new(AtomicUsize::new(0));
+    let active_hv_fd: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
     let active_job: Arc<Mutex<Option<super::win_job::WinJobObject>>> = Arc::new(Mutex::new(None));
 
     let stop_t = Arc::clone(&stop);
@@ -695,7 +698,9 @@ pub fn spawn_wasapi_tap_bridge(
                     super::socket_bridge::HV_PORT_SIMAUDIO,
                 ) {
                     hv.set_read_timeout_ms(100);
-                    hv_fd_t.store(hv.raw_fd(), Ordering::SeqCst);
+                    if let Ok(mut guard) = hv_fd_t.lock() {
+                        *guard = Some(hv.raw_fd());
+                    }
                     while !stop_t.load(Ordering::Acquire) {
                         match hv.try_read_chunk(&mut buf) {
                             Ok(None) => continue, // 100 ms SO_RCVTIMEO wakeup: re-check stop flag
@@ -709,7 +714,11 @@ pub fn spawn_wasapi_tap_bridge(
                             }
                         }
                     }
-                    hv_fd_t.store(0, Ordering::SeqCst);
+                    // Clear active handle under lock BEFORE dropping `hv` (closesocket).
+                    if let Ok(mut guard) = hv_fd_t.lock() {
+                        *guard = None;
+                    }
+                    drop(hv);
                     return;
                 }
             }

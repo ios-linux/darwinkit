@@ -229,7 +229,7 @@ impl MacroPluginServer {
                     .and_then(|i| src.rfind('}').map(|j| &src[i..=j]))
                     .unwrap_or("{ EmptyView() }");
                 let expanded = format!(
-                    "enum _DarwinKitPreview_{suffix} {{\n    @MainActor static func _make() -> some View {body}\n}}"
+                    "enum _DarwinKitPreview_{suffix} {{\n    @MainActor @SwiftUI.ViewBuilder static func _make() -> some View {body}\n}}"
                 );
                 (Some(expanded), Vec::new())
             }
@@ -286,8 +286,12 @@ impl MacroPluginServer {
                     );
                 };
                 let escaped = inner.replace('\\', "\\\\").replace('"', "\\\"");
+                // Valid Swift 5.9–6.4 optional unwrap with zero Foundation dependency and no
+                // invalid `-> _` closure placeholder: `??` infers the unwrapped type `T` from
+                // the LHS `Optional<T>`, and the single-statement throwing closure invokes an
+                // explicit `-> any Swift.Error` builder carrying the diagnostic message.
                 let expanded = format!(
-                    "try ({{ () throws -> _ in\n    guard let _dkValue = ({inner}) else {{\n        throw NSError(domain: \"DarwinKit.Testing\", code: 1, userInfo: [NSLocalizedDescriptionKey: \"Expectation failed: {escaped}\"])\n    }}\n    return _dkValue\n}})()"
+                    "try ({inner}) ?? {{ throw ({{ () -> any Swift.Error in struct _DKRequireError: Swift.Error, Swift.CustomStringConvertible {{ let description: Swift.String }}; return _DKRequireError(description: \"Expectation failed: {escaped}\") }})() }}()"
                 );
                 (Some(expanded), Vec::new())
             }
@@ -608,8 +612,9 @@ mod tests {
         let s1 = p1.get("expandMacroResult").unwrap().get("expandedSource").unwrap().as_str().unwrap();
         let s2 = p2.get("expandMacroResult").unwrap().get("expandedSource").unwrap().as_str().unwrap();
         assert_ne!(s1, s2, "consecutive #Preview blocks must never collide");
+        assert!(s1.contains("@MainActor @SwiftUI.ViewBuilder static func _make() -> some View"));
 
-        // #require(opt) must expand to a throwing unwrap returning the unwrapped value, NOT assert().
+        // #require(opt) must expand to valid Swift 5.9/6.x optional unwrap (no `-> _`, no NSError, no assert).
         let req_req = parse_json(
             r##"{"expandFreestandingMacro":{"macro":{"typeName":"RequireMacro"},"syntax":{"source":"#require(user.name)"}}}"##,
         )
@@ -622,8 +627,12 @@ mod tests {
             .unwrap()
             .as_str()
             .unwrap();
-        assert!(req_src.contains("guard let _dkValue = (user.name)"));
-        assert!(req_src.contains("return _dkValue"));
+        assert!(req_src.starts_with("try (user.name) ?? { throw ("));
+        assert!(req_src.contains("-> any Swift.Error in"));
+        assert!(req_src.contains("_DKRequireError: Swift.Error, Swift.CustomStringConvertible"));
+        assert!(!req_src.contains("-> _"));
+        assert!(!req_src.contains("NSError"));
+        assert!(!req_src.contains("NSLocalizedDescriptionKey"));
         assert!(!req_src.contains("assert("));
 
         // @Entry missing explicit type annotation must fail honestly with a diagnostic.

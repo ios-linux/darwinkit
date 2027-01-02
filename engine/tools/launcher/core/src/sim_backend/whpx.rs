@@ -2,19 +2,21 @@
 //! booting our unified Linux 6.12+ `bzImage` (x86_64) or `Image` (ARM64 16K pages) directly.
 //!
 //! Architectural highlights (Wave Q / E9):
-//! - **Real Microsoft OpenVMM CLI flags (`openvmm.dev`):**
+//! - **Real Microsoft OpenVMM CLI flags (`microsoft/openvmm` `cli_args.rs`):**
 //!   - `--hypervisor whp` (selecting Windows Hypervisor Platform backend), `--processors <N>`,
-//!     `--memory size=<MB>M[,shared=on]`, `--kernel <bzImage|Image>`, `--cmdline <...>`.
-//!   - Snapshot-safe VirtIO topology: `--disk virtio-blk:file:<rootfs>` (or `--disk memdiff:file:<rootfs>`
-//!     on cloned restores so parallel clones never mutate the golden disk) + `--net virtio-net:consomme`
-//!     (working around OpenVMM's `supports_save_restore() = false` on `virtio-vsock` / `virtiofs`).
+//!     `--memory size=<MB>M[,shared=on|file=<PATH>]`, `--kernel <bzImage|Image>`, `--cmdline <...>`.
+//!   - Snapshot-safe VirtIO topology: `--virtio-blk file:<rootfs>` (or `--virtio-blk memdiff:file:<rootfs>`
+//!     on cloned restores so parallel clones never mutate the golden disk) + `--virtio-net consomme`
+//!     (or `--virtio-net consomme:hostfwd=tcp:127.0.0.1:<H>-:<G>,...`) working around OpenVMM's
+//!     `supports_save_restore() = false` on `virtio-vsock` / `virtiofs`.
 //!   - Real OpenVMM restore syntax: `--restore path=<SNAPSHOT_DIR>,kind=<same-vm|clone>` (reading
 //!     `<SNAPSHOT_DIR>/memory.bin` + `<SNAPSHOT_DIR>/state.bin` with `PAGE_WRITECOPY` demand paging,
 //!     never passing conflicting standalone memory-backing file flags).
-//!   - Real OpenVMM snapshot capture via OpenVMM's interactive control monitor (`save <DIR>`),
-//!     avoiding nonexistent cold-boot `--save` flags.
-//! - **Zero-copy guest IOSurfaces (`virtio-pmem` + `shared=on` RAM):** Exposes host-backed shared
-//!   memory via `virtio-pmem` (`VIRTIO_PMEM_F_SHMEM_REGION`) so `simfb.ring` / guest IOSurface
+//!   - Real OpenVMM snapshot capture via file-backed RAM (`--memory size=<MB>M,file=<backing_file>`
+//!     on the same filesystem as `<SNAPSHOT_DIR>`) and OpenVMM's interactive REPL `save-snapshot <DIR>`
+//!     + `shutdown` / `quit` commands (with `<SNAPSHOT_DIR>` created by OpenVMM itself).
+//! - **Zero-copy guest IOSurfaces (`--virtio-pmem <PATH>` + `shared=on` RAM):** Exposes host-backed
+//!   shared memory via `virtio-pmem` (`VIRTIO_PMEM_F_SHMEM_REGION`) so `simfb.ring` / guest IOSurface
 //!   frames map directly into host memory without TCP copies.
 //! - **Win32 Job Object binding (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`):** Every `openvmm.exe`
 //!   process is bound to a `WinJobObject` so zero microVM processes are ever orphaned on exit.
@@ -59,19 +61,24 @@ pub struct WhpxVmConfig {
     /// When `true`, enforces OpenVMM's save/restore-safe device set (`virtio-net` + `virtio-blk`
     /// + optional `virtio-pmem` only; never `virtio-vsock` or `virtiofs`).
     pub snapshot_compatible: bool,
-    /// Enables `--memory size=<MB>M,shared=on` on cold boot for host-visible shared guest RAM.
+    /// Enables `--memory size=<MB>M,shared=on` on cold boot for host-visible shared guest RAM
+    /// (ignored when `memory_backing_file` is set, since file-backed RAM implies shared mapping).
     pub shared_ram: bool,
+    /// Optional host backing file for guest RAM (`--memory size=<MB>M,file=<PATH>`), required by
+    /// OpenVMM's interactive `save-snapshot <DIR>` command (must reside on the same filesystem as
+    /// `<DIR>`; forbidden alongside `--restore`).
+    pub memory_backing_file: Option<PathBuf>,
     /// Exposes Hyper-V enlightenments (`--hv`) for `AF_HYPERV` / VMBus acceleration.
     pub enable_hv_enlightenments: bool,
-    /// Optional host backing file mapped into guest via `virtio-pmem` (`VIRTIO_PMEM_F_SHMEM_REGION`)
-    /// for zero-copy guest IOSurfaces and `simfb.ring`.
+    /// Optional host backing file mapped into guest via `--virtio-pmem <PATH>`
+    /// (`VIRTIO_PMEM_F_SHMEM_REGION`) for zero-copy guest IOSurfaces and `simfb.ring`.
     pub pmem_backing: Option<PathBuf>,
-    /// Size of the `virtio-pmem` shared region in MiB (e.g. 64 MiB for 3x Retina triple-buffered rings).
+    /// Size of the `virtio-pmem` shared region in MiB (pre-allocated on host before spawning OpenVMM).
     pub pmem_size_mb: u32,
-    /// Host->guest TCP port forwards attached to the `virtio-net` NIC (`(host_port, guest_port)`).
+    /// Host->guest TCP port forwards attached to `--virtio-net consomme:hostfwd=...` (`(host_port, guest_port)`).
     pub net_port_forwards: Vec<(u16, u16)>,
-    /// Optional `virtio-vsock` guest CID (ONLY permitted when `snapshot_compatible == false`).
-    pub vsock_cid: Option<u32>,
+    /// Optional `--virtio-vsock-path <PATH>` socket path (ONLY permitted when `snapshot_compatible == false`).
+    pub vsock_path: Option<PathBuf>,
     /// Snapshot cold/restore mode.
     pub snapshot_mode: SnapshotMode,
 }
@@ -94,6 +101,7 @@ impl WhpxVmConfig {
             cmdline: cmdline.into(),
             snapshot_compatible: true,
             shared_ram: true,
+            memory_backing_file: None,
             enable_hv_enlightenments: false,
             pmem_backing: None,
             pmem_size_mb: 64,
@@ -102,7 +110,7 @@ impl WhpxVmConfig {
                 (DEFAULT_WHPX_RAWVIEW_PORT, DEFAULT_WHPX_RAWVIEW_PORT),
                 (DEFAULT_WHPX_MTLVK_PORT, DEFAULT_WHPX_MTLVK_PORT),
             ],
-            vsock_cid: None,
+            vsock_path: None,
             snapshot_mode: SnapshotMode::ColdBoot,
         }
     }
@@ -141,10 +149,14 @@ pub struct GuestExecResponse {
     pub stderr: String,
 }
 
-/// Validates `cfg` and constructs the exact real Microsoft OpenVMM CLI argument vector.
+/// Validates `cfg` and constructs the exact real Microsoft OpenVMM CLI argument vector
+/// (`microsoft/openvmm` `openvmm/openvmm_entry/src/cli_args.rs`).
 ///
 /// Guarantees:
-/// - Uses real OpenVMM flags: `--hypervisor whp`, `--processors <N>`, `--memory size=<MB>M[,shared=on]`.
+/// - Uses exact OpenVMM flags: `--hypervisor whp`, `--processors <N>`,
+///   `--memory size=<MB>M[,shared=on|file=<PATH>]`, `--virtio-blk [memdiff:]file:<rootfs>`,
+///   `--virtio-net consomme[:hostfwd=tcp:127.0.0.1:<H>-:<G>,...]`, `--virtio-pmem <PATH>`,
+///   and `--virtio-vsock-path <PATH>` (non-snapshot only).
 /// - Refuses `virtio-vsock` when `snapshot_compatible` or restore mode is active (OpenVMM's
 ///   `virtio-vsock` reports `supports_save_restore() == false`).
 /// - Uses `memdiff:file:<rootfs>` on `RestoreClone` so parallel clones get copy-on-write disk overlays.
@@ -156,16 +168,26 @@ pub fn build_vm_args(cfg: &WhpxVmConfig) -> Result<Vec<String>> {
 
     let is_restore = !matches!(cfg.snapshot_mode, SnapshotMode::ColdBoot);
     let wants_snapshot = cfg.snapshot_compatible || is_restore;
-    if wants_snapshot && cfg.vsock_cid.is_some() {
+    if wants_snapshot && cfg.vsock_path.is_some() {
         bail!(
             "OpenVMM virtio-vsock does not support save/restore (supports_save_restore()=false); \
              use virtio-net + virtio-blk for snapshot-compatible VMs"
         );
     }
+    if is_restore && cfg.memory_backing_file.is_some() {
+        bail!(
+            "OpenVMM --restore implies file-backed memory from <SNAPSHOT_DIR>/memory.bin and \
+             cannot be combined with explicit --memory file=<PATH>"
+        );
+    }
 
     // OpenVMM `--restore` reads `<DIR>/memory.bin` automatically and conflicts with explicit
     // standalone RAM backing flags; keep `--memory size=<MB>M` clean on restore.
-    let mem_arg = if cfg.shared_ram && !is_restore {
+    let mem_arg = if is_restore {
+        format!("size={}M", cfg.memory_mb)
+    } else if let Some(mem_file) = &cfg.memory_backing_file {
+        format!("size={}M,file={}", cfg.memory_mb, mem_file.display())
+    } else if cfg.shared_ram {
         format!("size={}M,shared=on", cfg.memory_mb)
     } else {
         format!("size={}M", cfg.memory_mb)
@@ -188,47 +210,41 @@ pub fn build_vm_args(cfg: &WhpxVmConfig) -> Result<Vec<String>> {
         args.push("--hv".to_string());
     }
 
-    // Snapshot-safe virtio-blk rootfs (`memdiff:` overlay on cloned restores for disk CoW isolation).
+    // Snapshot-safe native virtio-blk rootfs (`memdiff:` overlay on cloned restores for disk CoW isolation).
     let disk_spec = match &cfg.snapshot_mode {
         SnapshotMode::RestoreClone { .. } => {
-            format!("virtio-blk:memdiff:file:{}", cfg.rootfs_img.display())
+            format!("memdiff:file:{}", cfg.rootfs_img.display())
         }
-        _ => format!("virtio-blk:file:{}", cfg.rootfs_img.display()),
+        _ => format!("file:{}", cfg.rootfs_img.display()),
     };
-    args.push("--disk".to_string());
+    args.push("--virtio-blk".to_string());
     args.push(disk_spec);
 
-    // Snapshot-safe virtio-net user-mode networking with explicit control/rawview/mtlvk port forwards.
+    // Snapshot-safe native virtio-net user-mode networking (`consomme`) with `hostfwd=` port forwards.
+    args.push("--virtio-net".to_string());
     if cfg.net_port_forwards.is_empty() {
-        args.push("--net".to_string());
-        args.push("virtio-net:consomme".to_string());
+        args.push("consomme".to_string());
     } else {
         let fwds = cfg
             .net_port_forwards
             .iter()
-            .map(|(h, g)| format!("tcp:127.0.0.1:{h}->:{g}"))
+            .map(|(h, g)| format!("hostfwd=tcp:127.0.0.1:{h}-:{g}"))
             .collect::<Vec<_>>()
-            .join(";");
-        args.push("--net".to_string());
-        args.push(format!("virtio-net:consomme,forward={fwds}"));
+            .join(",");
+        args.push(format!("consomme:{fwds}"));
     }
 
-    // Zero-copy guest IOSurface / simfb shared memory via virtio-pmem (VIRTIO_PMEM_F_SHMEM_REGION).
+    // Zero-copy guest IOSurface / simfb shared memory via `--virtio-pmem <PATH>`
+    // (`VirtioPmemArgs` opens the host file verbatim and derives region size from the file length).
     if let Some(pmem) = &cfg.pmem_backing {
-        let sz = cfg.pmem_size_mb.max(16);
         args.push("--virtio-pmem".to_string());
-        args.push(format!(
-            "file={},size={}M,shmem=on,features=0x{:x}",
-            pmem.display(),
-            sz,
-            VIRTIO_PMEM_F_SHMEM_REGION
-        ));
+        args.push(pmem.display().to_string());
     }
 
-    // Optional vsock only when snapshot compatibility is explicitly opted out.
-    if let Some(cid) = cfg.vsock_cid {
-        args.push("--vsock".to_string());
-        args.push(format!("cid={cid}"));
+    // Optional virtio-vsock only when snapshot compatibility is explicitly opted out.
+    if let Some(vsock_path) = &cfg.vsock_path {
+        args.push("--virtio-vsock-path".to_string());
+        args.push(vsock_path.display().to_string());
     }
 
     // Real OpenVMM VM Restore syntax (`--restore path=<DIR>,kind=<same-vm|clone>`).
@@ -601,9 +617,11 @@ fn wait_for_whpx_ctrl_port(port: u16, timeout: std::time::Duration) -> bool {
 }
 
 /// Captures a real OpenVMM WHPX microVM snapshot into `snap_dir` (`memory.bin`, `state.bin`, and
-/// `darwinkit-snapshot.json`) by booting the snapshot-safe `virtio-net` + `virtio-blk` VM, waiting
-/// for guest readiness on `DEFAULT_WHPX_CTRL_PORT`, and issuing OpenVMM's interactive monitor
-/// `save <snap_dir>` command over OpenVMM's control stdin.
+/// `darwinkit-snapshot.json`) by booting the snapshot-safe `virtio-net` + `virtio-blk` VM with
+/// file-backed RAM (`--memory size=<MB>M,file=<backing_file>` on the same filesystem as `snap_dir`),
+/// ensuring `snap_dir` does NOT exist beforehand (OpenVMM creates `snap_dir` itself), waiting for
+/// guest readiness on `DEFAULT_WHPX_CTRL_PORT`, and issuing OpenVMM's interactive REPL
+/// `save-snapshot <snap_dir>` + `shutdown` + `quit` commands.
 #[cfg(windows)]
 pub fn save_snapshot(snap_dir: &Path) -> Result<WhpxSnapshotManifest> {
     use sha2::{Digest, Sha256};
@@ -615,7 +633,28 @@ pub fn save_snapshot(snap_dir: &Path) -> Result<WhpxSnapshotManifest> {
     let Some(rootfs) = find_rootfs_img() else {
         bail!("DARWINKIT_WHPX_ROOTFS_IMG not staged; stage simrootfs.img to save a WHPX snapshot");
     };
-    std::fs::create_dir_all(snap_dir)?;
+    // Ensure ONLY the parent directory exists and `snap_dir` itself does NOT exist: OpenVMM's
+    // `save-snapshot <DIR>` creates `snap_dir` and moves/links the RAM backing file into it.
+    let snap_parent = snap_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(snap_parent)?;
+    if snap_dir.exists() {
+        std::fs::remove_dir_all(snap_dir).with_context(|| {
+            format!(
+                "removing existing snapshot directory {} before OpenVMM save-snapshot",
+                snap_dir.display()
+            )
+        })?;
+    }
+
+    // Place the file-backed RAM image on the same filesystem as `snap_dir` so OpenVMM can
+    // finalize `<snap_dir>/memory.bin` without cross-volume copies.
+    let mem_backing = snap_parent.join(format!(
+        ".darwinkit-whpx-ram-{}.bin",
+        std::process::id()
+    ));
 
     let mut cfg = WhpxVmConfig::snapshot_ready(
         bzimage,
@@ -624,6 +663,7 @@ pub fn save_snapshot(snap_dir: &Path) -> Result<WhpxSnapshotManifest> {
         4,
         "console=ttyS0 root=/dev/vda rw quiet darwinkit.ctrl_port=17380",
     );
+    cfg.memory_backing_file = Some(mem_backing.clone());
     cfg.pmem_backing = Some(default_pmem_backing());
 
     let (mut child, _job) = spawn_microvm(&cfg, true)?;
@@ -635,24 +675,29 @@ pub fn save_snapshot(snap_dir: &Path) -> Result<WhpxSnapshotManifest> {
     if !wait_for_whpx_ctrl_port(DEFAULT_WHPX_CTRL_PORT, std::time::Duration::from_secs(30)) {
         let _ = child.kill();
         let _ = child.wait();
+        let _ = std::fs::remove_file(&mem_backing);
         bail!(
             "timed out waiting for WHPX microVM guest control daemon on 127.0.0.1:{DEFAULT_WHPX_CTRL_PORT}"
         );
     }
 
-    // Issue OpenVMM interactive monitor `save <dir>` then quit cleanly.
-    writeln!(vm_stdin, "save {}", snap_dir.display())
-        .context("writing OpenVMM interactive monitor save command")?;
-    writeln!(vm_stdin, "q").ok();
+    // Issue real OpenVMM REPL `save-snapshot <DIR>` followed by `shutdown` / `quit`.
+    writeln!(vm_stdin, "save-snapshot {}", snap_dir.display())
+        .context("writing OpenVMM interactive REPL save-snapshot command")?;
+    writeln!(vm_stdin, "shutdown").ok();
+    writeln!(vm_stdin, "quit").ok();
     let _ = vm_stdin.flush();
     drop(vm_stdin);
 
-    let status = child.wait().context("waiting for openvmm.exe after save")?;
+    let status = child
+        .wait()
+        .context("waiting for openvmm.exe after save-snapshot")?;
+    let _ = std::fs::remove_file(&mem_backing);
     let state_path = snap_dir.join("state.bin");
     let ram_path = snap_dir.join("memory.bin");
     anyhow::ensure!(
         status.success() && state_path.is_file() && ram_path.is_file(),
-        "OpenVMM snapshot save did not produce state.bin + memory.bin in {} (exit {:?})",
+        "OpenVMM save-snapshot did not produce state.bin + memory.bin in {} (exit {:?})",
         snap_dir.display(),
         status.code()
     );
@@ -863,6 +908,10 @@ pub fn run_x86sim(args: &[String]) -> Result<i32> {
 mod tests {
     use super::*;
 
+    fn has_flag(args: &[String], flag: &str, val: &str) -> bool {
+        args.windows(2).any(|w| w[0] == flag && w[1] == val)
+    }
+
     #[test]
     fn snapshot_ready_config_uses_real_openvmm_cli_virtio_net_blk_pmem_and_shared_ram() {
         let mut cfg = WhpxVmConfig::snapshot_ready(
@@ -876,19 +925,32 @@ mod tests {
         cfg.pmem_size_mb = 128;
 
         let args = build_vm_args(&cfg).expect("snapshot-ready args");
-        assert!(args.contains(&"--hypervisor".to_string()));
-        assert!(args.contains(&"whp".to_string()));
-        assert!(args.contains(&"--processors".to_string()));
-        assert!(args.contains(&"size=4096M,shared=on".to_string()));
-        assert!(args.iter().any(|a| a.starts_with("virtio-blk:file:")));
-        assert!(args.iter().any(|a| a.starts_with("virtio-net:consomme,forward=")));
-        assert!(args
-            .iter()
-            .any(|a| a.contains("shmem=on") && a.contains("size=128M") && a.contains("features=0x1")));
-        // Must NEVER include virtio-vsock, virtiofs, or nonexistent --save CLI flag.
-        assert!(!args
-            .iter()
-            .any(|a| a.contains("vsock") || a.contains("virtiofs") || a == "--save"));
+        assert!(has_flag(&args, "--hypervisor", "whp"));
+        assert!(has_flag(&args, "--processors", "4"));
+        assert!(has_flag(&args, "--memory", "size=4096M,shared=on"));
+        assert!(has_flag(&args, "--virtio-blk", "file:simrootfs.img"));
+        assert!(has_flag(
+            &args,
+            "--virtio-net",
+            "consomme:hostfwd=tcp:127.0.0.1:17380-:17380,hostfwd=tcp:127.0.0.1:17381-:17381,hostfwd=tcp:127.0.0.1:17382-:17382"
+        ));
+        assert!(has_flag(&args, "--virtio-pmem", "iosurface-pmem.raw"));
+        // Must NEVER include nonexistent flags (`--disk`, `--net`, `--vsock`, `--save`, `virtiofs`).
+        assert!(!args.iter().any(|a| {
+            a == "--disk"
+                || a == "--net"
+                || a == "--vsock"
+                || a == "--save"
+                || a.contains("vsock")
+                || a.contains("virtiofs")
+        }));
+
+        // File-backed memory for interactive `save-snapshot` and empty port forwards (`--virtio-net consomme`).
+        cfg.memory_backing_file = Some(PathBuf::from("ram-backing.bin"));
+        cfg.net_port_forwards.clear();
+        let save_args = build_vm_args(&cfg).expect("file-backed save-snapshot args");
+        assert!(has_flag(&save_args, "--memory", "size=4096M,file=ram-backing.bin"));
+        assert!(has_flag(&save_args, "--virtio-net", "consomme"));
     }
 
     #[test]
@@ -904,23 +966,33 @@ mod tests {
             snapshot_dir: PathBuf::from("snap-dir"),
         };
         let restore_args = build_vm_args(&cfg).unwrap();
-        assert!(restore_args.contains(&"--restore".to_string()));
-        assert!(restore_args.contains(&"path=snap-dir,kind=clone".to_string()));
+        assert!(has_flag(&restore_args, "--restore", "path=snap-dir,kind=clone"));
         // Cloned restore uses memdiff: CoW disk overlay and omits conflicting shared/file memory args.
-        assert!(restore_args.iter().any(|a| a.starts_with("virtio-blk:memdiff:file:")));
-        assert!(restore_args.contains(&"size=2048M".to_string()));
+        assert!(has_flag(&restore_args, "--virtio-blk", "memdiff:file:simrootfs.img"));
+        assert!(has_flag(&restore_args, "--memory", "size=2048M"));
         assert!(!restore_args.iter().any(|a| a.contains("shared=on")));
+
+        // Combining --restore with explicit memory_backing_file must fail closed.
+        cfg.memory_backing_file = Some(PathBuf::from("conflict.bin"));
+        assert!(build_vm_args(&cfg).is_err());
+        cfg.memory_backing_file = None;
 
         // Restore same-vm syntax.
         cfg.snapshot_mode = SnapshotMode::RestoreSameVm {
             snapshot_dir: PathBuf::from("snap-dir"),
         };
         let same_args = build_vm_args(&cfg).unwrap();
-        assert!(same_args.contains(&"path=snap-dir,kind=same-vm".to_string()));
+        assert!(has_flag(&same_args, "--restore", "path=snap-dir,kind=same-vm"));
 
-        // Enabling vsock on a snapshot-compatible VM must fail closed.
-        cfg.vsock_cid = Some(3);
+        // Enabling virtio-vsock on a snapshot-compatible VM must fail closed.
+        cfg.vsock_path = Some(PathBuf::from("vsock.sock"));
         assert!(build_vm_args(&cfg).is_err());
+
+        // Non-snapshot ColdBoot permits `--virtio-vsock-path <PATH>`.
+        cfg.snapshot_mode = SnapshotMode::ColdBoot;
+        cfg.snapshot_compatible = false;
+        let vsock_args = build_vm_args(&cfg).unwrap();
+        assert!(has_flag(&vsock_args, "--virtio-vsock-path", "vsock.sock"));
 
         // Legacy build_boot_args delegates cleanly through build_vm_args.
         let legacy = build_boot_args(
@@ -930,7 +1002,8 @@ mod tests {
             2,
             "quiet",
         );
-        assert!(legacy.contains(&"size=2048M,shared=on".to_string()));
+        assert!(has_flag(&legacy, "--memory", "size=2048M,shared=on"));
+        assert!(has_flag(&legacy, "--virtio-blk", "file:root.img"));
     }
 
     #[test]
