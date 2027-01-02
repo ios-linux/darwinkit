@@ -371,6 +371,65 @@ public struct GradleFrameworkProducer: Sendable {
         ]
     }
 
+    /// Rejects `cmd.exe` batch metacharacters (CVE-2024-24576 / BatBadBut) when falling back
+    /// to invoking a `.bat`/`.cmd` Gradle wrapper through `cmd.exe` on Windows.
+    package static func validateWindowsBatchArguments(wrapperPath: String, arguments: [String]) throws {
+        let forbidden = CharacterSet(charactersIn: "&|<>^%!\"()\r\n\0")
+        if wrapperPath.unicodeScalars.contains(where: { forbidden.contains($0) }) {
+            throw StringError("Refusing Windows batch wrapper path containing cmd.exe metacharacters: '\(wrapperPath)'.")
+        }
+        for arg in arguments {
+            if arg.unicodeScalars.contains(where: { forbidden.contains($0) }) {
+                throw StringError("Refusing Gradle argument containing Windows cmd.exe metacharacters: '\(arg)'.")
+            }
+        }
+    }
+
+    /// Resolves direct `java.exe -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain`
+    /// execution so Windows invokes the JVM directly via `CreateProcessW`, bypassing `cmd.exe` and `gradlew.bat`.
+    package static func resolveWindowsDirectJavaInvocation(
+        wrapperURL: URL,
+        arguments: [String],
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> (executable: String, arguments: [String])? {
+        let fm = FileManager.default
+        let jarURL = wrapperURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("gradle/wrapper/gradle-wrapper.jar")
+        let jarPath = jarURL.nativeFileSystemPath
+        guard fm.fileExists(atPath: jarPath) else { return nil }
+
+        let envLookup: (String) -> String? = { key in
+            environment.first { $0.key.caseInsensitiveCompare(key) == .orderedSame }?.value
+        }
+        var candidates: [URL] = []
+        if let javaHome = envLookup("JAVA_HOME"), !javaHome.isEmpty {
+            let bin = URL(fileURLWithPath: javaHome, isDirectory: true).appendingPathComponent("bin", isDirectory: true)
+            candidates.append(bin.appendingPathComponent("java.exe"))
+            candidates.append(bin.appendingPathComponent("java"))
+        }
+        let pathVal = envLookup("PATH") ?? ""
+        #if os(Windows)
+        let pathSep: Character = ";"
+        #else
+        let pathSep: Character = ":"
+        #endif
+        for dir in pathVal.split(separator: pathSep).map(String.init) where !dir.isEmpty {
+            let dirURL = URL(fileURLWithPath: dir, isDirectory: true)
+            candidates.append(dirURL.appendingPathComponent("java.exe"))
+            #if !os(Windows)
+            candidates.append(dirURL.appendingPathComponent("java"))
+            #endif
+        }
+        guard let javaURL = candidates.first(where: { fm.fileExists(atPath: $0.nativeFileSystemPath) }) else {
+            return nil
+        }
+        return (
+            executable: javaURL.nativeFileSystemPath,
+            arguments: ["-Xmx64m", "-Xms64m", "-classpath", jarPath, "org.gradle.wrapper.GradleWrapperMain"] + arguments
+        )
+    }
+
     static func runGradleInvocation(
         wrapperURL: URL,
         arguments: [String],
@@ -380,32 +439,36 @@ public struct GradleFrameworkProducer: Sendable {
         maxAttempts: Int = 4,
         baseDelaySeconds: Int = 30
     ) async throws {
-        let nativeWrapperPath: String = {
-            #if os(Windows)
-            return wrapperURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? wrapperURL.path
-            #else
-            return wrapperURL.path
-            #endif
-        }()
-        let nativeProjectRoot: String = {
-            #if os(Windows)
-            return projectRoot.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? projectRoot.path
-            #else
-            return projectRoot.path
-            #endif
-        }()
-        let (executablePath, effectiveArgs): (FilePath, [String]) = {
-            #if os(Windows)
-            let ext = wrapperURL.pathExtension.lowercased()
-            if ext == "bat" || ext == "cmd" {
-                let comSpec = ProcessInfo.processInfo.environment["ComSpec"]
-                    ?? ProcessInfo.processInfo.environment["COMSPEC"]
-                    ?? "C:\\Windows\\System32\\cmd.exe"
-                return (FilePath(comSpec), ["/c", nativeWrapperPath] + arguments)
+        let nativeWrapperPath = wrapperURL.nativeFileSystemPath
+        let nativeProjectRoot = projectRoot.nativeFileSystemPath
+        let executablePath: FilePath
+        let effectiveArgs: [String]
+        #if os(Windows)
+        let ext = wrapperURL.pathExtension.lowercased()
+        if ext == "bat" || ext == "cmd" {
+            if let direct = Self.resolveWindowsDirectJavaInvocation(
+                wrapperURL: wrapperURL,
+                arguments: arguments
+            ) {
+                executablePath = FilePath(direct.executable)
+                effectiveArgs = direct.arguments
+            } else {
+                // No gradle-wrapper.jar/java.exe found: validate strictly against BatBadBut before cmd.exe.
+                try Self.validateWindowsBatchArguments(wrapperPath: nativeWrapperPath, arguments: arguments)
+                let comSpec = ProcessInfo.processInfo.environment.first {
+                    $0.key.caseInsensitiveCompare("ComSpec") == .orderedSame
+                }?.value ?? "C:\\Windows\\System32\\cmd.exe"
+                executablePath = FilePath(comSpec)
+                effectiveArgs = ["/c", nativeWrapperPath] + arguments
             }
-            #endif
-            return (FilePath(nativeWrapperPath), arguments)
-        }()
+        } else {
+            executablePath = FilePath(nativeWrapperPath)
+            effectiveArgs = arguments
+        }
+        #else
+        executablePath = FilePath(nativeWrapperPath)
+        effectiveArgs = arguments
+        #endif
         if !retryTransient {
             try await Subprocess.run(
                 .path(executablePath),
@@ -694,18 +757,18 @@ public struct GradleFrameworkProducer: Sendable {
         if primary.pathExtension.isEmpty {
             for ext in ["bat", "cmd", "exe"] {
                 let candidate = resolvePath("\(wrapperName).\(ext)", relativeTo: projectRoot)
-                if fm.fileExists(atPath: candidate.path) {
+                if fm.fileExists(atPath: candidate.nativeFileSystemPath) {
                     return candidate
                 }
             }
         }
-        if fm.fileExists(atPath: primary.path) {
+        if fm.fileExists(atPath: primary.nativeFileSystemPath) {
             return primary
         }
-        throw StringError("Gradle wrapper is missing at '\(primary.path)' (also checked .bat/.cmd/.exe).")
+        throw StringError("Gradle wrapper is missing at '\(primary.nativeFileSystemPath)' (also checked .bat/.cmd/.exe).")
         #else
-        guard fm.isExecutableFile(atPath: primary.path) else {
-            throw StringError("Gradle wrapper is missing or not executable at '\(primary.path)'.")
+        guard fm.isExecutableFile(atPath: primary.nativeFileSystemPath) else {
+            throw StringError("Gradle wrapper is missing or not executable at '\(primary.nativeFileSystemPath)'.")
         }
         return primary
         #endif

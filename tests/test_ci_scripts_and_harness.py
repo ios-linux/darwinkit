@@ -36,6 +36,7 @@ crash_py = _load_module("collect_x86sim_crashes", "skills/ios-build-and-run-on-l
 zip_app = _load_module("zip_app_bundle", "scripts/zip-app-bundle.py")
 notary_log = _load_module("parse_notary_log", "scripts/parse-notary-log.py")
 norm_tbd = _load_module("normalize_apple_tbd", "scripts/normalize-apple-tbd.py")
+check_swift_bin = _load_module("check_swift_macos_binary", "scripts/check-swift-macos-binary.py")
 
 
 class _FakeResp:
@@ -372,6 +373,273 @@ class TestNotaryLogTbdAndAppZipHelpers(unittest.TestCase):
                     sl_info = zf.getinfo("Sample.app/Contents/InfoLink.plist")
                     self.assertEqual((sl_info.external_attr >> 16) & 0o777777, 0o120777)
                     self.assertEqual(zf.read("Sample.app/Contents/InfoLink.plist"), b"Info.plist")
+
+
+def _build_synthetic_macos_macho(
+    *,
+    signed: bool = False,
+    flags: int = 0x2,
+    identifier: str = "com.example.App",
+    minos: tuple[int, int, int] = (13, 0, 0),
+    duplicate_build_version: bool = False,
+) -> bytes:
+    """Build a minimal valid 64-bit arm64 macOS MH_EXECUTE Mach-O (optionally SHA-256 signed)."""
+    ver_u32 = (minos[0] << 16) | (minos[1] << 8) | minos[2]
+    # LC_BUILD_VERSION: cmd(4), cmdsize(4)=24, platform(4)=1(macOS), minos(4), sdk(4), ntools(4)=0
+    lc_bv = struct.pack("<IIIIII", 0x32, 24, 1, ver_u32, ver_u32, 0)
+    # LC_LOAD_DYLIB for /usr/lib/swift/libswiftCore.dylib
+    dylib_name = b"/usr/lib/swift/libswiftCore.dylib\x00"
+    dylib_cmdsize = (24 + len(dylib_name) + 7) & ~7
+    lc_dylib = struct.pack("<IIIIII", 0x0C, dylib_cmdsize, 24, 0, 0, 0) + dylib_name.ljust(dylib_cmdsize - 24, b"\x00")
+
+    cmds = [lc_bv, lc_dylib]
+    if duplicate_build_version:
+        cmds.append(lc_bv)
+
+    if not signed:
+        load_cmds = b"".join(cmds)
+        hdr = struct.pack("<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, len(cmds), len(load_cmds), 0, 0)
+        return hdr + load_cmds + b"\x00" * 64
+
+    # Reserve LC_CODE_SIGNATURE (16 bytes) and compute exact SHA-256 CodeDirectory over preceding bytes.
+    placeholder_cs = struct.pack("<IIII", 0x1D, 16, 0, 0)
+    cmds_with_cs = cmds + [placeholder_cs]
+    sizeofcmds = sum(len(c) for c in cmds_with_cs)
+    code_limit = 32 + sizeofcmds + 64
+    page_shift = 12
+    page_size = 1 << page_shift
+    n_code = (code_limit + page_size - 1) // page_size
+
+    ident_bytes = identifier.encode("utf-8") + b"\x00"
+    ident_offset = 44  # right after CD_HEADER
+    hash_offset = ident_offset + len(ident_bytes)
+    cd_length = hash_offset + n_code * 32
+    sb_length = 12 + 8 + cd_length
+
+    lc_cs = struct.pack("<IIII", 0x1D, 16, code_limit, sb_length)
+    load_cmds = b"".join(cmds + [lc_cs])
+    hdr = struct.pack("<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, len(cmds) + 1, len(load_cmds), 0, 0)
+    prefix = hdr + load_cmds + b"\x00" * 64
+    assert len(prefix) == code_limit
+
+    hashes = b"".join(
+        hashlib.sha256(prefix[i * page_size : min((i + 1) * page_size, code_limit)]).digest()
+        for i in range(n_code)
+    )
+    # Build exact 44-byte CD header (8-byte blob hdr + 32-byte fields + 4-byte spare2)
+    cd = (
+        struct.pack(">II", 0xFADE0C02, cd_length)
+        + struct.pack(">IIIIIIIBBBBI", 0x20100, flags, hash_offset, ident_offset, 0, n_code, code_limit, 32, 2, 0, page_shift, 0)
+        + ident_bytes
+        + hashes
+    )
+    assert len(cd) == cd_length
+    sb = struct.pack(">IIIII", 0xFADE0CC0, sb_length, 1, 0, 20) + cd
+    assert len(sb) == sb_length
+    return prefix + sb
+
+
+class TestWaveO0PR2SecurityRegressions(unittest.TestCase):
+    def test_check_swift_macos_binary_hardened_runtime_and_identifier_imply_signed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dk-sec13-bin-") as td:
+            root = Path(td)
+            unsigned_bin = root / "unsigned"
+            unsigned_bin.write_bytes(_build_synthetic_macos_macho(signed=False))
+
+            # Unsigned passes when no signature flags are requested.
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out_buf), mock.patch("sys.stderr", err_buf):
+                rc = check_swift_bin.main([str(unsigned_bin), "--arch", "arm64", "--minos", "13.0"])
+            self.assertEqual(rc, 0, err_buf.getvalue())
+            self.assertNotIn("hardened runtime", out_buf.getvalue())
+
+            # SEC-13 regression: --hardened-runtime without --signed MUST fail closed on unsigned binary.
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out_buf), mock.patch("sys.stderr", err_buf):
+                rc = check_swift_bin.main([str(unsigned_bin), "--arch", "arm64", "--minos", "13.0", "--hardened-runtime"])
+            self.assertEqual(rc, 1)
+            self.assertIn("no LC_CODE_SIGNATURE", err_buf.getvalue())
+            self.assertNotIn("OK:", out_buf.getvalue())
+
+            # SEC-13 regression: --identifier without --signed MUST fail closed on unsigned binary.
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out_buf), mock.patch("sys.stderr", err_buf):
+                rc = check_swift_bin.main([str(unsigned_bin), "--arch", "arm64", "--minos", "13.0", "--identifier", "com.example.App"])
+            self.assertEqual(rc, 1)
+            self.assertIn("no LC_CODE_SIGNATURE", err_buf.getvalue())
+
+            # Signed without CS_RUNTIME fails --hardened-runtime even when --signed is omitted.
+            signed_no_rt = root / "signed-nort"
+            signed_no_rt.write_bytes(_build_synthetic_macos_macho(signed=True, flags=0x2, identifier="com.example.App"))
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out_buf), mock.patch("sys.stderr", err_buf):
+                rc = check_swift_bin.main([str(signed_no_rt), "--arch", "arm64", "--minos", "13.0", "--hardened-runtime"])
+            self.assertEqual(rc, 1)
+            self.assertIn("lack the hardened runtime", err_buf.getvalue())
+
+            # Signed with wrong identifier fails --identifier even when --signed is omitted.
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out_buf), mock.patch("sys.stderr", err_buf):
+                rc = check_swift_bin.main([str(signed_no_rt), "--arch", "arm64", "--minos", "13.0", "--identifier", "com.other.App"])
+            self.assertEqual(rc, 1)
+            self.assertIn("expected 'com.other.App'", err_buf.getvalue())
+
+            # Signed WITH CS_RUNTIME and matching identifier passes --hardened-runtime --identifier without needing --signed.
+            signed_rt = root / "signed-rt"
+            signed_rt.write_bytes(_build_synthetic_macos_macho(signed=True, flags=0x10002, identifier="com.example.App"))
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out_buf), mock.patch("sys.stderr", err_buf):
+                rc = check_swift_bin.main([
+                    str(signed_rt), "--arch", "arm64", "--minos", "13.0",
+                    "--hardened-runtime", "--identifier", "com.example.App",
+                ])
+            self.assertEqual(rc, 0, err_buf.getvalue())
+            self.assertIn("OK:", out_buf.getvalue())
+            self.assertIn("hardened runtime", out_buf.getvalue())
+
+            # Duplicate LC_BUILD_VERSION is rejected.
+            dup_bv = root / "dup-bv"
+            dup_bv.write_bytes(_build_synthetic_macos_macho(signed=False, duplicate_build_version=True))
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out_buf), mock.patch("sys.stderr", err_buf):
+                rc = check_swift_bin.main([str(dup_bv), "--arch", "arm64", "--minos", "13.0"])
+            self.assertEqual(rc, 1)
+            self.assertIn("duplicate LC_BUILD_VERSION", err_buf.getvalue())
+
+    def test_setup_macos_swift_windows_wrapper_never_emits_cmd_batch_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dk-sec13-wrap-") as td:
+            root = Path(td)
+            out_ps1 = root / "out-ps1"
+            out_ps1.mkdir()
+            # Without darwinkit-shim.exe: emits PowerShell .ps1 launcher (never .cmd with %*).
+            with mock.patch.object(setup_swift.os, "name", "nt"), \
+                 mock.patch.object(setup_swift, "_find_windows_shim_exe", return_value=None):
+                wrapper = setup_swift.write_build_wrapper(str(out_ps1), str(root / "tc"), str(root / "tools"))
+            self.assertTrue(wrapper.endswith("swift-build-macos.ps1"), wrapper)
+            self.assertFalse((out_ps1 / "swift-build-macos.cmd").exists())
+            ps1_body = Path(wrapper).read_text(encoding="utf-8")
+            self.assertIn("@args", ps1_body)
+            self.assertNotIn("%*", ps1_body)
+
+            # With darwinkit-shim.exe available: emits native PE64 swift-build-macos.exe + .shim sidecar.
+            fake_shim = root / "darwinkit-shim.exe"
+            fake_shim.write_bytes(b"MZ-fake-shim")
+            out_exe = root / "out-exe"
+            out_exe.mkdir()
+            with mock.patch.object(setup_swift.os, "name", "nt"), \
+                 mock.patch.object(setup_swift, "_find_windows_shim_exe", return_value=str(fake_shim)):
+                wrapper_exe = setup_swift.write_build_wrapper(str(out_exe), str(root / "tc"), str(root / "tools"))
+            self.assertTrue(wrapper_exe.endswith("swift-build-macos.exe"), wrapper_exe)
+            self.assertFalse((out_exe / "swift-build-macos.cmd").exists())
+            shim_text = (out_exe / "swift-build-macos.shim").read_text(encoding="utf-8")
+            self.assertIn("mode=passthrough", shim_text)
+            self.assertIn("swift-build-macos.py", shim_text)
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell config.sh test")
+    def test_config_sh_blocks_eval_injection_and_handles_spaces(self) -> None:
+        config_sh = REPO_ROOT / "engine/cli/lib/config.sh"
+        with tempfile.TemporaryDirectory(prefix="dk-sec6-cfgsh-") as td:
+            root = Path(td)
+            pwn = root / "pwned"
+            lim = root / "limits.env"
+            lim.write_text('X86SIM_IO_MAX="/dev/sda 400M"\n', encoding="utf-8")
+            cfg = root / "x86sim.env"
+            cfg.write_text("", encoding="utf-8")
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": str(root),
+                "X86SIM_ROOT": str(root),
+                "X86SIM_STATE": str(root / "run"),
+                "X86SIM_SCRATCH": str(root / "scratch"),
+                "X86SIM_LIMITS_CONFIG": str(lim),
+                "X86SIM_CONFIG": str(cfg),
+                "X86SIM_LIMITS_FROM_FILE": f"x}};touch {pwn};true=1",
+            }
+            res = subprocess.run(
+                ["sh", "-eu", "-c", f'. "{config_sh}"; printf "%s\\n" "$X86SIM_IO_MAX"; printf "%s" "$X86SIM_LIMITS_FROM_FILE"'],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(pwn.exists(), "config.sh eval injection executed attacker command!")
+            lines = res.stdout.splitlines()
+            self.assertEqual(lines[0], "/dev/sda 400M")
+
+            # Re-source with the recorded X86SIM_LIMITS_FROM_FILE after clearing limits.env:
+            # space-containing value must be cleanly dropped without Bad substitution.
+            recorded = "\n".join(lines[1:])
+            lim.write_text("", encoding="utf-8")
+            env2 = dict(env, X86SIM_IO_MAX="/dev/sda 400M", X86SIM_LIMITS_FROM_FILE=recorded)
+            res2 = subprocess.run(
+                ["sh", "-eu", "-c", f'. "{config_sh}"; printf "%s" "${{X86SIM_IO_MAX-unset}}"'],
+                env=env2,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertEqual(res2.stdout, "unset")
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() != 0, "requires Linux root for install-helper.sh")
+    def test_install_helper_rejects_symlinks_and_bad_manifest_before_suid(self) -> None:
+        helper = REPO_ROOT / "engine/build/release/install-helper.sh"
+        with tempfile.TemporaryDirectory(prefix="dk-sec13-ih-") as td:
+            root = Path(td)
+            opt_dir = root / "opt"
+            src = root / "stage"
+            (src / "bin").mkdir(parents=True)
+            victim = root / "victim-bin"
+            victim.write_bytes(b"\x7fELF" + b"\x00" * 60)
+            os.chmod(victim, 0o755)
+            # Symlink at bin/darling must be rejected and victim must NEVER become setuid!
+            os.symlink(victim, src / "bin/darling")
+            (src / "bin/darlingserver").write_bytes(b"\x7fELF" + b"\x00" * 60)
+
+            env = dict(os.environ, X86SIM_OPT=str(opt_dir))
+            res = subprocess.run(
+                ["sh", str(helper), "install", str(src), "0123456789abcdef"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(stat.S_IMODE(victim.stat().st_mode) & 0o4000, 0, "victim binary must never gain setuid bit")
+
+            # Real ELF files with wrong SHA-256 manifest must be rejected.
+            (src / "bin/darling").unlink()
+            (src / "bin/darling").write_bytes(b"\x7fELF" + b"\x01" * 60)
+            os.chmod(src / "bin/darling", 0o755)
+            os.chmod(src / "bin/darlingserver", 0o755)
+            bad_manifest = root / "bad.sha256"
+            bad_manifest.write_text(f"{'0' * 64}  bin/darling\n{'0' * 64}  bin/darlingserver\n", encoding="utf-8")
+            res_bad = subprocess.run(
+                ["sh", str(helper), "install", str(src), "0123456789abcdef", str(bad_manifest)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertFalse((opt_dir / "darling-0123456789abcdef").exists())
+
+            # Real ELF files with matching SHA-256 manifest succeed and set 4755 on bin/darling.
+            d_sha = hashlib.sha256((src / "bin/darling").read_bytes()).hexdigest()
+            s_sha = hashlib.sha256((src / "bin/darlingserver").read_bytes()).hexdigest()
+            good_manifest = root / "good.sha256"
+            good_manifest.write_text(f"{d_sha}  bin/darling\n{s_sha}  bin/darlingserver\n", encoding="utf-8")
+            res_ok = subprocess.run(
+                ["sh", str(helper), "install", str(src), "0123456789abcdef", str(good_manifest)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+            installed_darling = opt_dir / "darling-0123456789abcdef/bin/darling"
+            self.assertEqual(stat.S_IMODE(installed_darling.stat().st_mode), 0o4755)
 
 
 if __name__ == "__main__":

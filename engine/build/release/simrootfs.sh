@@ -47,8 +47,13 @@ sudo chown -R 1000:1000 "$ROOTFS/var/lib/darwinkit" "$ROOTFS/home/darwinkit"
 # Ensure /opt/darwinkit is readable by uid 1000 (darwinkit) with zero setuid/setgid bits so AppRun uses
 # unprivileged `userns` mode (identical to ubuntu-24.04 CI; avoids setuid PR_SET_DUMPABLE=0
 # blocking darlingserver OOL Mach IPC / process_vm_readv on WSL2, and allows `cp -a` of 0700 cups backends).
-sudo chown -R 1000:1000 "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim"
-sudo chmod -R u-s,g-s,a+rX "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" 2>/dev/null || true
+sudo chown -hR 1000:1000 "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim"
+sudo find "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" ! -type l -exec chmod u-s,g-s,a+rX {} +
+remaining_suid=$(sudo find "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" ! -type l -perm /6000 -print)
+if [[ -n "$remaining_suid" ]]; then
+  echo "::error::simrootfs: setuid/setgid bit remained under /opt after stripping: $remaining_suid" >&2
+  exit 1
+fi
 
 # Ensure unversioned LLVM cross & DWARF/symbol tool symlinks (darwinkit#43).
 sudo chroot "$ROOTFS" /bin/bash -c '

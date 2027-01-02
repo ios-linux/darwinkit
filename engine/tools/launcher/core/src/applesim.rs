@@ -4,8 +4,6 @@
 use anyhow::{bail, ensure, Result};
 use serde::Serialize;
 #[cfg(unix)]
-use std::os::unix::ffi::OsStringExt;
-#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -98,23 +96,49 @@ struct Stamp {
 pub fn extract_into(src: &Path, out: &Path, members: &[(String, PathBuf)], say: &mut dyn FnMut(&str)) -> Result<String> {
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(".applesim.{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    #[cfg(unix)]
-    std::fs::DirBuilder::new().mode(0o700).create(&tmp)?;
-    #[cfg(not(unix))]
-    std::fs::create_dir(&tmp)?;
+    let tmp = {
+        use rand_core::RngCore;
+        let mut created = None;
+        for _ in 0..16 {
+            let mut rnd = [0u8; 16];
+            rand_core::OsRng.fill_bytes(&mut rnd);
+            let cand = parent.join(format!(".applesim.{}", crate::hex(&rnd)));
+            #[cfg(unix)]
+            let res = std::fs::DirBuilder::new().mode(0o700).create(&cand);
+            #[cfg(not(unix))]
+            let res = std::fs::DirBuilder::new().create(&cand);
+            match res {
+                Ok(()) => {
+                    created = Some(cand);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        created.ok_or_else(|| anyhow::anyhow!("could not create exclusive staging dir in {}", parent.display()))?
+    };
     let r = take(src, &tmp, members, say).and_then(|stamp| {
         if let Some(why) = problem_in(&tmp, None) {
             bail!("{}: {why}", src.display());
         }
         let old = PathBuf::from(format!("{}.old", out.display()));
-        if out.exists() {
+        let moved_old = if out.exists() {
             let _ = std::fs::remove_dir_all(&old);
             std::fs::rename(out, &old)?;
+            true
+        } else {
+            false
+        };
+        if let Err(e) = std::fs::rename(&tmp, out) {
+            if moved_old {
+                let _ = std::fs::rename(&old, out);
+            }
+            return Err(e.into());
         }
-        std::fs::rename(&tmp, out)?;
-        let _ = std::fs::remove_dir_all(&old);
+        if moved_old {
+            let _ = std::fs::remove_dir_all(&old);
+        }
         Ok(format!("Apple's simulator parts: CoreSimulator {}, {} files in {}", stamp.coresimulator.unwrap_or_default(), stamp.files, out.display()))
     });
     let _ = std::fs::remove_dir_all(&tmp);
@@ -135,6 +159,8 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
     let mut left: Vec<&str> = members.iter().map(|m| m.0.as_str()).chain([XCODE_VERSION]).collect();
     left.sort();
     left.dedup();
+    #[cfg(windows)]
+    let mut deferred_links: Vec<(PathBuf, PathBuf, PathBuf)> = vec![];
     crate::xip::system_resources(
         &pkg,
         &mut |e, r| {
@@ -142,25 +168,41 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
             if rel == "version.plist" {
                 version = Some(plist::from_bytes(&crate::xip::read_all(r)?)?);
             } else if rel.starts_with("Platforms/") {
-                let p = crate::safepath::join(root, rel)?;
                 match e.mode & 0o170000 {
-                    0o040000 => std::fs::create_dir_all(&p)?,
+                    0o040000 => {
+                        crate::safepath::create_dir_all(root, rel)?;
+                    }
                     0o120000 => {
-                        crate::safepath::create_parent(&p)?;
+                        let p = crate::safepath::join(root, rel)?;
+                        if let Some(parent_rel) = Path::new(rel).parent() {
+                            crate::safepath::create_dir_all(root, parent_rel)?;
+                        }
                         if std::fs::symlink_metadata(&p).is_err() {
                             ensure!(e.size <= 4096, "link {rel} has a {}-byte target", e.size);
                             let raw_target = crate::xip::read_all(r)?;
+                            let target_str = String::from_utf8(raw_target)
+                                .map_err(|_| anyhow::anyhow!("link {rel} has non-UTF-8 target"))?;
+                            let resolved = crate::safepath::validate_symlink_target(
+                                root,
+                                Path::new(rel),
+                                Path::new(&target_str),
+                            )?;
                             #[cfg(unix)]
-                            std::os::unix::fs::symlink(std::ffi::OsString::from_vec(raw_target), &p)?;
-                            #[cfg(not(unix))]
                             {
-                                let target_str = String::from_utf8_lossy(&raw_target).into_owned();
-                                let _ = crate::platform::symlink_auto(Path::new(&target_str), &p);
+                                let _ = resolved;
+                                std::os::unix::fs::symlink(&target_str, &p)?;
+                            }
+                            #[cfg(windows)]
+                            {
+                                deferred_links.push((PathBuf::from(target_str), p, resolved));
                             }
                         }
                     }
                     0o100000 => {
-                        crate::safepath::create_parent(&p)?;
+                        let p = crate::safepath::join(root, rel)?;
+                        if let Some(parent_rel) = Path::new(rel).parent() {
+                            crate::safepath::create_dir_all(root, parent_rel)?;
+                        }
                         std::io::copy(r, &mut crate::safepath::create_file(&p)?)?;
                         #[cfg(unix)]
                         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(e.mode & 0o777))?;
@@ -186,6 +228,12 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
             Ok(!left.is_empty())
         },
     )?;
+    #[cfg(windows)]
+    for (target, dst, resolved) in deferred_links {
+        if std::fs::symlink_metadata(&dst).is_err() && resolved.exists() {
+            crate::platform::symlink_archive_confined(root, &target, &dst, &resolved)?;
+        }
+    }
     left.retain(|m| *m != XCODE_VERSION);
     anyhow::ensure!(left.is_empty(), "{}: not in it: {}", src.display(), left.join(", "));
     anyhow::ensure!(files > 0, "{}: no CoreSimulator platform files in it", src.display());
@@ -263,5 +311,28 @@ mod tests {
         assert!(extract_into(&src, &out, &[("Contents/none".into(), d.join("m/none"))], &mut |_| {}).is_err());
         assert_eq!(problem_in(&out, None), None);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn refuses_escaping_symlink_and_subsequent_overwrite_attempt() {
+        let d = std::env::temp_dir().join(format!("x86sim-applesim-esc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let victim = d.join("victim.txt");
+        std::fs::write(&victim, b"untouched").unwrap();
+
+        // Malicious .xip attempting to plant an escaping symlink followed by a regular file overwrite.
+        let bad_link = format!("./{CS}Platforms/ios/evil");
+        let pkg = vec![
+            (bad_link.as_str(), 0o120777u32, &b"../../../../victim.txt"[..]),
+            (bad_link.as_str(), 0o100644u32, &b"pwned"[..]),
+        ];
+        let src = d.join("Evil.xip");
+        std::fs::write(&src, xip(&[], &pkg)).unwrap();
+        let out = d.join("applesim");
+        assert!(extract_into(&src, &out, &[], &mut |_| {}).is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -358,24 +358,53 @@ impl Resp {
     }
 }
 
+/// An exclusively created `0o700` temp directory with 128 bits of OS randomness, removed on drop.
+struct PrivateTempDir(PathBuf);
+
+impl PrivateTempDir {
+    fn new(parent: &Path, prefix: &str) -> Result<Self> {
+        use rand_core::RngCore;
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::create_dir_all(parent)?;
+        for _ in 0..16 {
+            let mut rnd = [0u8; 16];
+            rand_core::OsRng.fill_bytes(&mut rnd);
+            let dir = parent.join(format!("{prefix}-{}", hex(&rnd)));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
+            }
+        }
+        bail!("could not create exclusive temp dir in {}", parent.display())
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A private directory for the cookie jar and curl's scratch files: in the runtime dir (memory, user-only), removed on drop
 struct Http {
-    dir: PathBuf,
+    dir: PrivateTempDir,
 }
 
 impl Http {
     fn new(cookies: &str) -> Result<Http> {
-        use std::os::unix::fs::DirBuilderExt;
         let base = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| config_dir().join("run"));
-        std::fs::create_dir_all(&base)?;
-        let dir = base.join(format!("x86sim-account-{}-{}", std::process::id(), now()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let dir = PrivateTempDir::new(&base, "x86sim-account")?;
         let h = Http { dir };
         write_private(&h.jar(), cookies.as_bytes())?;
         Ok(h)
     }
     fn jar(&self) -> PathBuf {
-        self.dir.join("cookies")
+        self.dir.path().join("cookies")
     }
     fn cookies(&self) -> String {
         std::fs::read_to_string(self.jar()).unwrap_or_default()
@@ -388,13 +417,13 @@ impl Http {
         self.req_opts(method, url, headers, body, false)
     }
     fn req_opts(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, follow: bool) -> Result<Resp> {
-        let hfile = self.dir.join("req-headers");
+        let hfile = self.dir.path().join("req-headers");
         let mut hs = format!("User-Agent: {UA}\n");
         for (k, v) in headers {
             hs.push_str(&format!("{k}: {v}\n"));
         }
         write_private(&hfile, hs.as_bytes())?;
-        let (dout, bout) = (self.dir.join("resp-headers"), self.dir.join("resp-body"));
+        let (dout, bout) = (self.dir.path().join("resp-headers"), self.dir.path().join("resp-body"));
         let _ = std::fs::remove_file(&dout);
         let _ = std::fs::remove_file(&bout);
         let mut c = Command::new("curl");
@@ -434,12 +463,6 @@ impl Http {
         let _ = std::fs::remove_file(&dout);
         let _ = std::fs::remove_file(&bout);
         Ok(Resp { status, headers, body })
-    }
-}
-
-impl Drop for Http {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -1309,6 +1332,36 @@ fn gb(b: u64) -> String {
     format!("{:.2} GB", b as f64 / 1e9)
 }
 
+/// Validates Apple's download `remotePath` before concatenating onto `DOWNLOAD_HOST`/`DOWNLOAD_AUTH`
+/// or joining the filename onto `dir`. Blocks userinfo host-override (`@evil.com`), protocol-relative
+/// (`//evil.com`), query/fragment smuggling, and `..` path traversal. Returns the safe `.xip` filename.
+fn validate_download_rel_path(raw: &str) -> Result<String> {
+    anyhow::ensure!(
+        raw.starts_with('/') && !raw.starts_with("//"),
+        "unsafe Xcode download path (must start with single '/'): {raw:?}"
+    );
+    anyhow::ensure!(
+        !raw.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'@' | b'?' | b'#' | b'\\')),
+        "unsafe characters in Xcode download path: {raw:?}"
+    );
+    let segments: Vec<&str> = raw[1..].split('/').collect();
+    anyhow::ensure!(
+        !segments.is_empty() && segments.iter().all(|s| !s.is_empty() && *s != "." && *s != ".."),
+        "unsafe segment in Xcode download path: {raw:?}"
+    );
+    let file = *segments.last().unwrap();
+    anyhow::ensure!(
+        !file.starts_with('.') && file.ends_with(".xip"),
+        "unsafe Xcode download filename: {file:?}"
+    );
+    let mut comps = Path::new(file).components();
+    anyhow::ensure!(
+        matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none(),
+        "Xcode download filename is not a single normal component: {file:?}"
+    );
+    Ok(file.to_string())
+}
+
 /// Downloads the release into DIR (resuming a .part left there), checks it and returns the .xip's path
 pub fn download_xcode(version: Option<&str>, dir: &Path, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     say("== xcode: sign-in");
@@ -1316,7 +1369,7 @@ pub fn download_xcode(version: Option<&str>, dir: &Path, say: &mut dyn FnMut(&st
     let all = all?;
     keep_cookies(s, &http, true);
     let rel = pick_release(&all, version)?;
-    let file = rel.path.rsplit('/').next().unwrap_or("Xcode.xip").to_string();
+    let file = validate_download_rel_path(&rel.path)?;
     std::fs::create_dir_all(dir)?;
     let out = dir.join(&file);
     say(&format!("{} ({}) from {DOWNLOAD_HOST}{}", rel.name, gb(rel.size), rel.path));
@@ -1394,21 +1447,155 @@ fn download_auth_expired(a: &Resp) -> bool {
 // ---------------------------------------------------------------------------------------------------------------
 // .xip checks: a xar archive whose table of contents is hashed and signed by Apple
 
-fn tag<'a>(xml: &'a str, start: usize, name: &str) -> Option<(usize, &'a str)> {
-    let open = format!("<{name}");
-    let i = start + xml[start..].find(&open)?;
-    let gt = i + xml[i..].find('>')?;
-    let close = format!("</{name}>");
-    let j = gt + xml[gt..].find(&close)?;
-    Some((j + close.len(), &xml[gt + 1..j]))
+const MAX_XIP_TOC_COMPRESSED: u64 = 64 << 20;
+const MAX_XIP_TOC_UNCOMPRESSED: u64 = 64 << 20;
+const MAX_XIP_SIG_BYTES: u64 = 16 << 20;
+const MAX_XIP_CHECKSUM_BYTES: u64 = 128;
+
+struct XipFileEntry {
+    name: String,
+    offset: u64,
+    length: u64,
+    checksum_style: String,
+    checksum_hex: String,
 }
 
-fn num(xml: &str, name: &str) -> Option<u64> {
-    tag(xml, 0, name).and_then(|(_, v)| v.trim().parse().ok())
+struct XipToc {
+    checksum_off: u64,
+    checksum_size: u64,
+    checksum_style: Option<String>,
+    sig_off: u64,
+    sig_size: u64,
+    certs_der: Vec<Vec<u8>>,
+    files: Vec<XipFileEntry>,
+}
+
+fn decompress_xip_toc(tocz: &[u8]) -> Result<String> {
+    let mut raw = Vec::new();
+    flate2::read::ZlibDecoder::new(tocz)
+        .take(MAX_XIP_TOC_UNCOMPRESSED + 1)
+        .read_to_end(&mut raw)
+        .context("the .xip's table of contents doesn't decompress")?;
+    anyhow::ensure!(
+        (raw.len() as u64) <= MAX_XIP_TOC_UNCOMPRESSED,
+        "the .xip's table of contents exceeds the {MAX_XIP_TOC_UNCOMPRESSED}-byte decompression limit"
+    );
+    String::from_utf8(raw).context("the .xip's table of contents is not valid UTF-8")
+}
+
+fn el_u64(el: &crate::dev::xmltree::El, child: &str) -> Result<u64> {
+    el.find(child)
+        .and_then(|c| c.text.as_deref())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .with_context(|| format!("missing or invalid <{child}> in .xip TOC"))
+}
+
+fn parse_xip_toc(xml: &str) -> Result<XipToc> {
+    let doc = crate::dev::xmltree::parse(xml.as_bytes())
+        .map_err(|e| anyhow!("invalid .xip table of contents XML: {e:?}"))?;
+    anyhow::ensure!(doc.tag == "xar", "invalid .xip TOC root element: {}", doc.tag);
+    let toc_el = doc.find("toc").context("no <toc> in the .xip's table of contents")?;
+
+    let ck = toc_el.find("checksum").context("no checksum in the .xip's table of contents")?;
+    let checksum_off = el_u64(ck, "offset")?;
+    let checksum_size = el_u64(ck, "size")?;
+    let checksum_style = ck.get("style").map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+
+    let sig = toc_el.find("signature").context("the .xip isn't signed")?;
+    let sig_off = el_u64(sig, "offset")?;
+    let sig_size = el_u64(sig, "size")?;
+    let mut certs_der = Vec::new();
+    for cert_el in sig.iter_tag("X509Certificate") {
+        let b64: String = cert_el.text.as_deref().unwrap_or("").split_whitespace().collect();
+        anyhow::ensure!(!b64.is_empty(), "empty <X509Certificate> in .xip signature");
+        certs_der.push(B64.decode(b64).context("invalid base64 in <X509Certificate>")?);
+    }
+
+    let mut files = Vec::new();
+    let mut has_content = false;
+    for file_el in toc_el.findall("file") {
+        let name = file_el
+            .find("name")
+            .and_then(|n| n.text.as_deref())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let Some(data_el) = file_el.find("data") else { continue };
+        let ack_el = data_el
+            .find("archived-checksum")
+            .with_context(|| format!("missing <archived-checksum> for .xip entry {name:?}"))?;
+        let checksum_style = ack_el
+            .get("style")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        anyhow::ensure!(
+            matches!(checksum_style.as_str(), "sha1" | "sha256" | "sha512"),
+            "unsupported or missing <archived-checksum style={checksum_style:?}> for .xip entry {name:?}"
+        );
+        let checksum_hex = ack_el.text.as_deref().unwrap_or("").trim().to_string();
+        anyhow::ensure!(
+            !checksum_hex.is_empty() && checksum_hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid <archived-checksum> value for .xip entry {name:?}"
+        );
+        let offset = el_u64(data_el, "offset")?;
+        let length = el_u64(data_el, "length")?;
+        if name == "Content" {
+            has_content = true;
+        }
+        files.push(XipFileEntry { name, offset, length, checksum_style, checksum_hex });
+    }
+    anyhow::ensure!(has_content, "the .xip table of contents has no verified Content entry");
+
+    Ok(XipToc { checksum_off, checksum_size, checksum_style, sig_off, sig_size, certs_der, files })
+}
+
+/// Verifies the .xip leaf certificate carries an Apple software-signing Subject and EKU so a non-signing
+/// Apple leaf (e.g., TLS server cert) chaining to Apple Root CA cannot sign a forged .xip.
+fn check_apple_xip_leaf(der: &[u8]) -> Result<()> {
+    use x509_cert::der::oid::db::{rfc4519, rfc5280};
+    use x509_cert::der::Decode;
+    use x509_cert::ext::pkix::ExtendedKeyUsage;
+    use x509_cert::Certificate;
+
+    let cert = Certificate::from_der(der).context("the .xip's leaf certificate is not valid X.509 DER")?;
+    let mut cn = String::new();
+    let mut org = String::new();
+    for attr in cert.tbs_certificate.subject.0.iter().flat_map(|rdn| rdn.0.iter()) {
+        if attr.oid == rfc4519::CN {
+            cn = String::from_utf8_lossy(attr.value.value()).into_owned();
+        } else if attr.oid.to_string() == "2.5.4.10" {
+            org = String::from_utf8_lossy(attr.value.value()).into_owned();
+        }
+    }
+    anyhow::ensure!(
+        org == "Apple Inc."
+            && (cn == "Software Update"
+                || cn.starts_with("Apple Software Update")
+                || cn.starts_with("Developer ID Installer")),
+        "the .xip's leaf certificate subject (CN={cn:?}, O={org:?}) is not an Apple software signing identity"
+    );
+    let eku_ext = cert
+        .tbs_certificate
+        .extensions
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .find(|e| e.extn_id == rfc5280::ID_CE_EXT_KEY_USAGE)
+        .context("the .xip's leaf certificate has no Extended Key Usage extension")?;
+    let eku = ExtendedKeyUsage::from_der(eku_ext.extn_value.as_bytes())
+        .context("invalid Extended Key Usage extension on the .xip's leaf certificate")?;
+    let has_signing_eku = eku.0.iter().any(|oid| {
+        *oid == rfc5280::ID_KP_CODE_SIGNING || oid.to_string().starts_with("1.2.840.113635.100.4.")
+    });
+    anyhow::ensure!(
+        has_signing_eku,
+        "the .xip's leaf certificate lacks Code Signing / Apple software signing EKU"
+    );
+    Ok(())
 }
 
 /// Checks a downloaded Xcode .xip: xar header, the TOC checksum, Apple's signature over it (certificate chain up to the
-/// pinned Apple Root CA, with openssl) and the archived checksum of its Content. Fails with what is wrong.
+/// pinned Apple Root CA, with openssl + Apple leaf EKU/CN checks) and the archived checksum of its Content. Fails with what is wrong.
 pub fn verify_xip(p: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
     use std::io::{Seek, SeekFrom};
     let mut f = std::fs::File::open(p).with_context(|| format!("opening {}", p.display()))?;
@@ -1416,100 +1603,110 @@ pub fn verify_xip(p: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
     f.read_exact(&mut h)?;
     anyhow::ensure!(&h[..4] == b"xar!", "{}: not a .xip (no xar header)", p.display());
     let hsize = u16::from_be_bytes([h[4], h[5]]) as u64;
+    anyhow::ensure!(hsize >= 28, "{}: invalid xar header size ({hsize})", p.display());
     let toc_c = u64::from_be_bytes(h[8..16].try_into().unwrap());
+    anyhow::ensure!(toc_c > 0 && toc_c <= MAX_XIP_TOC_COMPRESSED, "{}: xar TOC compressed size ({toc_c}) out of bounds", p.display());
     let alg = u32::from_be_bytes(h[24..28].try_into().unwrap());
+    let heap = hsize.checked_add(toc_c).context("xar header/TOC size overflow")?;
     f.seek(SeekFrom::Start(hsize))?;
     let mut tocz = vec![0u8; toc_c as usize];
     f.read_exact(&mut tocz)?;
-    let mut toc = String::new();
-    flate2::read::ZlibDecoder::new(&tocz[..]).read_to_string(&mut toc).context("the .xip's table of contents doesn't decompress")?;
-    let heap = hsize + toc_c;
-    let read_heap = |f: &mut std::fs::File, off: u64, len: u64| -> Result<Vec<u8>> {
-        f.seek(SeekFrom::Start(heap + off))?;
+    let toc_xml = decompress_xip_toc(&tocz)?;
+    let toc = parse_xip_toc(&toc_xml)?;
+
+    let read_heap = |f: &mut std::fs::File, off: u64, len: u64, max_len: u64| -> Result<Vec<u8>> {
+        anyhow::ensure!(len <= max_len, "xar heap item ({len} bytes) exceeds limit ({max_len})");
+        let pos = heap.checked_add(off).context("xar heap offset overflow")?;
+        pos.checked_add(len).context("xar heap range overflow")?;
+        f.seek(SeekFrom::Start(pos))?;
         let mut b = vec![0u8; len as usize];
         f.read_exact(&mut b)?;
         Ok(b)
     };
-    // 1. the TOC's checksum
-    let (_, ck) = tag(&toc, 0, "checksum").context("no checksum in the .xip's table of contents")?;
-    let (off, len) = (num(ck, "offset").unwrap_or(0), num(ck, "size").unwrap_or(0));
-    let stored = read_heap(&mut f, off, len)?;
+    // 1. the TOC's checksum (XAR: 1=SHA1, 3=SHA256, 4=SHA512; reject NONE=0, MD5=2, unknown)
+    let stored = read_heap(&mut f, toc.checksum_off, toc.checksum_size, MAX_XIP_CHECKSUM_BYTES)?;
     let (digest, md) = match alg {
         1 => (sha1_smol::Sha1::from(&tocz).digest().bytes().to_vec(), "sha1"),
-        2 => (sha256(&[&tocz]).to_vec(), "sha256"),
-        _ => {
+        3 => (sha256(&[&tocz]).to_vec(), "sha256"),
+        4 => {
             let mut hh = sha2::Sha512::new();
             hh.update(&tocz);
             (hh.finalize().to_vec(), "sha512")
         }
+        _ => bail!("{}: unsupported or insecure xar TOC checksum algorithm ({alg})", p.display()),
     };
+    if let Some(style) = &toc.checksum_style {
+        anyhow::ensure!(
+            style == md,
+            "{}: xar header checksum algorithm ({md}) disagrees with TOC style ({style})",
+            p.display()
+        );
+    }
     anyhow::ensure!(stored == digest, "{}: the table of contents doesn't match its checksum (damaged download)", p.display());
     say("table of contents: checksum ok");
     // 2. Apple's signature over that checksum
-    let (_, sig) = tag(&toc, 0, "signature").context("the .xip isn't signed")?;
-    let sig_bytes = read_heap(&mut f, num(sig, "offset").unwrap_or(0), num(sig, "size").unwrap_or(0))?;
-    let mut certs = vec![];
-    let mut at = 0;
-    while let Some((next, c)) = tag(sig, at, "X509Certificate") {
-        certs.push(B64.decode(c.split_whitespace().collect::<String>())?);
-        at = next;
-    }
+    let sig_bytes = read_heap(&mut f, toc.sig_off, toc.sig_size, MAX_XIP_SIG_BYTES)?;
+    let certs = &toc.certs_der;
     anyhow::ensure!(certs.len() >= 2, "the .xip's signature carries no certificate chain");
     let root = certs.iter().position(|c| hex(&sha256(&[c])) == APPLE_ROOT_CA_SHA256).context("the .xip's signature doesn't chain to Apple Root CA: not Apple's file")?;
-    let tmp = std::env::temp_dir().join(format!("x86sim-xip-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp)?;
-    std::fs::write(tmp.join("leaf.pem"), pem(&certs[0]))?;
-    std::fs::write(tmp.join("root.pem"), pem(&certs[root]))?;
-    std::fs::write(tmp.join("chain.pem"), certs.iter().enumerate().filter(|(i, _)| *i != 0 && *i != root).map(|(_, c)| pem(c)).collect::<String>())?;
-    std::fs::write(tmp.join("digest"), &digest)?;
-    std::fs::write(tmp.join("sig"), &sig_bytes)?;
+    anyhow::ensure!(root != 0, "the .xip's leaf certificate cannot be the root CA itself");
+    check_apple_xip_leaf(&certs[0])?;
+
+    let tmp = PrivateTempDir::new(&std::env::temp_dir(), "x86sim-xip")?;
+    std::fs::write(tmp.path().join("leaf.pem"), pem(&certs[0]))?;
+    std::fs::write(tmp.path().join("root.pem"), pem(&certs[root]))?;
+    std::fs::write(tmp.path().join("chain.pem"), certs.iter().enumerate().filter(|(i, _)| *i != 0 && *i != root).map(|(_, c)| pem(c)).collect::<String>())?;
+    std::fs::write(tmp.path().join("digest"), &digest)?;
+    std::fs::write(tmp.path().join("sig"), &sig_bytes)?;
     let run = |args: &[&str]| -> Result<String> {
-        let o = Command::new("openssl").args(args).current_dir(&tmp).stdin(Stdio::null()).output().context("running openssl (needed to check Apple's signature)")?;
+        let o = Command::new("openssl").args(args).current_dir(tmp.path()).stdin(Stdio::null()).output().context("running openssl (needed to check Apple's signature)")?;
         if !o.status.success() {
             bail!("{}", String::from_utf8_lossy(&o.stdout).trim().to_string() + String::from_utf8_lossy(&o.stderr).trim());
         }
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     };
-    let r = (|| -> Result<()> {
-        // an old Xcode's leaf certificate may have expired since: the chain is checked without the time
-        run(&["verify", "-no_check_time", "-CAfile", "root.pem", "-untrusted", "chain.pem", "leaf.pem"]).context("the .xip's certificate chain doesn't check out")?;
-        run(&["x509", "-in", "leaf.pem", "-pubkey", "-noout", "-out", "leaf.pub"])?;
-        run(&["pkeyutl", "-verify", "-pubin", "-inkey", "leaf.pub", "-in", "digest", "-sigfile", "sig", "-pkeyopt", &format!("digest:{md}")])
-            .context("Apple's signature over the .xip doesn't match")?;
-        let subj = run(&["x509", "-in", "leaf.pem", "-noout", "-subject"])?;
-        say(&format!("signature: ok ({})", subj.trim()));
-        Ok(())
-    })();
-    let _ = std::fs::remove_dir_all(&tmp);
-    r?;
-    // 3. the content's archived checksum (the whole 3+ GB, read once)
-    let mut at = 0;
-    while let Some((next, file)) = tag(&toc, at, "file") {
-        at = next;
-        let name = tag(file, 0, "name").map(|x| x.1.trim().to_string()).unwrap_or_default();
-        let Some((_, data)) = tag(file, 0, "data") else { continue };
-        let Some((_, ack)) = tag(data, 0, "archived-checksum") else { continue };
-        let style = data.find("archived-checksum style=\"").map(|i| &data[i + 25..]).and_then(|s| s.split('"').next()).unwrap_or("sha1").to_string();
-        let (off, len) = (num(data, "offset").unwrap_or(0), num(data, "length").unwrap_or(0));
-        say(&format!("checking {name} ({})…", gb(len)));
-        f.seek(SeekFrom::Start(heap + off))?;
-        let mut left = len;
-        let mut buf = vec![0u8; 4 << 20];
+    // an old Xcode's leaf certificate may have expired since: the chain is checked without the time
+    run(&["verify", "-no_check_time", "-CAfile", "root.pem", "-untrusted", "chain.pem", "leaf.pem"]).context("the .xip's certificate chain doesn't check out")?;
+    run(&["x509", "-in", "leaf.pem", "-pubkey", "-noout", "-out", "leaf.pub"])?;
+    run(&["pkeyutl", "-verify", "-pubin", "-inkey", "leaf.pub", "-in", "digest", "-sigfile", "sig", "-pkeyopt", &format!("digest:{md}")])
+        .context("Apple's signature over the .xip doesn't match")?;
+    let subj = run(&["x509", "-in", "leaf.pem", "-noout", "-subject"])?;
+    say(&format!("signature: ok ({})", subj.trim()));
+    drop(tmp);
+
+    // 3. every member's archived checksum (including mandatory Content)
+    let mut buf = vec![0u8; 4 << 20];
+    for entry in &toc.files {
+        let pos = heap.checked_add(entry.offset).context("xar member offset overflow")?;
+        pos.checked_add(entry.length).context("xar member range overflow")?;
+        say(&format!("checking {} ({})…", entry.name, gb(entry.length)));
+        f.seek(SeekFrom::Start(pos))?;
+        let mut left = entry.length;
         let mut s1 = sha1_smol::Sha1::new();
         let mut s2 = Sha256::new();
+        let mut s5 = sha2::Sha512::new();
         while left > 0 {
             let n = left.min(buf.len() as u64) as usize;
             f.read_exact(&mut buf[..n])?;
-            if style == "sha256" {
-                s2.update(&buf[..n]);
-            } else {
-                s1.update(&buf[..n]);
+            match entry.checksum_style.as_str() {
+                "sha256" => s2.update(&buf[..n]),
+                "sha512" => s5.update(&buf[..n]),
+                _ => s1.update(&buf[..n]),
             }
             left -= n as u64;
         }
-        let got = if style == "sha256" { hex(&s2.finalize_reset()) } else { s1.digest().to_string() };
-        anyhow::ensure!(got.eq_ignore_ascii_case(ack.trim()), "{}: {name} doesn't match its checksum (damaged download: delete it and download again)", p.display());
-        say(&format!("{name}: checksum ok"));
+        let got = match entry.checksum_style.as_str() {
+            "sha256" => hex(&s2.finalize_reset()),
+            "sha512" => hex(&s5.finalize_reset()),
+            _ => s1.digest().to_string(),
+        };
+        anyhow::ensure!(
+            got.eq_ignore_ascii_case(&entry.checksum_hex),
+            "{}: {} doesn't match its checksum (damaged download: delete it and download again)",
+            p.display(),
+            entry.name
+        );
+        say(&format!("{}: checksum ok", entry.name));
     }
     Ok(())
 }
@@ -1681,5 +1878,133 @@ mod tests {
         assert!(t.starts_with(SIGN_IN_EXPIRED) && t.contains("password only"));
         assert!(expired_text(0).contains("two-factor code"));
         assert!(!format!("{}", SessionExpired(expired_text(0))).contains("agreement"));
+    }
+
+    #[test]
+    fn download_xcode_path_blocks_userinfo_host_override_and_traversal() {
+        assert_eq!(
+            validate_download_rel_path("/Developer_Tools/Xcode_27.2/Xcode_27.2.xip").unwrap(),
+            "Xcode_27.2.xip"
+        );
+        for bad in [
+            "@evil.com/Xcode.xip",
+            "//evil.com/Xcode.xip",
+            "Developer_Tools/Xcode.xip",
+            "/Developer_Tools/../../Xcode.xip",
+            "/Developer_Tools/..",
+            "/Developer_Tools/Xcode.xip?a=b",
+            "/Developer_Tools/Xcode.xip#frag",
+            "/Developer_Tools/user@evil/Xcode.xip",
+            "/Developer_Tools/.hidden.xip",
+            "/Developer_Tools/Xcode.dmg",
+        ] {
+            assert!(validate_download_rel_path(bad).is_err(), "must reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn xip_toc_requires_content_checksum_and_bounds_zlib_decompression() {
+        // 1. Missing <archived-checksum> on Content must fail closed (never Ok).
+        let no_ck = r#"<?xml version="1.0"?><xar><toc>
+            <checksum style="sha256"><offset>0</offset><size>32</size></checksum>
+            <signature style="RSA"><offset>32</offset><size>64</size><KeyInfo><X509Data><X509Certificate>AAAA</X509Certificate></X509Data></KeyInfo></signature>
+            <file id="1"><name>Content</name><data><offset>96</offset><length>10</length></data></file>
+        </toc></xar>"#;
+        assert!(parse_xip_toc(no_ck).is_err(), "Content without archived-checksum must fail");
+
+        // 2. Missing Content entry completely must fail closed.
+        let no_content = r#"<?xml version="1.0"?><xar><toc>
+            <checksum style="sha256"><offset>0</offset><size>32</size></checksum>
+            <signature style="RSA"><offset>32</offset><size>64</size><KeyInfo><X509Data><X509Certificate>AAAA</X509Certificate></X509Data></KeyInfo></signature>
+            <file id="1"><name>Metadata</name><data><offset>96</offset><length>10</length><archived-checksum style="sha256">deadbeef</archived-checksum></data></file>
+        </toc></xar>"#;
+        assert!(parse_xip_toc(no_content).is_err(), "TOC without Content must fail");
+
+        // 3. Valid TOC with Content archived-checksum parses cleanly.
+        let valid = r#"<?xml version="1.0"?><xar><toc>
+            <checksum style="sha256"><offset>0</offset><size>32</size></checksum>
+            <signature style="RSA"><offset>32</offset><size>64</size><KeyInfo><X509Data><X509Certificate>AAAA</X509Certificate></X509Data></KeyInfo></signature>
+            <file id="1"><name>Content</name><data><offset>96</offset><length>10</length><archived-checksum style="sha256">deadbeef</archived-checksum></data></file>
+        </toc></xar>"#;
+        let parsed = parse_xip_toc(valid).unwrap();
+        assert_eq!(parsed.files.len(), 1);
+        assert_eq!(parsed.files[0].name, "Content");
+        assert_eq!(parsed.files[0].checksum_style, "sha256");
+
+        // 4. Zip-bomb TOC (compressed zeros expanding past MAX_XIP_TOC_UNCOMPRESSED) is refused.
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        let zeros = vec![b' '; 1 << 20];
+        for _ in 0..65 {
+            enc.write_all(&zeros).unwrap();
+        }
+        let bomb = enc.finish().unwrap();
+        assert!(decompress_xip_toc(&bomb).is_err(), "decompression bomb must be rejected");
+    }
+
+    #[test]
+    fn xip_leaf_enforces_apple_subject_and_signing_eku_and_private_tempdir() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::str::FromStr;
+        use x509_cert::der::asn1::{BitString, OctetString, UtcTime};
+        use x509_cert::der::oid::db::{rfc5280, rfc5912};
+        use x509_cert::der::{Any, Decode, Encode};
+        use x509_cert::ext::pkix::ExtendedKeyUsage;
+        use x509_cert::ext::Extension;
+        use x509_cert::name::Name;
+        use x509_cert::serial_number::SerialNumber;
+        use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
+        use x509_cert::time::{Time, Validity};
+        use x509_cert::{Certificate, TbsCertificate, Version};
+
+        let (key, _) = crate::dev::ship::crypto::new_key().unwrap();
+        let make_cert = |subj: &str, ekus: Option<Vec<x509_cert::der::oid::ObjectIdentifier>>| -> Vec<u8> {
+            use rsa::pkcs8::EncodePublicKey;
+            let spki = SubjectPublicKeyInfoOwned::from_der(key.to_public_key().to_public_key_der().unwrap().as_bytes()).unwrap();
+            let now_t = SystemTime::now();
+            let exts = ekus.map(|oids| {
+                vec![Extension {
+                    extn_id: rfc5280::ID_CE_EXT_KEY_USAGE,
+                    critical: false,
+                    extn_value: OctetString::new(ExtendedKeyUsage(oids).to_der().unwrap()).unwrap(),
+                }]
+            });
+            let alg = AlgorithmIdentifierOwned { oid: rfc5912::SHA_256_WITH_RSA_ENCRYPTION, parameters: Some(Any::null()) };
+            let name = Name::from_str(subj).unwrap();
+            let tbs = TbsCertificate {
+                version: Version::V3,
+                serial_number: SerialNumber::new(&[1]).unwrap(),
+                signature: alg.clone(),
+                issuer: name.clone(),
+                validity: Validity {
+                    not_before: Time::UtcTime(UtcTime::from_system_time(now_t).unwrap()),
+                    not_after: Time::UtcTime(UtcTime::from_system_time(now_t + Duration::from_secs(3600)).unwrap()),
+                },
+                subject: name,
+                subject_public_key_info: spki,
+                issuer_unique_id: None,
+                subject_unique_id: None,
+                extensions: exts,
+            };
+            Certificate { tbs_certificate: tbs, signature_algorithm: alg, signature: BitString::from_bytes(&[0u8; 32]).unwrap() }
+                .to_der()
+                .unwrap()
+        };
+
+        // Non-Apple subject rejected even with code signing EKU.
+        assert!(check_apple_xip_leaf(&make_cert("CN=Software Update,O=Evil Corp", Some(vec![rfc5280::ID_KP_CODE_SIGNING]))).is_err());
+        // Apple TLS server cert (wrong EKU: id-kp-serverAuth 1.3.6.1.5.5.7.3.1) rejected.
+        let server_auth = x509_cert::der::oid::ObjectIdentifier::from_str("1.3.6.1.5.5.7.3.1").unwrap();
+        assert!(check_apple_xip_leaf(&make_cert("CN=Software Update,O=Apple Inc.", Some(vec![server_auth]))).is_err());
+        // Apple cert without EKU rejected.
+        assert!(check_apple_xip_leaf(&make_cert("CN=Software Update,O=Apple Inc.", None)).is_err());
+        // Apple Software Update with Code Signing EKU accepted.
+        check_apple_xip_leaf(&make_cert("CN=Software Update,O=Apple Inc.", Some(vec![rfc5280::ID_KP_CODE_SIGNING]))).unwrap();
+
+        // PrivateTempDir uses mode 0700, random 32-hex suffix, and cleans up on Drop.
+        let t = PrivateTempDir::new(&std::env::temp_dir(), "x86sim-xip-test").unwrap();
+        let p = t.path().to_path_buf();
+        assert_eq!(std::fs::symlink_metadata(&p).unwrap().permissions().mode() & 0o777, 0o700);
+        drop(t);
+        assert!(!p.exists());
     }
 }

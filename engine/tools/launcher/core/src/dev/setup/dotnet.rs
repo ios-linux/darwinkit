@@ -57,6 +57,58 @@ pub fn dt_xcode(v: &str) -> String {
     format!("{:0<4}", v.replace('.', ""))
 }
 
+/// Pinned commit of Microsoft's official `dotnet/install-scripts` (`src/dotnet-install.sh`) and its SHA-256.
+const DOTNET_INSTALL_URL: &str =
+    "https://raw.githubusercontent.com/dotnet/install-scripts/5147e32300a8e908f5d737c8cff63a76b4b63531/src/dotnet-install.sh";
+const DOTNET_INSTALL_SHA256: &str =
+    "082f7685e156738a1b2e2ed8381a621870d4ce8e8c59278034556f05c186eb2e";
+
+fn verify_sha256(bytes: &[u8], expected_hex: &str, label: &str) -> Result<()> {
+    use sha2::Digest;
+    let expected = expected_hex.trim();
+    anyhow::ensure!(
+        expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{label}: invalid expected SHA-256 digest {expected:?}"
+    );
+    let got = crate::hex(&sha2::Sha256::digest(bytes));
+    anyhow::ensure!(
+        got.eq_ignore_ascii_case(expected),
+        "{label}: SHA-256 mismatch (got {got}, expected {expected})"
+    );
+    Ok(())
+}
+
+/// Safely extracts `data/*` members from a NuGet `.nupkg` archive into `mdir`, rejecting
+/// path-traversal (`..`), absolute paths, and symbolic links.
+fn extract_nupkg_data(pkg: &[u8], mdir: &Path) -> Result<usize> {
+    std::fs::create_dir_all(mdir)?;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(pkg))?;
+    let mut extracted = 0usize;
+    for i in 0..z.len() {
+        let mut f = z.by_index(i)?;
+        let raw_name = f.name()?.into_owned();
+        let Some(enclosed) = f.enclosed_name() else {
+            bail!("unsafe path in NuGet package: {raw_name:?}");
+        };
+        if f.is_symlink() {
+            bail!("refusing symbolic link in NuGet package: {raw_name:?}");
+        }
+        let Ok(rel) = enclosed.strip_prefix("data") else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() || f.is_dir() {
+            continue;
+        }
+        let to = crate::safepath::join(mdir, rel)?;
+        if let Some(parent_rel) = rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::safepath::create_dir_all(mdir, parent_rel)?;
+        }
+        std::io::copy(&mut f, &mut crate::safepath::create_file(&to)?)?;
+        extracted += 1;
+    }
+    Ok(extracted)
+}
+
 fn log(say: Say, s: &str) {
     say(&format!("[dotnet] {s}"));
 }
@@ -74,13 +126,25 @@ pub fn install(say: Say) -> Result<i32> {
     let ios = d.get("Version").and_then(|v| v.as_string()).context("SDKSettings.plist has no Version")?.to_string();
     which("cc").context("a C compiler (cc) is needed for the hook's native part")?;
 
-    // 1. the SDK
+    // 1. the SDK (pinned immutable dotnet-install.sh commit + SHA-256 verification)
     let dotnet = h.join("sdk/dotnet");
     let channel = std::env::var("DOTNET_CHANNEL").unwrap_or_else(|_| pins::get("dotnet").version.clone());
     if !dotnet.is_file() {
         log(say, &format!(".NET SDK {channel} into {} (dotnet-install.sh)", h.join("sdk").display()));
         std::fs::create_dir_all(h.join("download"))?;
-        std::fs::write(h.join("download/dotnet-install.sh"), curl(&pins::get("dotnet").url)?)?;
+        let (install_url, expected_sha) = match std::env::var("DOTNET_INSTALL_URL").ok().filter(|v| !v.is_empty()) {
+            Some(custom_url) => {
+                let custom_sha = std::env::var("DOTNET_INSTALL_SHA256")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .context("DOTNET_INSTALL_URL override requires DOTNET_INSTALL_SHA256")?;
+                (custom_url, custom_sha)
+            }
+            None => (DOTNET_INSTALL_URL.to_string(), DOTNET_INSTALL_SHA256.to_string()),
+        };
+        let script_bytes = curl(&install_url)?;
+        verify_sha256(&script_bytes, &expected_sha, "dotnet-install.sh")?;
+        std::fs::write(h.join("download/dotnet-install.sh"), &script_bytes)?;
         let mut c = Command::new("bash");
         c.arg(h.join("download/dotnet-install.sh")).args(["--channel", &channel, "--install-dir"]).arg(h.join("sdk")).arg("--no-path");
         anyhow::ensure!(stream(c, say)? == 0, "dotnet-install.sh failed");
@@ -138,17 +202,7 @@ pub fn install(say: Say) -> Result<i32> {
         let got = base64::engine::general_purpose::STANDARD.encode(sha2::Sha512::digest(&pkg));
         anyhow::ensure!(entry["packageHash"].as_str() == Some(got.as_str()), "{id}.{ver}.nupkg: SHA-512 does not match NuGet's catalog");
         let _ = std::fs::remove_dir_all(band_dir.join("microsoft.net.sdk.ios"));
-        std::fs::create_dir_all(&mdir)?;
-        let mut z = zip::ZipArchive::new(std::io::Cursor::new(pkg))?;
-        for i in 0..z.len() {
-            let mut f = z.by_index(i)?;
-            let name = f.name()?.to_string();
-            if let Some(rel) = name.strip_prefix("data/").filter(|r| !r.is_empty() && !name.ends_with('/')) {
-                let to = mdir.join(rel);
-                std::fs::create_dir_all(to.parent().unwrap())?;
-                std::io::copy(&mut f, &mut std::fs::File::create(to)?)?;
-            }
-        }
+        extract_nupkg_data(&pkg, &mdir)?;
     }
     log(say, &format!("dotnet workload install ios ({ver})"));
     let mut c = run();
@@ -215,5 +269,54 @@ mod tests {
         assert!(pick_manifest(&vs, "28.0").is_none());
         assert_eq!(dt_xcode("27.2"), "2720");
         assert_eq!(dt_xcode("26.0.1"), "2601");
+    }
+
+    #[test]
+    fn nupkg_extraction_blocks_zip_slip_and_symlinks_and_sha256_fails_closed() {
+        use std::io::Write;
+        let tmp = super::super::pods::tempdir(&std::env::temp_dir(), "x86sim-dotnet-sec10").unwrap();
+        let mdir = tmp.0.join("manifest");
+
+        // 1. Zip-slip inside data/ must fail without writing outside mdir.
+        let mut buf = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("data/../../escaped.txt", opts).unwrap();
+            z.write_all(b"evil").unwrap();
+            z.finish().unwrap();
+        }
+        assert!(extract_nupkg_data(&buf, &mdir).is_err());
+        assert!(!tmp.0.join("escaped.txt").exists());
+
+        // 2. Symlink inside .nupkg must be rejected.
+        let mut sym_buf = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut sym_buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            z.add_symlink("data/link", "/etc/passwd", opts).unwrap();
+            z.finish().unwrap();
+        }
+        assert!(extract_nupkg_data(&sym_buf, &mdir).is_err());
+
+        // 3. Legitimate .nupkg data/* entry extracts cleanly.
+        let mut ok_buf = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut ok_buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("data/WorkloadManifest.json", opts).unwrap();
+            z.write_all(br#"{"version":"27.2"}"#).unwrap();
+            z.finish().unwrap();
+        }
+        assert_eq!(extract_nupkg_data(&ok_buf, &mdir).unwrap(), 1);
+        assert_eq!(std::fs::read_to_string(mdir.join("WorkloadManifest.json")).unwrap(), r#"{"version":"27.2"}"#);
+
+        // 4. SHA-256 verification fails closed on mismatch or malformed digest.
+        let sample = b"#!/usr/bin/env bash\necho ok\n";
+        let good_hex = crate::hex(&<sha2::Sha256 as sha2::Digest>::digest(sample));
+        verify_sha256(sample, &good_hex, "dotnet-install.sh").unwrap();
+        assert!(verify_sha256(b"tampered", &good_hex, "dotnet-install.sh").is_err());
+        assert!(verify_sha256(sample, "short", "dotnet-install.sh").is_err());
+        assert_eq!(DOTNET_INSTALL_SHA256.len(), 64);
     }
 }

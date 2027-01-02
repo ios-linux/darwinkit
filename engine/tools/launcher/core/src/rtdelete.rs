@@ -269,12 +269,49 @@ pub fn plan(r: &Runtime) -> Plan {
     p
 }
 
-/// Only runtimes/<dir> and paths under the scratch dir (or /tmp/x86sim-a64-img) are ever removed
+/// Only runtimes/<dir> and paths strictly under the canonical scratch dir (or /tmp/x86sim-a64-img)
+/// are ever removed. Rejects `..` components and canonicalizes `path.parent()` so symlinked parent
+/// directories or traversal segments can never redirect deletion outside the allowed roots.
 fn removable(dir: &str, path: &Path) -> bool {
-    let rtroot = repo_root().join("runtimes");
-    path.parent() == Some(rtroot.as_path()) && path.file_name().is_some_and(|n| n.to_string_lossy() == dir)
-        || path.starts_with(scratch()) && path != scratch()
-        || path.starts_with("/tmp/x86sim-a64-img/")
+    use std::path::Component;
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    let Some(file_name) = path.file_name().filter(|n| !n.is_empty() && *n != "." && *n != "..") else {
+        return false;
+    };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(canon_parent) = parent.canonicalize() else {
+        return false;
+    };
+    // 1. runtimes/<dir> where <dir> is a single normal component
+    let dir_single_normal = !dir.is_empty()
+        && !dir.contains(['/', '\\', '\0'])
+        && dir != "."
+        && dir != ".."
+        && Path::new(dir).components().count() == 1;
+    if dir_single_normal {
+        if let Ok(canon_rtroot) = repo_root().join("runtimes").canonicalize() {
+            if canon_parent == canon_rtroot && file_name.to_string_lossy() == dir {
+                return true;
+            }
+        }
+    }
+    // 2. strictly below canonical scratch() (never scratch() itself because file_name is a single normal child)
+    if let Ok(canon_scratch) = scratch().canonicalize() {
+        if canon_parent.starts_with(&canon_scratch) {
+            return true;
+        }
+    }
+    // 3. strictly below canonical /tmp/x86sim-a64-img
+    if let Ok(canon_tmp_img) = Path::new("/tmp/x86sim-a64-img").canonicalize() {
+        if canon_parent.starts_with(&canon_tmp_img) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Removes what the plan lists (`all`: the caches too). Returns the bytes freed. Paths are checked again, all of them
@@ -294,7 +331,11 @@ pub fn delete(p: &Plan, all: bool) -> Result<u64> {
     for it in items {
         let path = &it.path;
         let Ok(md) = path.symlink_metadata() else { continue };
-        let r = if md.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        let r = if md.file_type().is_dir() && !md.file_type().is_symlink() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
         r.with_context(|| format!("removing {}", path.display()))?;
         freed += it.bytes;
     }
@@ -379,5 +420,51 @@ mod tests {
         assert_eq!(uuid_prefix("c54ad6fa9ff23edb9c8a53a82682d342-0000000000060040.stubs"), Some("c54ad6fa9ff23edb9c8a53a82682d342"));
         assert_eq!(uuid_prefix("placement.txt"), None);
         assert_eq!(uuid_prefix("c54ad6fa9ff23edb9c8a53a82682d34z-x"), None);
+    }
+
+    #[test]
+    fn removable_blocks_parent_dir_traversal_and_symlink_parent_escape() {
+        let sc = scratch();
+        std::fs::create_dir_all(&sc).unwrap();
+        let d = sc.join(format!("rtdelete-sec10-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+
+        let outside = std::env::temp_dir().join(format!("rtdelete-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("keep.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+
+        // 1. `<scratch>/../outside` and `<scratch>/sub/..` must be refused.
+        assert!(!removable("x", &sc.join("../outside")));
+        assert!(!removable("x", &d.join("..")));
+        assert!(!removable("x", &d.join("../../etc/hostname")));
+        assert!(!removable("../escape", &repo_root().join("runtimes").join("../escape")));
+
+        // 2. Symlinked parent inside scratch pointing outside scratch must be refused.
+        let esc_link = d.join("esc");
+        std::os::unix::fs::symlink(&outside, &esc_link).unwrap();
+        let through_link = esc_link.join("keep.txt");
+        assert!(!removable("x", &through_link), "symlinked parent escaping scratch must be rejected");
+
+        let plan = Plan {
+            dir: "x".into(),
+            label: "x".into(),
+            build: "x".into(),
+            caches: vec![Item { path: through_link, bytes: 4, what: "escape".into() }],
+            caches_bytes: 4,
+            ..Default::default()
+        };
+        assert!(delete(&plan, true).is_err());
+        assert!(victim.is_file(), "external victim must not be deleted");
+
+        // 3. Normal file strictly inside scratch is allowed.
+        let legit = d.join("ok.bin");
+        std::fs::write(&legit, b"ok").unwrap();
+        assert!(removable("x", &legit));
+
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

@@ -127,10 +127,20 @@ impl Drop for TempDir {
 }
 
 pub(crate) fn tempdir(parent: &Path, prefix: &str) -> Result<TempDir> {
-    let d = parent.join(format!("{prefix}.{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d)?;
-    Ok(TempDir(d))
+    use rand_core::RngCore;
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::create_dir_all(parent)?;
+    for _ in 0..16 {
+        let mut rnd = [0u8; 16];
+        rand_core::OsRng.fill_bytes(&mut rnd);
+        let d = parent.join(format!("{prefix}.{}", crate::hex(&rnd)));
+        match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+            Ok(()) => return Ok(TempDir(d)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("creating temp dir {}", d.display())),
+        }
+    }
+    anyhow::bail!("could not create exclusive temp dir in {}", parent.display())
 }
 
 pub(crate) fn sh(c: &mut Command) -> Result<()> {
@@ -183,5 +193,39 @@ mod tests {
         assert_eq!(stamp(), "ruby 3.4.6, 4e912e2d12c76e5b");
         assert_eq!(pinned(), "1.16.2");
         assert_eq!(gems().count(), 41);
+    }
+
+    #[test]
+    fn tempdir_is_exclusive_random_0700_and_ignores_pid_precreation() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("x86sim-pods-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // Attacker pre-creates the old predictable PID path; tempdir must never reuse or remove it.
+        let predictable = base.join(format!("x86sim-device.{}", std::process::id()));
+        std::fs::create_dir_all(&predictable).unwrap();
+        let sentinel = predictable.join("attacker-file");
+        std::fs::write(&sentinel, b"trap").unwrap();
+
+        let t1 = tempdir(&base, "x86sim-device").unwrap();
+        let t2 = tempdir(&base, "x86sim-device").unwrap();
+        assert_ne!(t1.0, predictable);
+        assert_ne!(t2.0, predictable);
+        assert_ne!(t1.0, t2.0);
+        assert!(sentinel.is_file(), "pre-existing predictable dir must not be touched");
+        for t in [&t1, &t2] {
+            let mode = std::fs::symlink_metadata(&t.0).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "tempdir must be owner-only 0700");
+            let fname = t.0.file_name().unwrap().to_str().unwrap();
+            let suffix = fname.strip_prefix("x86sim-device.").unwrap();
+            assert_eq!(suffix.len(), 32, "expected 16 random bytes (32 hex chars), got {suffix}");
+            assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        let p1 = t1.0.clone();
+        drop(t1);
+        assert!(!p1.exists());
+        assert!(t2.0.exists());
+        drop(t2);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

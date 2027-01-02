@@ -51,10 +51,76 @@ fn identity(ddi: &Path, chip: i64) -> Result<(String, String)> {
     bail!("the Developer Disk Image has no build identity for chip {chip:#x}")
 }
 
+/// Strict allowlist for USB device version/build strings (`^[0-9A-Za-z._-]+$`, no `..` traversal).
+fn validate_ios_token<'a>(label: &str, raw: &'a str) -> Result<&'a str> {
+    anyhow::ensure!(
+        !raw.is_empty()
+            && raw.len() <= 64
+            && raw != "."
+            && raw != ".."
+            && !raw.contains("..")
+            && raw.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+        "unsafe USB device {label}: {raw:?}"
+    );
+    Ok(raw)
+}
+
+/// Validates a string interpolated inside a double-quoted LLDB command or Python `SBFileSpec("...")`.
+fn validate_lldb_quoted(label: &str, val: &str) -> Result<()> {
+    anyhow::ensure!(
+        !val.bytes().any(|b| b < 0x20 || b == 0x7f || matches!(b, b'"' | b'\\')),
+        "unsafe characters in LLDB {label}: {val:?}"
+    );
+    Ok(())
+}
+
+fn sysroot_dir(cache_dir: &Path, info: &Value) -> Result<PathBuf> {
+    let v = |k: &str| -> Result<&str> {
+        let s = info[k].as_str().with_context(|| format!("lockdown info has no {k}"))?;
+        validate_ios_token(k, s)
+    };
+    let pv = v("ProductVersion")?;
+    let bv = v("BuildVersion")?;
+    Ok(cache_dir.join("DeviceSupport").join(format!("{pv} ({bv})")))
+}
+
+/// Static wrapper script executed under `sudo` for `--lldb --sudo`.
+/// Reads `X86SIM_LLDB_SYSROOT` and optional `X86SIM_LLDB_PYTHONHOME` from the environment with zero
+/// string interpolation and no `sed` metacharacter interpretation.
+const LLDB_WRAP_SCRIPT: &str = r#"#!/bin/bash
+set -euo pipefail
+if [ -n "${X86SIM_LLDB_PYTHONHOME:-}" ]; then
+  export PYTHONHOME="$X86SIM_LLDB_PYTHONHOME"
+  export LD_LIBRARY_PATH="$X86SIM_LLDB_PYTHONHOME/lib"
+fi
+exec lldb "$@" < <(
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$line" = "platform select remote-ios" ]; then
+      printf 'platform select remote-ios --sysroot "%s"\n' "$X86SIM_LLDB_SYSROOT"
+    else
+      printf '%s\n' "$line"
+    fi
+  done
+)
+"#;
+
+fn write_lldb_wrap(tmp_dir: &Path) -> Result<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let wrap = tmp_dir.join("lldb-wrap");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&wrap)
+        .with_context(|| format!("creating {}", wrap.display()))?;
+    f.write_all(LLDB_WRAP_SCRIPT.as_bytes())?;
+    Ok(wrap)
+}
+
 /// The phone's Swift runtime and libobjc out of its shared cache, once per iOS build
 fn sysroot(d: &Dev, info: &Value, rsd: &[String]) -> Result<PathBuf> {
-    let v = |k: &str| info[k].as_str().with_context(|| format!("lockdown info has no {k}"));
-    let sym = cache().join("DeviceSupport").join(format!("{} ({})", v("ProductVersion")?, v("BuildVersion")?));
+    let sym = sysroot_dir(&cache(), info)?;
     if sym.join("Symbols/usr/lib/swift/libswiftCore.dylib").is_file() {
         return Ok(sym);
     }
@@ -65,7 +131,7 @@ fn sysroot(d: &Dev, info: &Value, rsd: &[String]) -> Result<PathBuf> {
     let libs: Vec<String> = String::from_utf8_lossy(&o.stdout)
         .lines()
         .filter_map(|l| l.rsplit(' ').next().and_then(|t| t.find('/').map(|i| t[i..].to_string())))
-        .filter(|p| p.starts_with("/usr/lib/swift/") || p.starts_with("/usr/lib/libobjc"))
+        .filter(|p| (p.starts_with("/usr/lib/swift/") || p.starts_with("/usr/lib/libobjc")) && !p.contains(".."))
         .collect();
     anyhow::ensure!(!libs.is_empty(), "ipsw dyld info listed no Swift runtime in {}", dsc.display());
     for p in libs {
@@ -185,16 +251,22 @@ pub(super) fn session(d: &Dev) -> Result<()> {
     let cmds: Vec<String> = std::env::var("LLDB_CMDS").unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect();
     let pyhome = std::env::var("LLDB_PYTHONHOME").ok().filter(|p| !p.is_empty());
     if d.sudo {
-        // pymobiledevice3 sends its own "platform select remote-ios": LLDB through a wrapper that adds the sysroot.
-        // LLDB_PYTHONHOME (a CPython of the version lldb links) goes to lldb only.
-        let wrap = d.tmp.join("lldb-wrap");
-        let q = |s: &str| shlex::try_quote(s).map(|c| c.into_owned()).unwrap_or_default();
-        let env = pyhome.as_ref().map_or(String::new(), |p| format!("export PYTHONHOME={} LD_LIBRARY_PATH={}\n", q(p), q(&format!("{p}/lib"))));
-        let sed = format!(r#"exec lldb "$@" < <(sed -u "s|^platform select remote-ios\$|platform select remote-ios --sysroot \"{}\"|")"#, sym.display());
-        std::fs::write(&wrap, format!("#!/bin/bash\n{env}{sed}\n"))?;
-        std::fs::set_permissions(&wrap, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        // pymobiledevice3 sends its own "platform select remote-ios": LLDB through a static wrapper
+        // that reads X86SIM_LLDB_SYSROOT (and optional X86SIM_LLDB_PYTHONHOME) from the environment.
+        let sym_str = sym.to_str().context("sysroot path is not valid UTF-8")?;
+        validate_lldb_quoted("sysroot", sym_str)?;
+        if let Some(p) = &pyhome {
+            validate_lldb_quoted("PYTHONHOME", p)?;
+        }
+        let wrap = write_lldb_wrap(&d.tmp)?;
         let mut c = Command::new("sudo");
-        c.arg("env").arg(format!("PATH={}", std::env::var("PATH").unwrap_or_default())).arg(&d.pmd3).args(["developer", "debugserver", "lldb", &bid]).args(&rsd).arg("--lldb-command").arg(&wrap);
+        c.arg("env")
+            .arg(format!("PATH={}", std::env::var("PATH").unwrap_or_default()))
+            .arg(format!("X86SIM_LLDB_SYSROOT={sym_str}"));
+        if let Some(p) = &pyhome {
+            c.arg(format!("X86SIM_LLDB_PYTHONHOME={p}"));
+        }
+        c.arg(&d.pmd3).args(["developer", "debugserver", "lldb", &bid]).args(&rsd).arg("--lldb-command").arg(&wrap);
         for l in &cmds {
             c.args(["-c", l]);
         }
@@ -248,19 +320,28 @@ fn userspace(d: &Dev, bid: &str, us: &[String], sym: &Path, cmds: &[String], pyh
         pid = launched_pid(&String::from_utf8_lossy(&o.stdout)).context("dvt launch --suspended printed no pid")?;
         launched = true;
     }
+    let sym_str = sym.to_str().context("sysroot path is not valid UTF-8")?;
+    validate_lldb_quoted("sysroot", sym_str)?;
+    let local_exe = std::env::current_dir()?.join(&app).join(&exe);
+    let local_exe_str = local_exe.to_str().context("app executable path is not valid UTF-8")?;
+    validate_lldb_quoted("executable path", local_exe_str)?;
+    let remote_exe = format!("{remote}/{exe}");
+    validate_lldb_quoted("remote executable path", &remote_exe)?;
     println!("Attaching to pid {pid}");
     let mut c = Command::new(&lldb);
     let mut o = |s: String| {
         c.args(["-o", &s]);
     };
     o(format!("settings set target.memory-module-load-level {}", std::env::var("LLDB_LOAD_LEVEL").ok().filter(|l| !l.is_empty()).as_deref().unwrap_or("minimal")));
-    o(format!("platform select remote-ios --sysroot \"{}\"", sym.display()));
+    o(format!("platform select remote-ios --sysroot \"{sym_str}\""));
     if let Some(s) = sdk {
+        let sdk_str = s.to_str().context("SDK path is not valid UTF-8")?;
+        validate_lldb_quoted("SDK path", sdk_str)?;
         // the shadow lldb's SwiftShims and stdlib modules are in the SDK
-        o(format!("settings set target.sdk-path \"{}\"", s.display()));
+        o(format!("settings set target.sdk-path \"{sdk_str}\""));
     }
-    o(format!("target create \"{}\"", std::env::current_dir()?.join(&app).join(&exe).display()));
-    o(format!("script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"{remote}/{exe}\"))"));
+    o(format!("target create \"{local_exe_str}\""));
+    o(format!("script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"{remote_exe}\"))"));
     o("script lldb.debugger.SetAsync(True)".into());
     o(format!("process connect connect://127.0.0.1:{port}"));
     // waits for the connection; none: LLDB quits with 1
@@ -438,4 +519,75 @@ fn build_shadow(real: &Path, rd: &Path, lib: &str, pkg: Option<&str>, copy: bool
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sysroot_dir_validates_usb_product_and_build_versions() {
+        let base = Path::new("/cache");
+        let ok = sysroot_dir(base, &json!({"ProductVersion": "18.3.1", "BuildVersion": "22D68_rc-1"})).unwrap();
+        assert_eq!(ok, PathBuf::from("/cache/DeviceSupport/18.3.1 (22D68_rc-1)"));
+
+        for bad in [
+            json!({"ProductVersion": "../../etc", "BuildVersion": "22D68"}),
+            json!({"ProductVersion": "18.3", "BuildVersion": "$(id)"}),
+            json!({"ProductVersion": "18.3\";id;\"", "BuildVersion": "22D68"}),
+            json!({"ProductVersion": "18.3", "BuildVersion": "22D68|touch /tmp/pwn"}),
+            json!({"ProductVersion": "..", "BuildVersion": "22D68"}),
+            json!({"ProductVersion": "18..3", "BuildVersion": "22D68"}),
+            json!({"ProductVersion": "18.3\nplatform shell id", "BuildVersion": "22D68"}),
+            json!({"ProductVersion": "", "BuildVersion": "22D68"}),
+        ] {
+            assert!(sysroot_dir(base, &bad).is_err(), "must reject malicious lockdown info {bad}");
+        }
+    }
+
+    #[test]
+    fn lldb_quoted_validation_blocks_injection() {
+        validate_lldb_quoted("sysroot", "/home/u/.cache/DeviceSupport/18.3 (22D68)").unwrap();
+        for bad in ["a\"b", "a\\b", "a\nb", "a\rb", "a\0b"] {
+            assert!(validate_lldb_quoted("sysroot", bad).is_err(), "must reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn lldb_wrap_is_static_0700_exclusive_and_never_executes_shell_metachars() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = crate::dev::setup::pods::tempdir(&std::env::temp_dir(), "x86sim-lldbwrap-test").unwrap();
+        let wrap = write_lldb_wrap(&tmp.0).unwrap();
+        assert_eq!(std::fs::symlink_metadata(&wrap).unwrap().permissions().mode() & 0o777, 0o700);
+        // Exclusive creation: a second write refuses to overwrite an existing wrapper.
+        assert!(write_lldb_wrap(&tmp.0).is_err());
+
+        // Provide a fake `lldb` binary on PATH that echoes stdin, and pass shell/sed metacharacters in
+        // X86SIM_LLDB_SYSROOT to verify they are printed verbatim without execution or `sed` expansion.
+        let fake_bin = tmp.0.join("bin");
+        std::fs::create_dir_all(&fake_bin).unwrap();
+        let fake_lldb = fake_bin.join("lldb");
+        std::fs::write(&fake_lldb, "#!/bin/sh\ncat\n").unwrap();
+        std::fs::set_permissions(&fake_lldb, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let marker = tmp.0.join("pwned");
+        let hostile_sysroot = format!("/tmp/x&$(touch {})|1", marker.display());
+        let path_env = format!("{}:{}", fake_bin.display(), std::env::var("PATH").unwrap_or_default());
+        let mut child = Command::new(&wrap)
+            .env("PATH", path_env)
+            .env("X86SIM_LLDB_SYSROOT", &hostile_sysroot)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"platform select remote-ios\nbt\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!marker.exists(), "command substitution inside sysroot must never execute");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(stdout, format!("platform select remote-ios --sysroot \"{hostile_sysroot}\"\nbt\n"));
+    }
 }
