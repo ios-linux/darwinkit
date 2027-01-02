@@ -37,6 +37,11 @@ extern "C" fn on_usr1(_: libc::c_int) {
     conn::STATS_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(unix)]
+extern "C" fn on_term(_: libc::c_int) {
+    SHUTDOWN.store(true, std::sync::atomic::Ordering::Release);
+}
+
 /// The tests' device: [`open_device_with`] with surface diagnostics off.
 #[cfg(test)]
 pub fn open_device() -> Result<(Device, gpus::Gpu), String> {
@@ -904,6 +909,13 @@ fn main() {
             surface_diag.then(|| device.clone()),
         );
         use std::os::unix::io::AsRawFd;
+        // Install SIGTERM/SIGINT handlers before the accept loop so `x86sim stop` exits cleanly
+        // and flushes VkPipelineCache in DeviceCore::drop.
+        // SAFETY: async-signal-safe handler storing to a single AtomicBool.
+        unsafe {
+            libc::signal(libc::SIGTERM, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t);
+            libc::signal(libc::SIGINT, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
         let is_cpu = gpu.kind == "cpu";
         let mut n = 0usize;
         while !SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {

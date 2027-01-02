@@ -485,15 +485,19 @@ void susp_handler(int sig, siginfo_t *si, void *ucv) {
     const int saved_errno = errno;
     GuestThread *t = GuestThread::current();
     auto *uc = (ucontext_t *)ucv;
-    if (!t || !t->jit || t->susp_at_safe.load()) { forward(t, sig, si, ucv); errno = saved_errno; return; }
+    if (!t || !t->jit) { forward(t, sig, si, ucv); errno = saved_errno; return; }
+    const bool in_lock = t->in_runtime_lock.load(std::memory_order_acquire) > 0;
+    if (t->susp_at_safe.load() && !in_lock) { forward(t, sig, si, ucv); errno = saved_errno; return; }
     const bool timer = si && si->si_code == SI_TIMER;
     if (timer && !t->susp_pending.load()) { errno = saved_errno; return; }  // stale re-send
     const bool in_guest = t->depth > 0 && !t->native;
     const u64 rip = (u64)uc->uc_mcontext.gregs[REG_RIP];
-    // 2 s without a safe point (a GuestThread idle in ELF code for good): park where it is
-    if ((!in_guest && !in_elf(rip)) || t->susp_tries > 2000) { forward(t, sig, si, ucv); errno = saved_errno; return; }
+    // 2 s without a safe point (a GuestThread idle in ELF code for good): park where it is,
+    // UNLESS holding an internal runtime lock (e.g. dbg_threads_mutex) where force-parking
+    // would AB-BA deadlock with the suspender's thread_get_state().
+    if (!in_lock && ((!in_guest && !in_elf(rip)) || t->susp_tries > 2000)) { forward(t, sig, si, ucv); errno = saved_errno; return; }
     if (!t->susp_pending.load()) g_n_defer++;
-    t->susp_tries++;
+    if (!in_lock) t->susp_tries++;
     t->susp_pending = 1;
     if (in_guest) t->jit->HaltExecution(Dynarmic::HaltReason::UserDefined3);
     arm_timer(*t, 1000000);
@@ -555,9 +559,13 @@ void for_each_guest_thread(void (*fn)(GuestThread *, void *), void *arg) {
 void susp_thread_fini(GuestThread &t) {
     // the debugger's thread list holds GuestThreads under its mutex: not removed (and freed) meanwhile
     // (x86sim profile's sampler too: always taken, a profile can start at any time; uncontended otherwise)
-    std::lock_guard<std::mutex> dl(dbg_threads_mutex());
-    for (int k = 0; k < kReg; k++) if (g_reg_t[k].load() == &t) { g_reg_port[k].store(0); g_reg_t[k].store(nullptr); break; }
-    if (t.susp_timer_valid) { timer_delete((timer_t)t.susp_timer); t.susp_timer = nullptr; t.susp_timer_valid = false; }
+    t.in_runtime_lock.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> dl(dbg_threads_mutex());
+        for (int k = 0; k < kReg; k++) if (g_reg_t[k].load() == &t) { g_reg_port[k].store(0); g_reg_t[k].store(nullptr); break; }
+        if (t.susp_timer_valid) { timer_delete((timer_t)t.susp_timer); t.susp_timer = nullptr; t.susp_timer_valid = false; }
+    }
+    t.in_runtime_lock.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 // thread_get_state / thread_set_state(thread, flavor, state, count): ARM flavors of a guest thread of this process
@@ -565,9 +573,29 @@ void susp_thread_fini(GuestThread &t) {
 namespace {
 constexpr int kArmThreadState = 1, kArmThreadState64 = 6, kArmNeonState64 = 17;
 constexpr uint32_t kTs64Count = 68, kUnifiedCount = 70, kNeonCount = 132;
+// Pairs dbg_threads_mutex() ownership with owner->in_runtime_lock so susp_handler never force-parks
+// this thread while holding dbg_threads_mutex() (nor keeps in_runtime_lock set while sleeping).
+struct DbgThreadsLock {
+    GuestThread *owner;
+    std::unique_lock<std::mutex> dl;
+    explicit DbgThreadsLock(GuestThread *o) : owner(o), dl(dbg_threads_mutex(), std::defer_lock) {}
+    void lock() {
+        if (owner) owner->in_runtime_lock.fetch_add(1, std::memory_order_acq_rel);
+        dl.lock();
+    }
+    void unlock() {
+        if (dl.owns_lock()) {
+            dl.unlock();
+            if (owner) owner->in_runtime_lock.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    }
+    ~DbgThreadsLock() { unlock(); }
+    DbgThreadsLock(const DbgThreadsLock &) = delete;
+    DbgThreadsLock &operator=(const DbgThreadsLock &) = delete;
+};
 // Hold dbg_threads_mutex() across lookup and register read/write so destroy_guest_thread() -> susp_thread_fini()
 // cannot free the target GuestThread concurrently (darwinkit#33).
-GuestThread *state_target_locked(GuestThread &t, int flavor, std::unique_lock<std::mutex> &dl) {
+GuestThread *state_target_locked(GuestThread &t, int flavor, DbgThreadsLock &dl) {
     if (flavor != kArmThreadState && flavor != kArmThreadState64 && flavor != kArmNeonState64) return nullptr;
     const uint32_t port = (uint32_t)t.x(0);
     if (port_of(t) == port) return &t;
@@ -586,11 +614,11 @@ GuestThread *state_target_locked(GuestThread &t, int flavor, std::unique_lock<st
 }  // namespace
 void h_thread_get_state(GuestThread &t, u32 i) {
     const int flavor = (int)t.x(1);
-    std::unique_lock<std::mutex> dl(dbg_threads_mutex(), std::defer_lock);
+    DbgThreadsLock dl(&t);
     GuestThread *g = state_target_locked(t, flavor, dl);
     static std::atomic<int> nlog{0};
     if (nlog++ < 4) logf("thread_get_state(%#x, flavor %d): %s", (unsigned)t.x(0), flavor, g ? (g->susp_parked.load() ? "guest thread, parked" : "guest thread, NOT parked") : "to Darling");
-    if (!g) { h_generic(t, i); return; }
+    if (!g) { dl.unlock(); h_generic(t, i); return; }
     auto *cnt = (uint32_t *)t.x(3);
     auto *out = (uint32_t *)t.x(2);
     auto &j = *g->jit;
@@ -622,11 +650,11 @@ void h_thread_get_state(GuestThread &t, u32 i) {
 // registers of a guest thread: JSC then scanned the native stack range instead of the guest stack. As libsyscall's
 // arm64 version: sp minus the 128-byte red zone, lr and x0-x28 + fp values >= the page size.
 void h_thread_get_register_pointer_values(GuestThread &t, u32 i) {
-    std::unique_lock<std::mutex> dl(dbg_threads_mutex(), std::defer_lock);
+    DbgThreadsLock dl(&t);
     GuestThread *g = state_target_locked(t, kArmThreadState64, dl);
     static std::atomic<int> nlog{0};
     if (nlog++ < 2) logf("thread_get_register_pointer_values(%#x): %s", (unsigned)t.x(0), g ? (g->susp_parked.load() ? "guest thread, parked" : "guest thread, NOT parked") : "to Darling");
-    if (!g) { h_generic(t, i); return; }
+    if (!g) { dl.unlock(); h_generic(t, i); return; }
     auto *sp = (u64 *)t.x(1); auto *len = (size_t *)t.x(2); auto *vals = (u64 *)t.x(3);
     if (!len || (*len > 0 && !vals)) { t.set_x(0, 4); return; }  // KERN_INVALID_ARGUMENT
     g_n_state++;
@@ -643,9 +671,9 @@ void h_thread_get_register_pointer_values(GuestThread &t, u32 i) {
 }
 void h_thread_set_state(GuestThread &t, u32 i) {
     const int flavor = (int)t.x(1);
-    std::unique_lock<std::mutex> dl(dbg_threads_mutex(), std::defer_lock);
+    DbgThreadsLock dl(&t);
     GuestThread *g = flavor == kArmNeonState64 ? nullptr : state_target_locked(t, flavor, dl);
-    if (!g || g == &t) { if (dl.owns_lock()) dl.unlock(); h_generic(t, i); return; }
+    if (!g || g == &t) { dl.unlock(); h_generic(t, i); return; }
     const uint32_t cnt = (uint32_t)t.x(3);
     auto *in = (const uint32_t *)t.x(2);
     if (flavor == kArmThreadState) { if (cnt < kUnifiedCount) { t.set_x(0, 4); return; } in += 2; }

@@ -1670,22 +1670,32 @@ static xpc_object_t iosurf_shm_fast_reply(xpc_object_t msg)
 	}
 	SurfaceState st;
 	PlaneState pl;
-	uint32_t seq = 0;
-	IosurfShmSlot* slot = iosurf_shm_read_snapshot(tbl, sid, &st, planeIdx, &pl, &seq);
+	uint32_t epoch = 0;
+	IosurfShmSlot* slot = iosurf_shm_read_snapshot_epoch(tbl, sid, &st, planeIdx, &pl, NULL, &epoch);
 	if (!slot)
+		return NULL;
+
+	// Allocate the reply before any epoch-checked atomic mutation so OOM can never trigger a
+	// post-mutation XPC fallback. Epoch-tagged 64-bit CAS guarantees zero cross-surface corruption
+	// on slot reuse and zero double-mutation when concurrent metadata writes bump slot->seq.
+	xpc_object_t reply = xpc_dictionary_create(NULL, NULL, 0);
+	if (!reply)
 		return NULL;
 
 	bool boolVal = false;
 	uint64_t u64Val = 0;
 	switch (method) {
 	case 4:  // Lock (GPU idle or AvoidSync)
+	case 6:  // GetPlaneState
 	case 7:  // BindAccel
 		break;
 	case 5:  // Unlock
-		if (!(xpc_dictionary_get_uint64(msg, "Options") & 1))
-			st.seed = atomic_fetch_add_explicit(&slot->seed, 1u, memory_order_acq_rel) + 1u;
-		break;
-	case 6:  // GetPlaneState
+		if (!(xpc_dictionary_get_uint64(msg, "Options") & 1)) {
+			uint32_t newSeed = 0;
+			if (!iosurf_shm_inc_epoch(&slot->seed, epoch, &newSeed))
+				goto fail;
+			st.seed = newSeed;
+		}
 		break;
 	case 8:  // NeedsBindAccelerator
 		boolVal = false;
@@ -1694,44 +1704,59 @@ static xpc_object_t iosurf_shm_fast_reply(xpc_object_t msg)
 		u64Val = 0;
 		break;
 	case 15: // IncrementUseCount
-		atomic_fetch_add_explicit(&slot->useCount, 1u, memory_order_acq_rel);
+		if (!iosurf_shm_inc_epoch(&slot->useCount, epoch, NULL))
+			goto fail;
 		break;
 	case 16: // DecrementUseCount
-		iosurf_shm_dec_sat(&slot->useCount);
+		if (iosurf_shm_dec_sat_epoch(&slot->useCount, epoch) == IOSURF_CAS_STALE)
+			goto fail;
 		break;
-	case 17: // IsInUse
-		boolVal = atomic_load_explicit(&slot->useCount, memory_order_acquire) > 0;
+	case 17: { // IsInUse
+		uint32_t u = 0;
+		if (!iosurf_shm_load_epoch(&slot->useCount, epoch, &u))
+			goto fail;
+		boolVal = u > 0;
 		break;
+	}
 	case 22: // IncrementCategoryUseCount
-		atomic_fetch_add_explicit(&slot->catUse[cat], 1u, memory_order_acq_rel);
-		atomic_fetch_add_explicit(&slot->useCount, 1u, memory_order_acq_rel);
+		if (!iosurf_shm_inc_epoch(&slot->catUse[cat], epoch, NULL))
+			goto fail;
+		if (!iosurf_shm_inc_epoch(&slot->useCount, epoch, NULL))
+			goto fail;
 		break;
-	case 23: // DecrementCategoryUseCount
-		if (iosurf_shm_dec_sat(&slot->catUse[cat]))
-			iosurf_shm_dec_sat(&slot->useCount);
+	case 23: { // DecrementCategoryUseCount
+		int rc = iosurf_shm_dec_sat_epoch(&slot->catUse[cat], epoch);
+		if (rc == IOSURF_CAS_STALE)
+			goto fail;
+		if (rc == IOSURF_CAS_OK &&
+		    iosurf_shm_dec_sat_epoch(&slot->useCount, epoch) == IOSURF_CAS_STALE)
+			goto fail;
 		break;
-	case 24: // IsInUseForCategory
-		boolVal = atomic_load_explicit(&slot->catUse[cat], memory_order_acquire) > 0;
+	}
+	case 24: { // IsInUseForCategory
+		uint32_t cu = 0;
+		if (!iosurf_shm_load_epoch(&slot->catUse[cat], epoch, &cu))
+			goto fail;
+		boolVal = cu > 0;
 		break;
+	}
 	case 25: { // IsInUseForOtherCategories
-		uint32_t u = atomic_load_explicit(&slot->useCount, memory_order_acquire);
-		uint32_t cu = atomic_load_explicit(&slot->catUse[cat], memory_order_acquire);
+		uint32_t u = 0, cu = 0;
+		if (!iosurf_shm_load_epoch(&slot->useCount, epoch, &u) ||
+		    !iosurf_shm_load_epoch(&slot->catUse[cat], epoch, &cu))
+			goto fail;
 		boolVal = u > cu;
 		break;
 	}
 	case 26: // GetYCbCrMatrix
 		u64Val = atomic_load_explicit(&slot->yuvMatrix, memory_order_acquire);
+		if (atomic_load_explicit(&slot->epoch, memory_order_acquire) != epoch)
+			goto fail;
 		break;
 	default:
-		return NULL;
+		goto fail;
 	}
-	if (atomic_load_explicit(&slot->seq, memory_order_acquire) != seq ||
-	    atomic_load_explicit(&slot->alive, memory_order_acquire) == 0)
-		return NULL;
 
-	xpc_object_t reply = xpc_dictionary_create(NULL, NULL, 0);
-	if (!reply)
-		return NULL;
 	if (method == 6)
 		xpc_dictionary_set_data(reply, "PlaneState", &pl, sizeof pl);
 	else if (method == 8)
@@ -1745,6 +1770,10 @@ static xpc_object_t iosurf_shm_fast_reply(xpc_object_t msg)
 	xpc_dictionary_set_data(reply, "SurfaceState", &st, sizeof st);
 	xpc_dictionary_set_uint64(reply, "ErrorCode", 0);
 	return reply;
+
+fail:
+	xpc_release(reply);
+	return NULL;
 }
 
 enum { IOSURF_CONN_RING = 16 };

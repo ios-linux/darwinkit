@@ -57,22 +57,42 @@ static void test_iosurf_shm_control_plane(void) {
 
 	SurfaceState snap = {0};
 	PlaneState pl = {0};
-	uint32_t seq = 0;
-	assert(iosurf_shm_read_snapshot(tbl, 42, &snap, 0, &pl, &seq) == slot);
+	uint32_t seq = 0, ep = 0;
+	assert(iosurf_shm_read_snapshot_epoch(tbl, 42, &snap, 0, &pl, &seq, &ep) == slot);
+	assert((ep & 1u) == 1u);
 	assert(snap.id == 42 && snap.seed == 7 && pl.width == 804 && pl.bytesPerRow == 3328);
 	// Out-of-bounds plane index on non-planar surface returns NULL (falls back to XPC).
 	assert(iosurf_shm_read_snapshot(tbl, 42, &snap, 1, &pl, &seq) == NULL);
 
-	// Atomic seed, useCount, and category useCount coherence + underflow saturation.
-	atomic_fetch_add_explicit(&slot->seed, 1u, memory_order_acq_rel);
+	// Epoch-tagged atomic seed, useCount, and category useCount coherence + underflow saturation.
+	uint32_t newSeed = 0, val = 0;
+	assert(iosurf_shm_inc_epoch(&slot->seed, ep, &newSeed) && newSeed == 8);
 	assert(iosurf_shm_read_snapshot(tbl, 42, &snap, -1, NULL, &seq) == slot);
 	assert(snap.seed == 8);
-	assert(!iosurf_shm_dec_sat(&slot->useCount));
-	atomic_fetch_add_explicit(&slot->catUse[2], 1u, memory_order_acq_rel);
-	atomic_fetch_add_explicit(&slot->useCount, 1u, memory_order_acq_rel);
-	assert(iosurf_shm_dec_sat(&slot->catUse[2]));
-	assert(iosurf_shm_dec_sat(&slot->useCount));
-	assert(atomic_load_explicit(&slot->useCount, memory_order_acquire) == 0);
+	assert(iosurf_shm_dec_sat_epoch(&slot->useCount, ep) == IOSURF_CAS_UNDERFLOW);
+	assert(iosurf_shm_inc_epoch(&slot->catUse[2], ep, &val) && val == 1);
+	assert(iosurf_shm_inc_epoch(&slot->useCount, ep, &val) && val == 1);
+	assert(iosurf_shm_dec_sat_epoch(&slot->catUse[2], ep) == IOSURF_CAS_OK);
+	assert(iosurf_shm_dec_sat_epoch(&slot->useCount, ep) == IOSURF_CAS_OK);
+	assert(iosurf_shm_load_epoch(&slot->useCount, ep, &val) && val == 0);
+	assert(iosurf_shm_dec_sat_epoch(&slot->catUse[2], ep) == IOSURF_CAS_UNDERFLOW);
+
+	// Metadata writes bump slot->seq without bumping slot->epoch so concurrent SHM mutations
+	// still succeed once without falling back to XPC (prevents double inc/dec).
+	uint32_t seqBeforeMeta = seq;
+	const uint8_t metaProps[6] = {0xd3, 0x01, 0x02, 0x03, 0x04, 0x05};
+	iosurf_shm_set_props(slot, metaProps, sizeof metaProps);
+	assert(atomic_load_explicit(&slot->seq, memory_order_acquire) == seqBeforeMeta + 2u);
+	assert(atomic_load_explicit(&slot->epoch, memory_order_acquire) == ep);
+	assert(iosurf_shm_inc_epoch(&slot->useCount, ep, &val) && val == 1);
+	assert(iosurf_shm_dec_sat_epoch(&slot->useCount, ep) == IOSURF_CAS_OK);
+
+	// Odd seqlock sequence (writer in progress) must be rejected by readers.
+	uint32_t oddSeq = iosurf_shm_seq_begin(slot);
+	assert(iosurf_shm_read_snapshot_epoch(tbl, 42, &snap, -1, NULL, NULL, NULL) == NULL);
+	assert(iosurf_shm_read_props(tbl, 42, &snap, (uint8_t[16]){0}, 16, &val, NULL) == NULL);
+	iosurf_shm_seq_end(slot, oddSeq);
+	assert(iosurf_shm_read_snapshot_epoch(tbl, 42, &snap, -1, NULL, &seq, NULL) == slot);
 
 	// Hash collision (sid + 4096) must leave older active surface untouched and return NULL.
 	assert(iosurf_shm_is_alive(tbl, 42));
@@ -108,6 +128,7 @@ static void test_iosurf_shm_control_plane(void) {
 	// PropertiesDictionary (method 10) and IOSurfaceColorSpace (method 18) SHM cache.
 	uint8_t pbuf[64] = {0};
 	uint32_t plen = 0, csState = 99, csLen = 99;
+	iosurf_shm_set_props(slot, NULL, 0);
 	assert(iosurf_shm_read_props(tbl, 42, &snap, pbuf, sizeof pbuf, &plen, &seq) == NULL);
 	const uint8_t sampleProps[10] = {0xd3, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08};
 	iosurf_shm_set_props(slot, sampleProps, sizeof sampleProps);
@@ -127,17 +148,34 @@ static void test_iosurf_shm_control_plane(void) {
 
 	SurfaceState st2 = st;
 	st2.id = 42 + IOSURF_SHM_SLOTS;
+	st2.seed = 100;
 	assert(iosurf_shm_publish(tbl, st2.id, &st2, NULL, 0) == NULL);
 	assert(iosurf_shm_read_snapshot(tbl, 42, &snap, -1, NULL, &seq) == slot);
 	assert(iosurf_shm_read_snapshot(tbl, st2.id, &snap, -1, NULL, &seq) == NULL);
 
-	// Unpublish clears slot and allows reuse by colliding ID.
+	// Unpublish invalidates epoch-tagged words so stale client CAS fails without mutating.
 	iosurf_shm_unpublish(slot);
 	assert(!iosurf_shm_is_alive(tbl, 42));
 	assert(iosurf_shm_read_snapshot(tbl, 42, &snap, -1, NULL, &seq) == NULL);
+	assert(!iosurf_shm_inc_epoch(&slot->seed, ep, &newSeed));
+	assert(!iosurf_shm_inc_epoch(&slot->useCount, ep, &val));
+	assert(iosurf_shm_dec_sat_epoch(&slot->useCount, ep) == IOSURF_CAS_STALE);
+	assert(!iosurf_shm_load_epoch(&slot->useCount, ep, &val));
+
+	// Slot reuse by colliding ID gets a new odd epoch; stale-epoch CAS from old surface MUST NOT
+	// corrupt the newly published surface's seed, useCount, or catUse.
 	IosurfShmSlot* slot2 = iosurf_shm_publish(tbl, st2.id, &st2, NULL, 1);
 	assert(slot2 == slot);
-	assert(iosurf_shm_read_snapshot(tbl, st2.id, &snap, -1, NULL, &seq) == slot2);
+	uint32_t ep2 = 0;
+	assert(iosurf_shm_read_snapshot_epoch(tbl, st2.id, &snap, -1, NULL, &seq, &ep2) == slot2);
+	assert(ep2 != ep && (ep2 & 1u) == 1u && snap.seed == 100);
+	assert(!iosurf_shm_inc_epoch(&slot2->seed, ep, &newSeed));
+	assert(!iosurf_shm_inc_epoch(&slot2->useCount, ep, &val));
+	assert(!iosurf_shm_inc_epoch(&slot2->catUse[2], ep, &val));
+	assert(iosurf_shm_dec_sat_epoch(&slot2->useCount, ep) == IOSURF_CAS_STALE);
+	assert(iosurf_shm_load_epoch(&slot2->seed, ep2, &val) && val == 100);
+	assert(iosurf_shm_load_epoch(&slot2->useCount, ep2, &val) && val == 0);
+	assert(iosurf_shm_load_epoch(&slot2->catUse[2], ep2, &val) && val == 0);
 	free(tbl);
 }
 

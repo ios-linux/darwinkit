@@ -54,6 +54,7 @@ const LOOPBACK_IFINDEX: u32 = 1; // Linux lo
 const PRIMARY_TXT_REG_INDEX: u32 = 0xffff_ffff;
 const CONN_QUEUE_CAP: usize = 256;
 const BROKER_MAX_LINE: usize = 65_536;
+const BROKER_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_BROKER_PEERS: usize = 64;
 
 /// enumeration_reply_op (64) .. addrinfo_reply_op (72)
@@ -553,6 +554,7 @@ pub struct Server {
     next_reg_id: AtomicU64,
     next_gen: AtomicU64,
     broker_tx: Mutex<Option<SyncSender<BrokerMsg>>>,
+    broker_dirty: AtomicBool,
 }
 
 fn browse_body(r: &Reg) -> Vec<u8> {
@@ -602,6 +604,7 @@ impl Server {
             next_reg_id: AtomicU64::new(1),
             next_gen: AtomicU64::new(1),
             broker_tx: Mutex::new(None),
+            broker_dirty: AtomicBool::new(false),
         });
         if let Some(addr) = cfg.broker_addr {
             srv.start_broker_client(addr, cfg.token);
@@ -611,27 +614,35 @@ impl Server {
 
     fn start_broker_client(self: &Arc<Self>, addr: String, token: Option<String>) {
         let (tx, rx) = mpsc::sync_channel::<BrokerMsg>(256);
-        *self.broker_tx.lock().unwrap() = Some(tx);
+        *self.broker_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         let srv = self.clone();
         std::thread::spawn(move || {
             let mut backoff = Duration::from_millis(100);
             loop {
                 match TcpStream::connect(&addr) {
-                    Ok(stream) => {
+                    Ok(mut write_stream) => {
                         backoff = Duration::from_millis(100);
-                        let _ = stream.set_nodelay(true);
-                        let Ok(reader_stream) = stream.try_clone() else {
+                        let _ = write_stream.set_nodelay(true);
+                        let _ = write_stream.set_write_timeout(Some(BROKER_WRITE_TIMEOUT));
+                        let Ok(reader_stream) = write_stream.try_clone() else {
                             std::thread::sleep(backoff);
                             continue;
                         };
-                        let write_sock = Arc::new(Mutex::new(stream));
                         let hello = BrokerMsg::Hello { peer_id: srv.peer_id.clone(), token: token.clone() };
-                        if write_broker_msg(&write_sock, &hello).is_err() {
+                        if write_broker_msg(&mut write_stream, &hello).is_err() {
                             std::thread::sleep(backoff);
                             continue;
                         }
-                        let snap = BrokerMsg::Snapshot { peer_id: srv.peer_id.clone(), epoch: 0, regs: srv.live_local_broker_regs() };
-                        if write_broker_msg(&write_sock, &snap).is_err() {
+                        srv.broker_dirty.store(false, Ordering::Release);
+                        let init_regs = srv.live_local_broker_regs();
+                        let mut init_ok = true;
+                        for frame in broker_snapshot_frames(&srv.peer_id, 0, &init_regs) {
+                            if write_broker_msg(&mut write_stream, &frame).is_err() {
+                                init_ok = false;
+                                break;
+                            }
+                        }
+                        if !init_ok {
                             std::thread::sleep(backoff);
                             continue;
                         }
@@ -649,9 +660,35 @@ impl Server {
                             stop_r.store(true, Ordering::Relaxed);
                         });
                         while !stop.load(Ordering::Relaxed) {
+                            if srv.broker_dirty.swap(false, Ordering::AcqRel) {
+                                let regs = srv.live_local_broker_regs();
+                                let mut failed = false;
+                                for frame in broker_snapshot_frames(&srv.peer_id, 0, &regs) {
+                                    if write_broker_msg(&mut write_stream, &frame).is_err() {
+                                        failed = true;
+                                        break;
+                                    }
+                                }
+                                if failed {
+                                    stop.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                                continue;
+                            }
                             match rx.recv_timeout(Duration::from_millis(200)) {
                                 Ok(msg) => {
-                                    if write_broker_msg(&write_sock, &msg).is_err() {
+                                    let frames = match msg {
+                                        BrokerMsg::Snapshot { peer_id, epoch, regs } => broker_snapshot_frames(&peer_id, epoch, &regs),
+                                        other => vec![other],
+                                    };
+                                    let mut failed = false;
+                                    for frame in &frames {
+                                        if write_broker_msg(&mut write_stream, frame).is_err() {
+                                            failed = true;
+                                            break;
+                                        }
+                                    }
+                                    if failed {
                                         stop.store(true, Ordering::Relaxed);
                                         break;
                                     }
@@ -663,7 +700,7 @@ impl Server {
                                 }
                             }
                         }
-                        let _ = write_sock.lock().unwrap().shutdown(std::net::Shutdown::Both);
+                        let _ = write_stream.shutdown(std::net::Shutdown::Both);
                         let _ = reader_handle.join();
                         srv.clear_all_remote();
                     }
@@ -679,14 +716,10 @@ impl Server {
     }
 
     fn emit_broker(&self, msg: BrokerMsg) {
-        if let Some(tx) = self.broker_tx.lock().unwrap().as_ref() {
+        if let Some(tx) = self.broker_tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             if tx.try_send(msg).is_err() {
-                // Queue overflow: push a full local Snapshot once space frees or let reconnect resync.
-                let _ = tx.try_send(BrokerMsg::Snapshot {
-                    peer_id: self.peer_id.clone(),
-                    epoch: 0,
-                    regs: self.live_local_broker_regs(),
-                });
+                // Queue overflow: mark dirty so the broker writer loop emits a fresh Snapshot once space frees.
+                self.broker_dirty.store(true, Ordering::Release);
             }
         }
     }
@@ -828,9 +861,22 @@ impl Server {
     }
 
     fn clear_all_remote(&self) {
-        let mut rg = self.reg.lock().unwrap();
-        let old: Vec<Reg> = rg.remote_regs.drain().map(|(_, r)| r).collect();
-        rg.remote_epoch.clear();
+        let mut rg = self.reg.lock().unwrap_or_else(|e| e.into_inner());
+        // Preserve LAN services discovered by `wire.rs` (peer_id == WIRE_PEER): only broker-synced
+        // entries belong to the disconnected broker TCP session.
+        let gone_keys: Vec<(String, u64)> = rg
+            .remote_regs
+            .keys()
+            .filter(|(p, _)| p != wire::WIRE_PEER)
+            .cloned()
+            .collect();
+        let mut old = Vec::with_capacity(gone_keys.len());
+        for k in gone_keys {
+            if let Some(r) = rg.remote_regs.remove(&k) {
+                old.push(r);
+            }
+        }
+        rg.remote_epoch.retain(|p, _| p == wire::WIRE_PEER);
         for reg in &old {
             self.enqueue_browse(&rg, reg, false);
             self.enqueue_txt_remove(&rg, reg);
@@ -1550,15 +1596,58 @@ impl Session {
 
 // ---- Discovery Broker (`x86sim ctl mdnsbroker`) ----
 
-fn write_broker_msg(sock: &Arc<Mutex<TcpStream>>, msg: &BrokerMsg) -> std::io::Result<()> {
+fn write_broker_msg(sock: &mut TcpStream, msg: &BrokerMsg) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(msg).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     if line.len() >= BROKER_MAX_LINE {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "outbound broker frame too large"));
     }
     line.push(b'\n');
-    let mut g = sock.lock().unwrap();
-    g.write_all(&line)?;
-    g.flush()
+    sock.write_all(&line)?;
+    sock.flush()
+}
+
+/// Splits a peer's snapshot so every serialized JSON frame stays strictly below `BROKER_MAX_LINE`.
+/// Emits a single `Snapshot` carrying the largest prefix that fits (atomically clearing stale keys),
+/// followed by per-registration `Upsert` frames for any remaining entries.
+fn broker_snapshot_frames(peer_id: &str, epoch: u64, regs: &[BrokerReg]) -> Vec<BrokerMsg> {
+    let fits = |n: usize| {
+        let msg = BrokerMsg::Snapshot {
+            peer_id: peer_id.to_string(),
+            epoch,
+            regs: regs[..n].to_vec(),
+        };
+        serde_json::to_vec(&msg).is_ok_and(|v| v.len() < BROKER_MAX_LINE)
+    };
+    if fits(regs.len()) {
+        return vec![BrokerMsg::Snapshot {
+            peer_id: peer_id.to_string(),
+            epoch,
+            regs: regs.to_vec(),
+        }];
+    }
+    let (mut lo, mut hi) = (0usize, regs.len());
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut frames = Vec::with_capacity(1 + regs.len().saturating_sub(lo));
+    frames.push(BrokerMsg::Snapshot {
+        peer_id: peer_id.to_string(),
+        epoch,
+        regs: regs[..lo].to_vec(),
+    });
+    for r in &regs[lo..] {
+        frames.push(BrokerMsg::Upsert {
+            peer_id: peer_id.to_string(),
+            epoch,
+            reg: r.clone(),
+        });
+    }
+    frames
 }
 
 fn read_broker_msg<R: BufRead>(r: &mut R) -> std::io::Result<Option<BrokerMsg>> {
@@ -1577,7 +1666,10 @@ fn read_broker_msg<R: BufRead>(r: &mut R) -> std::io::Result<Option<BrokerMsg>> 
 
 #[derive(Default)]
 struct BrokerState {
-    peers: HashMap<u64, (String, SyncSender<BrokerMsg>, Arc<Mutex<TcpStream>>)>,
+    /// Active peers: `(peer_id, outbound channel, unlocked shutdown socket handle)`.
+    /// The socket handle is never wrapped in a `Mutex` so shutting down a stalled peer can never
+    /// contend with its writer thread blocked in `write_all`.
+    peers: HashMap<u64, (String, SyncSender<BrokerMsg>, Arc<TcpStream>)>,
     peer_epoch: HashMap<String, u64>,
     regs: HashMap<(String, u64), BrokerReg>,
 }
@@ -1629,15 +1721,29 @@ pub fn serve_broker(listener: TcpListener, token: Option<String>) -> std::io::Re
     Ok(())
 }
 
-fn send_or_drop_peer(tx: &SyncSender<BrokerMsg>, sock: &Arc<Mutex<TcpStream>>, msg: BrokerMsg) {
+fn enqueue_or_collect_drop(
+    tx: &SyncSender<BrokerMsg>,
+    sock: &Arc<TcpStream>,
+    msg: BrokerMsg,
+    to_shutdown: &mut Vec<Arc<TcpStream>>,
+) -> bool {
     if tx.try_send(msg).is_err() {
-        let _ = sock.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        to_shutdown.push(sock.clone());
+        return false;
+    }
+    true
+}
+
+fn shutdown_peers(socks: Vec<Arc<TcpStream>>) {
+    for s in socks {
+        let _ = s.shutdown(std::net::Shutdown::Both);
     }
 }
 
 fn handle_broker_peer(conn_id: u64, stream: TcpStream, state: Arc<Mutex<BrokerState>>, expected_token: Arc<Option<String>>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let Ok(write_stream) = stream.try_clone() else { return };
+    let Ok(mut write_stream) = stream.try_clone() else { return };
+    let Ok(shutdown_stream) = stream.try_clone() else { return };
     let mut reader = BufReader::new(stream);
     // Require authenticated Hello within handshake deadline before accepting or sending any discovery state.
     let Ok(Some(BrokerMsg::Hello { peer_id, token })) = read_broker_msg(&mut reader) else {
@@ -1653,109 +1759,122 @@ fn handle_broker_peer(conn_id: u64, stream: TcpStream, state: Arc<Mutex<BrokerSt
             _ => return,
         }
     }
+    let _ = write_stream.set_write_timeout(Some(BROKER_WRITE_TIMEOUT));
     let (tx, rx) = mpsc::sync_channel::<BrokerMsg>(256);
-    let writer_sock = Arc::new(Mutex::new(write_stream));
-    let writer_sock_bg = writer_sock.clone();
+    let shutdown_sock = Arc::new(shutdown_stream);
+    let writer_shutdown = shutdown_sock.clone();
     std::thread::spawn(move || {
         while let Ok(msg) = rx.recv() {
-            if write_broker_msg(&writer_sock_bg, &msg).is_err() {
-                let _ = writer_sock_bg.lock().unwrap().shutdown(std::net::Shutdown::Both);
+            if write_broker_msg(&mut write_stream, &msg).is_err() {
+                let _ = writer_shutdown.shutdown(std::net::Shutdown::Both);
                 break;
             }
         }
     });
 
     // Register peer, assign monotonic epoch, and enqueue initial snapshots atomically before any later deltas.
+    // All socket shutdowns are collected and performed strictly outside `state.lock()`.
     let my_epoch = conn_id;
     {
-        let mut st = state.lock().unwrap();
-        // Disconnect any older connection claiming the same peer_id so only one active session owns it.
-        let old_socks: Vec<Arc<Mutex<TcpStream>>> = st
-            .peers
-            .iter()
-            .filter(|(_, (p, _, _))| *p == peer_id)
-            .map(|(_, (_, _, s))| s.clone())
-            .collect();
-        for s in old_socks {
-            let _ = s.lock().unwrap().shutdown(std::net::Shutdown::Both);
-        }
-        st.peer_epoch.insert(peer_id.clone(), my_epoch);
-        let mut initial_by_peer: HashMap<String, Vec<BrokerReg>> = HashMap::new();
-        for ((p, _), reg) in &st.regs {
-            if *p != peer_id {
-                initial_by_peer.entry(p.clone()).or_default().push(reg.clone());
+        let mut to_shutdown: Vec<Arc<TcpStream>> = Vec::new();
+        {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            // Disconnect any older connection claiming the same peer_id so only one active session owns it.
+            for (_, (p, _, s)) in &st.peers {
+                if *p == peer_id {
+                    to_shutdown.push(s.clone());
+                }
             }
-        }
-        for (p, regs) in initial_by_peer {
-            let ep = st.peer_epoch.get(&p).copied().unwrap_or(0);
-            for chunk in regs.chunks(32) {
-                if chunk.len() == regs.len() {
-                    send_or_drop_peer(&tx, &writer_sock, BrokerMsg::Snapshot { peer_id: p.clone(), epoch: ep, regs: chunk.to_vec() });
-                } else {
-                    for r in chunk {
-                        send_or_drop_peer(&tx, &writer_sock, BrokerMsg::Upsert { peer_id: p.clone(), epoch: ep, reg: r.clone() });
+            st.peer_epoch.insert(peer_id.clone(), my_epoch);
+            let mut initial_by_peer: HashMap<String, Vec<BrokerReg>> = HashMap::new();
+            for ((p, _), reg) in &st.regs {
+                if *p != peer_id {
+                    initial_by_peer.entry(p.clone()).or_default().push(reg.clone());
+                }
+            }
+            let mut init_dropped = false;
+            for (p, regs) in initial_by_peer {
+                if init_dropped {
+                    break;
+                }
+                let ep = st.peer_epoch.get(&p).copied().unwrap_or(0);
+                for frame in broker_snapshot_frames(&p, ep, &regs) {
+                    if !enqueue_or_collect_drop(&tx, &shutdown_sock, frame, &mut to_shutdown) {
+                        init_dropped = true;
+                        break;
                     }
                 }
             }
+            st.peers.insert(conn_id, (peer_id.clone(), tx.clone(), shutdown_sock.clone()));
         }
-        st.peers.insert(conn_id, (peer_id.clone(), tx.clone(), writer_sock.clone()));
+        shutdown_peers(to_shutdown);
     }
 
     while let Ok(Some(msg)) = read_broker_msg(&mut reader) {
-        let mut st = state.lock().unwrap();
-        if st.peer_epoch.get(&peer_id).copied() != Some(my_epoch) {
-            break;
-        }
-        match msg {
-            BrokerMsg::Snapshot { regs, .. } => {
-                st.regs.retain(|(p, _), _| *p != peer_id);
-                let mut owned = Vec::new();
-                for mut r in regs {
-                    r.peer_id = peer_id.clone();
-                    st.regs.insert((peer_id.clone(), r.reg_id), r.clone());
-                    owned.push(r);
-                }
-                for (&cid, (_, ptx, psock)) in &st.peers {
-                    if cid != conn_id {
-                        send_or_drop_peer(
-                            ptx,
-                            psock,
-                            BrokerMsg::Snapshot { peer_id: peer_id.clone(), epoch: my_epoch, regs: owned.clone() },
-                        );
-                    }
-                }
-            }
-            BrokerMsg::Upsert { mut reg, .. } => {
-                reg.peer_id = peer_id.clone();
-                let key = (peer_id.clone(), reg.reg_id);
-                if st.regs.get(&key).is_some_and(|cur| cur.generation > reg.generation) {
-                    continue;
-                }
-                st.regs.insert(key, reg.clone());
-                let out = BrokerMsg::Upsert { peer_id: peer_id.clone(), epoch: my_epoch, reg };
-                for (&cid, (_, ptx, psock)) in &st.peers {
-                    if cid != conn_id {
-                        send_or_drop_peer(ptx, psock, out.clone());
-                    }
-                }
-            }
-            BrokerMsg::Remove { reg_id, .. } => {
-                if st.regs.remove(&(peer_id.clone(), reg_id)).is_some() {
-                    let out = BrokerMsg::Remove { peer_id: peer_id.clone(), epoch: my_epoch, reg_id };
-                    for (&cid, (_, ptx, psock)) in &st.peers {
-                        if cid != conn_id {
-                            send_or_drop_peer(ptx, psock, out.clone());
+        let mut to_shutdown: Vec<Arc<TcpStream>> = Vec::new();
+        let mut superseded = false;
+        {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.peer_epoch.get(&peer_id).copied() != Some(my_epoch) {
+                superseded = true;
+            } else {
+                match msg {
+                    BrokerMsg::Snapshot { regs, .. } => {
+                        st.regs.retain(|(p, _), _| *p != peer_id);
+                        let mut owned = Vec::with_capacity(regs.len());
+                        for mut r in regs {
+                            r.peer_id = peer_id.clone();
+                            st.regs.insert((peer_id.clone(), r.reg_id), r.clone());
+                            owned.push(r);
+                        }
+                        let frames = broker_snapshot_frames(&peer_id, my_epoch, &owned);
+                        for (&cid, (_, ptx, psock)) in &st.peers {
+                            if cid != conn_id {
+                                for frame in &frames {
+                                    if !enqueue_or_collect_drop(ptx, psock, frame.clone(), &mut to_shutdown) {
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
+                    BrokerMsg::Upsert { mut reg, .. } => {
+                        reg.peer_id = peer_id.clone();
+                        let key = (peer_id.clone(), reg.reg_id);
+                        if !st.regs.get(&key).is_some_and(|cur| cur.generation > reg.generation) {
+                            st.regs.insert(key, reg.clone());
+                            let out = BrokerMsg::Upsert { peer_id: peer_id.clone(), epoch: my_epoch, reg };
+                            for (&cid, (_, ptx, psock)) in &st.peers {
+                                if cid != conn_id {
+                                    enqueue_or_collect_drop(ptx, psock, out.clone(), &mut to_shutdown);
+                                }
+                            }
+                        }
+                    }
+                    BrokerMsg::Remove { reg_id, .. } => {
+                        if st.regs.remove(&(peer_id.clone(), reg_id)).is_some() {
+                            let out = BrokerMsg::Remove { peer_id: peer_id.clone(), epoch: my_epoch, reg_id };
+                            for (&cid, (_, ptx, psock)) in &st.peers {
+                                if cid != conn_id {
+                                    enqueue_or_collect_drop(ptx, psock, out.clone(), &mut to_shutdown);
+                                }
+                            }
+                        }
+                    }
+                    BrokerMsg::Hello { .. } | BrokerMsg::PeerGone { .. } => {}
                 }
             }
-            BrokerMsg::Hello { .. } | BrokerMsg::PeerGone { .. } => {}
+        }
+        shutdown_peers(to_shutdown);
+        if superseded {
+            break;
         }
     }
 
     // Disconnect cleanup: remove only this peer's records if this connection is still the latest epoch for peer_id.
+    let mut to_shutdown: Vec<Arc<TcpStream>> = Vec::new();
     {
-        let mut st = state.lock().unwrap();
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         st.peers.remove(&conn_id);
         if st.peer_epoch.get(&peer_id).copied() == Some(my_epoch) {
             let before = st.regs.len();
@@ -1763,12 +1882,13 @@ fn handle_broker_peer(conn_id: u64, stream: TcpStream, state: Arc<Mutex<BrokerSt
             if st.regs.len() != before {
                 let msg = BrokerMsg::PeerGone { peer_id: peer_id.clone(), epoch: my_epoch };
                 for (_, ptx, psock) in st.peers.values() {
-                    send_or_drop_peer(ptx, psock, msg.clone());
+                    enqueue_or_collect_drop(ptx, psock, msg.clone(), &mut to_shutdown);
                 }
             }
         }
     }
-    let _ = writer_sock.lock().unwrap().shutdown(std::net::Shutdown::Both);
+    shutdown_peers(to_shutdown);
+    let _ = shutdown_sock.shutdown(std::net::Shutdown::Both);
 }
 
 /// `x86sim ctl mdnsbroker --listen ADDR`: serves cross-device Bonjour synchronization until killed.
@@ -2358,5 +2478,214 @@ mod tests {
         assert!(BrokerPeerSlot::try_acquire(&active).is_none());
         drop(slots);
         assert!(BrokerPeerSlot::try_acquire(&active).is_some());
+    }
+
+    #[test]
+    fn broker_stalled_peer_does_not_deadlock_and_write_timeout_fires() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let _ = serve_broker(listener, None);
+        });
+
+        // Connect a stalled peer that never reads, shrink its SO_RCVBUF so kernel buffers fill fast.
+        let mut stalled = TcpStream::connect(&addr).unwrap();
+        let rcvbuf: libc::c_int = 4096;
+        unsafe {
+            libc::setsockopt(
+                stalled.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                &rcvbuf as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+        let mk_reg = |peer: &str, reg_id: u64, txt: Vec<u8>| BrokerReg {
+            peer_id: peer.into(),
+            reg_id,
+            generation: 1,
+            name: format!("Svc{reg_id}"),
+            rtype: "_x86sim-mc._tcp.".into(),
+            domain: "local.".into(),
+            host: format!("{peer}.local."),
+            port: [0x1f, 0x90],
+            txt,
+            ttl: 120,
+            advertise_ip: None,
+        };
+        write_broker_msg(&mut stalled, &BrokerMsg::Hello { peer_id: "stalled".into(), token: None }).unwrap();
+        write_broker_msg(
+            &mut stalled,
+            &BrokerMsg::Upsert { peer_id: "stalled".into(), epoch: 1, reg: mk_reg("stalled", 9999, vec![0]) },
+        )
+        .unwrap();
+
+        let mut sender = TcpStream::connect(&addr).unwrap();
+        sender.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        write_broker_msg(&mut sender, &BrokerMsg::Hello { peer_id: "sender".into(), token: None }).unwrap();
+        write_broker_msg(
+            &mut sender,
+            &BrokerMsg::Upsert { peer_id: "sender".into(), epoch: 1, reg: mk_reg("sender", 9998, vec![0]) },
+        )
+        .unwrap();
+
+        let mut healthy = TcpStream::connect(&addr).unwrap();
+        healthy.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write_broker_msg(&mut healthy, &BrokerMsg::Hello { peer_id: "healthy".into(), token: None }).unwrap();
+        let mut br = BufReader::new(healthy);
+
+        // Deterministically confirm all three peers are registered before blasting (zero sleeps).
+        let (mut saw_stalled, mut saw_sender) = (false, false);
+        while !saw_stalled || !saw_sender {
+            match read_broker_msg(&mut br).unwrap().expect("healthy must stay connected during handshake") {
+                BrokerMsg::Snapshot { peer_id, .. } | BrokerMsg::Upsert { peer_id, .. } => {
+                    if peer_id == "stalled" {
+                        saw_stalled = true;
+                    } else if peer_id == "sender" {
+                        saw_sender = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Send 25 batches x 16 messages (400 msgs, ~8 MiB total): lock-stepping healthy per batch
+        // guarantees healthy never overflows its 256-slot channel while stalled overflows & is evicted
+        // without blocking BrokerState.
+        let payload = vec![1u8; 10_000]; // ~20 KiB serialized JSON (< BROKER_MAX_LINE)
+        let t0 = std::time::Instant::now();
+        let mut got = 0u64;
+        for batch in 0..25u64 {
+            for k in 0..16u64 {
+                let id = batch * 16 + k;
+                write_broker_msg(
+                    &mut sender,
+                    &BrokerMsg::Upsert {
+                        peer_id: "sender".into(),
+                        epoch: 1,
+                        reg: mk_reg("sender", id, payload.clone()),
+                    },
+                )
+                .unwrap();
+            }
+            let target = (batch + 1) * 16;
+            while got < target {
+                match read_broker_msg(&mut br).unwrap().expect("healthy must receive all sender updates") {
+                    BrokerMsg::Upsert { peer_id, reg, .. } if peer_id == "sender" && reg.reg_id < 400 => got += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(got, 400, "healthy peer must receive all updates even while another peer stalls");
+        assert!(t0.elapsed() < Duration::from_secs(5), "broker stalled while evicting slow peer");
+        drop(stalled);
+
+        // Verify write_broker_msg respects SO_SNDTIMEO on a stalled peer socket.
+        let blackhole = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bh_addr = blackhole.local_addr().unwrap();
+        let mut client = TcpStream::connect(bh_addr).unwrap();
+        let (_accepted, _) = blackhole.accept().unwrap();
+        let sndbuf: libc::c_int = 4096;
+        unsafe {
+            libc::setsockopt(
+                client.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                &sndbuf as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+        client.set_write_timeout(Some(Duration::from_millis(50))).unwrap();
+        let msg = BrokerMsg::Upsert {
+            peer_id: "t".into(),
+            epoch: 1,
+            reg: BrokerReg {
+                peer_id: "t".into(),
+                reg_id: 1,
+                generation: 1,
+                name: "Big".into(),
+                rtype: "_x._tcp.".into(),
+                domain: "local.".into(),
+                host: "t.local.".into(),
+                port: [0, 80],
+                txt: vec![1u8; 10_000],
+                ttl: 120,
+                advertise_ip: None,
+            },
+        };
+        let t_wr = std::time::Instant::now();
+        let mut timed_out = false;
+        for _ in 0..2000 {
+            if write_broker_msg(&mut client, &msg).is_err() {
+                timed_out = true;
+                break;
+            }
+        }
+        assert!(timed_out, "write_broker_msg must fail via write timeout when peer stops reading");
+        assert!(t_wr.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn broker_snapshot_frames_chunks_large_payloads_and_clear_remote_preserves_wire() {
+        let regs: Vec<BrokerReg> = (0..40u64)
+            .map(|i| BrokerReg {
+                peer_id: "big-peer".into(),
+                reg_id: i,
+                generation: 1,
+                name: format!("BigSvc{i}"),
+                rtype: "_p2pkit2._tcp.".into(),
+                domain: "local.".into(),
+                host: "big-peer.local.".into(),
+                port: [0x12, 0x34],
+                txt: vec![1u8; 1500],
+                ttl: 120,
+                advertise_ip: Some("10.77.0.9".into()),
+            })
+            .collect();
+        let raw_len = serde_json::to_vec(&BrokerMsg::Snapshot {
+            peer_id: "big-peer".into(),
+            epoch: 7,
+            regs: regs.clone(),
+        })
+        .unwrap()
+        .len();
+        assert!(raw_len > BROKER_MAX_LINE, "fixture must exceed BROKER_MAX_LINE");
+
+        let frames = broker_snapshot_frames("big-peer", 7, &regs);
+        assert!(frames.len() > 1, "oversized snapshot must split into Snapshot + Upsert frames");
+        assert!(matches!(frames[0], BrokerMsg::Snapshot { .. }));
+        assert!(frames[1..].iter().all(|f| matches!(f, BrokerMsg::Upsert { .. })));
+        for f in &frames {
+            let sz = serde_json::to_vec(f).unwrap().len();
+            assert!(sz < BROKER_MAX_LINE, "frame size {sz} must be < BROKER_MAX_LINE");
+        }
+
+        let srv = Server::new(2, BrokerConfig::default());
+        for f in frames {
+            srv.apply_broker_msg(f);
+        }
+        assert_eq!(srv.reg.lock().unwrap().remote_regs.len(), 40);
+
+        // Add a LAN `mdns-wire` service and verify clear_all_remote drops broker services but keeps wire services.
+        srv.apply_broker_msg(BrokerMsg::Upsert {
+            peer_id: wire::WIRE_PEER.into(),
+            epoch: 1,
+            reg: BrokerReg {
+                peer_id: wire::WIRE_PEER.into(),
+                reg_id: 999,
+                generation: 1,
+                name: "LanDevice".into(),
+                rtype: "_p2pkit2._tcp.".into(),
+                domain: "local.".into(),
+                host: "lan.local.".into(),
+                port: [0x11, 0x22],
+                txt: vec![0],
+                ttl: 120,
+                advertise_ip: Some("192.168.1.50".into()),
+            },
+        });
+        srv.clear_all_remote();
+        assert!(srv.find("BigSvc0", "_p2pkit2._tcp.", "local.").is_none());
+        assert!(srv.find("LanDevice", "_p2pkit2._tcp.", "local.").is_some());
     }
 }

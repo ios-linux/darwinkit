@@ -802,11 +802,66 @@ fn call_result(name: &str, args: &Value) -> Value {
 }
 
 type Out = std::sync::Arc<std::sync::Mutex<std::io::Stdout>>;
+type InflightMap = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>>;
 
 fn write_msg(out: &Out, v: &Value) {
-    let mut o = out.lock().unwrap();
+    let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
     let _ = writeln!(o, "{v}");
     let _ = o.flush();
+}
+
+/// Ensures every MCP tool call tears down its progress ticker, removes itself from `inflight`,
+/// and clears thread-local cancellation state even if the tool panics or unwinds.
+struct InflightGuard {
+    inflight: InflightMap,
+    id_key: String,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+        self.inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id_key);
+        x86sim_core::cancel::set(None);
+    }
+}
+
+fn panic_payload_msg(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+fn run_tool_guarded<F>(
+    name: &str,
+    flag: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    done: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    f: F,
+) -> Value
+where
+    F: FnOnce() -> Value,
+{
+    let r = if flag.load(std::sync::atomic::Ordering::Acquire) {
+        json!({"content": [{"type": "text", "text": "cancelled"}], "isError": true})
+    } else {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(v) => v,
+            Err(payload) => {
+                let msg = panic_payload_msg(&*payload);
+                tracing::error!(tool = name, panic = %msg, "mcp tool panicked");
+                json!({
+                    "content": [{"type": "text", "text": format!("internal error: tool '{name}' panicked: {msg}")}],
+                    "isError": true
+                })
+            }
+        }
+    };
+    done.store(true, std::sync::atomic::Ordering::Release);
+    r
 }
 
 /// Calls run at once, each on its own thread; calls on the same device take turns (in the order they came), so an
@@ -819,7 +874,7 @@ pub fn main() -> std::process::ExitCode {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     let out: Out = Arc::new(Mutex::new(std::io::stdout()));
-    let inflight: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Default::default();
+    let inflight: InflightMap = Default::default();
     let turns: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>> = Default::default();
     let mut tools = all_tools().clone();
     annotate(&mut tools);
@@ -843,8 +898,8 @@ pub fn main() -> std::process::ExitCode {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": *tools})),
             "notifications/cancelled" => {
-                if let Some(f) = inflight.lock().unwrap().get(&req["params"]["requestId"].to_string()) {
-                    f.store(true, Ordering::Relaxed);
+                if let Some(f) = inflight.lock().unwrap_or_else(|e| e.into_inner()).get(&req["params"]["requestId"].to_string()) {
+                    f.store(true, Ordering::Release);
                 }
                 continue;
             }
@@ -853,19 +908,21 @@ pub fn main() -> std::process::ExitCode {
                 let name = req["params"]["name"].as_str().unwrap_or("").to_string();
                 let args = req["params"].get("arguments").cloned().unwrap_or(json!({}));
                 let flag = Arc::new(AtomicBool::new(false));
-                inflight.lock().unwrap().insert(id.to_string(), flag.clone());
+                let id_key = id.to_string();
+                inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(id_key.clone(), flag.clone());
                 let token = req["params"]["_meta"]["progressToken"].clone();
                 let (out, inflight, turns, with_phone) = (out.clone(), inflight.clone(), turns.clone(), with_phone.clone());
                 std::thread::spawn(move || {
                     x86sim_core::cancel::set(Some(flag.clone()));
                     let done = Arc::new(AtomicBool::new(false));
+                    let _inflight_guard = InflightGuard { inflight, id_key, done: done.clone() };
                     if !token.is_null() {
                         let (out, done, token) = (out.clone(), done.clone(), token.clone());
                         std::thread::spawn(move || {
                             let t0 = std::time::Instant::now();
                             loop {
                                 for _ in 0..50 {
-                                    if done.load(Ordering::Relaxed) {
+                                    if done.load(Ordering::Acquire) {
                                         return;
                                     }
                                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -875,21 +932,24 @@ pub fn main() -> std::process::ExitCode {
                             }
                         });
                     }
-                    // the device's turn (tools without a device go at once)
-                    let turn = with_phone.contains(&name).then(|| {
-                        let key = args["phone"].as_str().or(args["device"].as_str()).unwrap_or("").to_string();
-                        turns.lock().unwrap().entry(key).or_default().clone()
-                    });
-                    let guard = turn.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
                     let t0 = std::time::Instant::now();
-                    let r = if flag.load(Ordering::Relaxed) { json!({"content": [{"type": "text", "text": "cancelled"}], "isError": true}) } else { call_result(&name, &args) };
+                    let r = run_tool_guarded(&name, &flag, &done, || {
+                        // the device's turn (tools without a device go at once)
+                        let turn = with_phone.contains(&name).then(|| {
+                            let key = args["phone"].as_str().or(args["device"].as_str()).unwrap_or("").to_string();
+                            turns.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().clone()
+                        });
+                        let _guard = turn.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
+                        if flag.load(Ordering::Acquire) {
+                            json!({"content": [{"type": "text", "text": "cancelled"}], "isError": true})
+                        } else {
+                            call_result(&name, &args)
+                        }
+                    });
                     let phone = args["phone"].as_str().or(args["device"].as_str()).unwrap_or("");
                     tracing::debug!(device = phone, ms = t0.elapsed().as_millis() as u64, error = r["isError"].as_bool().unwrap_or(false), "{name}");
-                    drop(guard);
-                    done.store(true, Ordering::Relaxed);
-                    inflight.lock().unwrap().remove(&id.to_string());
                     // a cancelled call answers nothing (the client stopped waiting)
-                    if !flag.load(Ordering::Relaxed) {
+                    if !flag.load(Ordering::Acquire) {
                         write_msg(&out, &json!({"jsonrpc": "2.0", "id": id, "result": r}));
                     }
                 });
@@ -906,7 +966,7 @@ pub fn main() -> std::process::ExitCode {
         write_msg(&out, &resp);
     }
     // stdin closed: the calls under way still answer (a client that sent its last request and closed), then we end
-    while !inflight.lock().unwrap().is_empty() {
+    while !inflight.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     std::process::ExitCode::SUCCESS
@@ -983,5 +1043,52 @@ mod pool_mcp {
             },
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn mcp_panic_guard_cleans_up_inflight_and_progress_flag() {
+        let inflight: InflightMap = Default::default();
+        let flag = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        inflight.lock().unwrap().insert("req-1".into(), flag.clone());
+
+        let result = {
+            let _guard = InflightGuard {
+                inflight: inflight.clone(),
+                id_key: "req-1".into(),
+                done: done.clone(),
+            };
+            run_tool_guarded("fake_tool", &flag, &done, || -> Value {
+                panic!("simulated tool panic");
+            })
+        };
+
+        assert_eq!(result["isError"].as_bool(), Some(true));
+        let text = result["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("fake_tool") && text.contains("simulated tool panic"));
+        assert!(done.load(Ordering::Acquire), "progress ticker flag must be set after panic");
+        assert!(inflight.lock().unwrap().is_empty(), "inflight entry must be removed so shutdown never deadlocks");
+
+        // Also verify InflightGuard::drop cleans up on an uncaught unwind outside run_tool_guarded.
+        let done2 = Arc::new(AtomicBool::new(false));
+        inflight.lock().unwrap().insert("req-2".into(), flag.clone());
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = InflightGuard {
+                inflight: inflight.clone(),
+                id_key: "req-2".into(),
+                done: done2.clone(),
+            };
+            panic!("outer unwind");
+        }));
+        assert!(unwind.is_err());
+        assert!(done2.load(Ordering::Acquire));
+        assert!(inflight.lock().unwrap().is_empty());
     }
 }

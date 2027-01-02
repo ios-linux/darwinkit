@@ -130,6 +130,11 @@ void step_one(GuestThread &t) {
     }
     dbg_invalidate(pc, 4);  // the step block at pc holds the original instruction
 }
+// Every block containing `a`: translated ones by their range, AOT-image / loaded ones by their first
+// instruction (a block is at most ~1000 instructions -> 4 KB window before `a`).
+void invalidate_bp(u64 a) {
+    dbg_invalidate(a >= 4092 ? a - 4092 : 0, a >= 4092 ? 4096 : a + 4);
+}
 }  // namespace
 
 std::mutex &dbg_threads_mutex() { return g_thr_mu; }
@@ -158,7 +163,7 @@ bool dbg_bp_active(u64 a) {
 void dbg_svc(GuestThread &t, u64 addr) {
     t.jit->SetPC(addr);
     if (g_dbg_on.load() && dbg_bp_active(addr)) report(t, kBreakpoint, 5);
-    else dbg_invalidate(addr, 4);  // removed meanwhile: the block is translated again without it
+    else invalidate_bp(addr);  // removed meanwhile: invalidate any block containing addr (4 KB window)
     t.jit->HaltExecution(Dynarmic::HaltReason::UserDefined4);
 }
 
@@ -211,6 +216,16 @@ bool io_send(Io &io, const std::string &payload) {
         off += (size_t)n;
     }
     return true;
+}
+bool io_has_ready(const Io &io) {
+    for (size_t i = 0; i < io.in.size(); i++) {
+        if (io.in[i] == '\x03') return true;
+        if (io.in[i] == '$') {
+            size_t h = io.in.find('#', i);
+            return h != std::string::npos && h + 2 < io.in.size();
+        }
+    }
+    return false;
 }
 // -1: closed; 0: nothing yet (timeout); 1: a packet in out; 2: an interrupt (^C)
 int io_get(Io &io, std::string &out, int timeout_ms) {
@@ -280,8 +295,9 @@ std::string fmt(const char *f, ...) {
 constexpr int kNRegs = 68, kRegBytes = 8 * 33 + 4 + 16 * 32 + 8;
 int reg_size(int n) { return n <= 32 ? 8 : n == 33 || n >= 66 ? 4 : 16; }
 int reg_off(int n) { return n <= 32 ? 8 * n : n == 33 ? 264 : n < 66 ? 268 + 16 * (n - 34) : 780 + 4 * (n - 66); }
-std::string reg_info(int n) {
-    if (n >= kNRegs) return "E45";
+std::string reg_info(u64 reg) {
+    if (reg >= (u64)kNRegs) return "E45";
+    const int n = (int)reg;
     std::string name, extra;
     const char *set = n <= 33 ? "General Purpose Registers" : "Floating Point Registers";
     int dwarf = -1;
@@ -484,7 +500,10 @@ std::string region_info(u64 a) {
         if (lo > a && lo < next) next = lo;
     }
     fclose(m);
-    if (r.empty()) r = fmt("start:%lx;size:%lx;", (unsigned long)a, (unsigned long)((next == ~0ull ? 0x800000000000ull : next) - a));
+    if (r.empty()) {
+        const u64 end = (next == ~0ull) ? (a < 0x800000000000ull ? 0x800000000000ull : a) : next;
+        r = fmt("start:%lx;size:%lx;", (unsigned long)a, (unsigned long)(end - a));
+    }
     return r;
 }
 
@@ -497,9 +516,7 @@ bool bp_set(u64 a) {
             int hi = g_bp_hi.load();
             while (hi < i + 1 && !g_bp_hi.compare_exchange_weak(hi, i + 1)) {}
             g_dbg_nbp.fetch_add(1);
-            // every block containing a: translated ones by their range, AOT-image / loaded ones by their first
-            // instruction (a block is at most ~1000 instructions)
-            dbg_invalidate(a >= 4092 ? a - 4092 : 0, a >= 4092 ? 4096 : a + 4);
+            invalidate_bp(a);
             return true;
         }
     }
@@ -508,7 +525,7 @@ bool bp_set(u64 a) {
 void bp_clear(u64 a) {
     for (int i = 0, n = g_bp_hi.load(); i < n; i++) {
         u64 e = a;
-        if (g_bp[i].compare_exchange_strong(e, 0)) { g_dbg_nbp.fetch_sub(1); dbg_invalidate(a, 4); }
+        if (g_bp[i].compare_exchange_strong(e, 0)) { g_dbg_nbp.fetch_sub(1); invalidate_bp(a); }
     }
 }
 void bp_clear_all() {
@@ -586,7 +603,7 @@ After handle(Io &io, std::string p, std::string &reply) {
     if (p == "qProcessInfo") { reply = process_info(); return After::Reply; }
     if (p == "qC") { reply = fmt("QC%x", g_sel); return After::Reply; }
     if (p == "qShlibInfoAddr") { reply = fmt("%lx", (unsigned long)a64_all_image_infos()); return After::Reply; }
-    if (starts("qRegisterInfo")) { reply = reg_info((int)num(p, nullptr, 13)); return After::Reply; }
+    if (starts("qRegisterInfo")) { reply = reg_info(num(p, nullptr, 13)); return After::Reply; }
     if (p == "qfThreadInfo") {
         std::lock_guard<std::mutex> l(g_thr_mu);
         reply = "m";
@@ -624,8 +641,8 @@ After handle(Io &io, std::string p, std::string &reply) {
         get_regs(*t, regs);
         if (p[0] == 'g') reply = hexs(regs, kRegBytes);
         else if (p[0] == 'p') {
-            int n = (int)num(p, nullptr, 1);
-            reply = n < kNRegs ? hexs(regs + reg_off(n), reg_size(n)) : "E45";
+            u64 n = num(p, nullptr, 1);
+            reply = n < (u64)kNRegs ? hexs(regs + reg_off((int)n), (size_t)reg_size((int)n)) : "E45";
         } else if (p[0] == 'G') {
             std::vector<uint8_t> v;
             if (!unhex(p.substr(1), v) || v.size() < (size_t)kRegBytes) { reply = "E11"; return After::Reply; }
@@ -633,10 +650,10 @@ After handle(Io &io, std::string p, std::string &reply) {
             reply = "OK";
         } else if (p[0] == 'P') {
             size_t eq = p.find('=');
-            int n = (int)num(p, nullptr, 1);
+            u64 n = num(p, nullptr, 1);
             std::vector<uint8_t> v;
-            if (eq == std::string::npos || n >= kNRegs || !unhex(p.substr(eq + 1), v) || v.size() != (size_t)reg_size(n)) { reply = "E11"; return After::Reply; }
-            memcpy(regs + reg_off(n), v.data(), v.size());
+            if (eq == std::string::npos || n >= (u64)kNRegs || !unhex(p.substr(eq + 1), v) || v.size() != (size_t)reg_size((int)n)) { reply = "E11"; return After::Reply; }
+            memcpy(regs + reg_off((int)n), v.data(), v.size());
             set_regs(*t, regs, ~0ull, n >= 34);
             reply = "OK";
         } else if (starts("QSaveRegisterState")) {
@@ -672,9 +689,10 @@ After handle(Io &io, std::string p, std::string &reply) {
         return After::Reply;
     }
     if (p[0] == 'M' || p[0] == 'X') {
-        size_t c, colon = p.find(':');
-        u64 a = num(p, &c, 1), n = num(p, nullptr, c + 1);
-        if (colon == std::string::npos) { reply = "E11"; return After::Reply; }
+        size_t c = 0, colon = p.find(':');
+        u64 a = num(p, &c, 1);
+        if (colon == std::string::npos || c >= colon || p[c] != ',') { reply = "E11"; return After::Reply; }
+        u64 n = num(p, nullptr, c + 1);
         std::vector<uint8_t> v;
         if (p[0] == 'M') { if (!unhex(p.substr(colon + 1), v)) { reply = "E11"; return After::Reply; } }
         else v.assign(p.begin() + colon + 1, p.end());
@@ -721,8 +739,14 @@ After handle(Io &io, std::string p, std::string &reply) {
                 if (a.empty()) continue;
                 const int act = (a[0] == 's' || a[0] == 'S') ? kStep : kCont;
                 size_t colon = a.find(':');
-                if (colon == std::string::npos) dflt = act;
-                else acts[(int)num(a, nullptr, colon + 1)] = act;
+                if (colon == std::string::npos) {
+                    dflt = act;
+                } else {
+                    std::string tid_s = a.substr(colon + 1);
+                    // GDB RSP: thread-id -1 (all threads) and 0 (any thread) set the default action.
+                    if (tid_s == "-1" || tid_s == "0") dflt = act;
+                    else acts[(int)num(a, nullptr, colon + 1)] = act;
+                }
             }
         } else if (p[0] == 'c' || p[0] == 'C') dflt = kCont;
         else acts[g_sel] = kStep;  // s: the selected thread, the others stay
@@ -736,6 +760,7 @@ After handle(Io &io, std::string p, std::string &reply) {
 
 void detach() {
     bp_clear_all();
+    g_saved_regs.clear();
     g_dbg_on.store(0);
     {
         std::lock_guard<std::mutex> l(g_thr_mu);
@@ -769,9 +794,10 @@ void session(int fd) {
         // resumed: wait for a stop (a thread's report), an interrupt or the end of the connection
         bool closed = false;
         for (;;) {
+            const bool ready = io_has_ready(io);
             pollfd pf[2] = {{fd, POLLIN, 0}, {g_evfd, POLLIN, 0}};
-            if (io.in.empty() && poll(pf, 2, -1) < 0 && errno != EINTR) { closed = true; break; }
-            if (!io.in.empty() || (pf[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (!ready && poll(pf, 2, -1) < 0 && errno != EINTR) { closed = true; break; }
+            if (ready || (pf[0].revents & (POLLIN | POLLHUP | POLLERR))) {
                 int k = io_get(io, p, 0);
                 if (k < 0) { closed = true; break; }
                 if (k == 2) { stop_all(); io_send(io, report_stop(0x11)); break; }
@@ -816,20 +842,34 @@ void dbg_start(bool wait) {
     if (!g_started.compare_exchange_strong(exp, true)) return;
     const char *udid = getenv("SIMULATOR_UDID");
     char path[108];
-    snprintf(path, sizeof path, "%s/x86sim-dbg-%s-%d.sock", dbg_dir().c_str(), udid && *udid ? udid : "none", (int)getpid());
-    g_sock_path = path;
-    g_evfd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    const int plen = snprintf(path, sizeof path, "%s/x86sim-dbg-%s-%d.sock",
+                              dbg_dir().c_str(), udid && *udid ? udid : "none", (int)getpid());
+    if (plen < 0 || (size_t)plen >= sizeof path) {
+        logf("debug: socket path too long (%d >= %zu)", plen, sizeof path);
+        g_started.store(false);
+        return;
+    }
+    int evfd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (evfd < 0) {
+        logf("debug: eventfd failed: %s", strerror(errno));
+        g_started.store(false);
+        return;
+    }
     int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_un sa{};
     sa.sun_family = AF_UNIX;
-    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
+    memcpy(sa.sun_path, path, (size_t)plen + 1);
     unlink(path);
     if (lfd < 0 || bind(lfd, (sockaddr *)&sa, sizeof sa) != 0 || listen(lfd, 2) != 0) {
         logf("debug: cannot listen on %s: %s", path, strerror(errno));
         if (lfd >= 0) close(lfd);
+        close(evfd);
+        g_started.store(false);
         return;
     }
     chmod(path, 0600);
+    g_evfd = evfd;
+    g_sock_path = path;
     if (wait) { g_dbg_on.store(1); g_stop.store(1); }
     sigset_t all, old;  // native threads block every signal (gheap.cpp start_scavenger)
     sigfillset(&all);
@@ -857,22 +897,38 @@ bool dbg_check_request() {
     return true;
 }
 
+namespace {
+void send_exit_pkt_raw(int fd, char kind, unsigned code) {
+    if (fd < 0) return;
+    static const char hex[] = "0123456789abcdef";
+    const char p1 = hex[(code >> 4) & 0xfu];
+    const char p2 = hex[code & 0xfu];
+    const unsigned cs = ((unsigned)(unsigned char)kind + (unsigned)(unsigned char)p1 + (unsigned)(unsigned char)p2) & 0xffu;
+    char pkt[7] = {'$', kind, p1, p2, '#', hex[(cs >> 4) & 0xfu], hex[cs & 0xfu]};
+    size_t off = 0;
+    while (off < sizeof pkt) {
+        ssize_t n = send(fd, pkt + off, sizeof pkt - off, MSG_NOSIGNAL);
+        if (n <= 0) { if (n < 0 && errno == EINTR) continue; break; }
+        off += (size_t)n;
+    }
+}
+}  // namespace
+
 // The process is going away (a crash after the debugger let it continue): tell lldb.
 void dbg_exiting(int linux_sig) {
     if (!g_sock_path.empty()) unlink(g_sock_path.c_str());  // (a SIGKILL leaves it: x86sim debug prunes those)
-    int fd = g_session_fd.load();
+    int fd = g_session_fd.exchange(-1);
     if (fd < 0) return;
     static const int darwin[32] = {0, 1, 2, 3, 4, 5, 6, 10, 8, 9, 30, 11, 31, 13, 14, 15};
-    Io io{fd, true};
-    io_send(io, fmt("X%02x", linux_sig > 0 && linux_sig < 16 ? darwin[linux_sig] : linux_sig));
+    const int dsig = linux_sig > 0 && linux_sig < 16 ? darwin[linux_sig] : linux_sig;
+    send_exit_pkt_raw(fd, 'X', (unsigned)(dsig & 0xff));
 }
 
 void dbg_exit_code(int status) {
     if (!g_sock_path.empty()) unlink(g_sock_path.c_str());
-    int fd = g_session_fd.load();
+    int fd = g_session_fd.exchange(-1);
     if (fd < 0) return;
-    Io io{fd, true};
-    io_send(io, fmt("W%02x", status & 0xff));
+    send_exit_pkt_raw(fd, 'W', (unsigned)(status & 0xff));
 }
 
 }  // namespace a64

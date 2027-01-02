@@ -517,8 +517,8 @@ static void* watchThread(void* arg) {
 	for (;;) {
 		long r = linux_syscall3(0 /* read */, ifd, (long)buf, sizeof(buf));
 		if (r < 0) {
-			// arm64jit svc #0xfffe wraps glibc syscall(), which returns -1 on EINTR as well as hard errors.
-			// Tolerate bounded transient errors (e.g. thread-suspend/SIGCHLD EINTR) before dropping to 0.3 s poll.
+			// arm64jit svc #0xfffe returns raw Linux -errno (-4 == -EINTR); retry immediately on EINTR
+			// and tolerate bounded transient errors before dropping to 0.3 s poll.
 			if (r == -4 /* raw -EINTR */)
 				continue;
 			if (++consecutive_errs < 8) {

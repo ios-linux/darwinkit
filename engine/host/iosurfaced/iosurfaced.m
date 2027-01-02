@@ -283,7 +283,7 @@ static uint32_t surfCreate(CFDictionaryRef props, xpc_object_t clientShmem, Surf
 
 static void putState(xpc_object_t reply, Surf* s) {
 	SurfaceState st = s->st;
-	if (s->shmSlot) st.seed = atomic_load_explicit(&s->shmSlot->seed, memory_order_acquire);
+	if (s->shmSlot) st.seed = iosurf_shm_unpack_val(atomic_load_explicit(&s->shmSlot->seed, memory_order_acquire));
 	xpc_dictionary_set_data(reply, "SurfaceState", &st, sizeof st);
 }
 
@@ -635,8 +635,12 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 		break;
 	case 5:  // Unlock
 		if (!(xpc_dictionary_get_uint64(msg, "Options") & 1)) {
-			if (s->shmSlot) atomic_fetch_add_explicit(&s->shmSlot->seed, 1u, memory_order_acq_rel);
-			else s->st.seed++;
+			if (s->shmSlot) {
+				uint32_t ep = atomic_load_explicit(&s->shmSlot->epoch, memory_order_relaxed);
+				iosurf_shm_inc_epoch(&s->shmSlot->seed, ep, NULL);
+			} else {
+				s->st.seed++;
+			}
 		}
 		break;
 	case 6: {  // GetPlaneState
@@ -702,15 +706,23 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 		break;
 	}
 	case 15:
-		if (s->shmSlot) atomic_fetch_add_explicit(&s->shmSlot->useCount, 1u, memory_order_acq_rel);
-		else s->useCount++;
+		if (s->shmSlot) {
+			uint32_t ep = atomic_load_explicit(&s->shmSlot->epoch, memory_order_relaxed);
+			iosurf_shm_inc_epoch(&s->shmSlot->useCount, ep, NULL);
+		} else {
+			s->useCount++;
+		}
 		break;
 	case 16:
-		if (s->shmSlot) iosurf_shm_dec_sat(&s->shmSlot->useCount);
-		else if (s->useCount > 0) s->useCount--;
+		if (s->shmSlot) {
+			uint32_t ep = atomic_load_explicit(&s->shmSlot->epoch, memory_order_relaxed);
+			iosurf_shm_dec_sat_epoch(&s->shmSlot->useCount, ep);
+		} else if (s->useCount > 0) {
+			s->useCount--;
+		}
 		break;
 	case 17: {
-		bool inUse = s->shmSlot ? (atomic_load_explicit(&s->shmSlot->useCount, memory_order_acquire) > 0) : (s->useCount > 0);
+		bool inUse = s->shmSlot ? (iosurf_shm_unpack_val(atomic_load_explicit(&s->shmSlot->useCount, memory_order_acquire)) > 0) : (s->useCount > 0);
 		xpc_dictionary_set_bool(reply, "IsInUse", inUse);
 		break;
 	}
@@ -795,16 +807,18 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 		uint64_t c = xpc_dictionary_get_uint64(msg, "Category");
 		if (c >= 16) { kr = kIOReturnBadArgument; break; }
 		if (s->shmSlot) {
+			uint32_t ep = atomic_load_explicit(&s->shmSlot->epoch, memory_order_relaxed);
 			if (method == 22) {
-				atomic_fetch_add_explicit(&s->shmSlot->catUse[c], 1u, memory_order_acq_rel);
-				atomic_fetch_add_explicit(&s->shmSlot->useCount, 1u, memory_order_acq_rel);
+				iosurf_shm_inc_epoch(&s->shmSlot->catUse[c], ep, NULL);
+				iosurf_shm_inc_epoch(&s->shmSlot->useCount, ep, NULL);
 			} else if (method == 23) {
-				if (iosurf_shm_dec_sat(&s->shmSlot->catUse[c])) iosurf_shm_dec_sat(&s->shmSlot->useCount);
+				if (iosurf_shm_dec_sat_epoch(&s->shmSlot->catUse[c], ep) == IOSURF_CAS_OK)
+					iosurf_shm_dec_sat_epoch(&s->shmSlot->useCount, ep);
 			} else if (method == 24) {
-				xpc_dictionary_set_bool(reply, "IsInUse", atomic_load_explicit(&s->shmSlot->catUse[c], memory_order_acquire) > 0);
+				xpc_dictionary_set_bool(reply, "IsInUse", iosurf_shm_unpack_val(atomic_load_explicit(&s->shmSlot->catUse[c], memory_order_acquire)) > 0);
 			} else {
-				uint32_t u = atomic_load_explicit(&s->shmSlot->useCount, memory_order_acquire);
-				uint32_t cu = atomic_load_explicit(&s->shmSlot->catUse[c], memory_order_acquire);
+				uint32_t u = iosurf_shm_unpack_val(atomic_load_explicit(&s->shmSlot->useCount, memory_order_acquire));
+				uint32_t cu = iosurf_shm_unpack_val(atomic_load_explicit(&s->shmSlot->catUse[c], memory_order_acquire));
 				xpc_dictionary_set_bool(reply, "IsInUse", u > cu);
 			}
 		} else {
@@ -860,7 +874,9 @@ int main(int argc, char** argv) {
 				LOG("peer gone, %d references released, %lu surfaces left\n", n, (unsigned long)gByID.count);
 			}
 		});
-		[refs retain];
+		// The event handler block copied by xpc_connection_set_event_handler owns refs;
+		// release our local +1 from [Refs new] so Refs does not leak on disconnect (-fno-objc-arc).
+		[refs release];
 		xpc_connection_resume(peer);
 	});
 	xpc_connection_resume(l);
