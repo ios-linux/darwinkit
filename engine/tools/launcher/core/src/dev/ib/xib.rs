@@ -515,12 +515,20 @@ pub type Ids<'a> = HashMap<String, usize>;
 pub const NESTED: usize = usize::MAX;
 pub type Pairs<'a> = Vec<(&'a El, usize)>;
 
-/// What a subview returns: its object, constraint groups, outlets (source, prop, dest), events (selector, destination,
-/// event type, source), runtime-attribute pairs, deferred stack subtrees
+/// Canonical event tuple order used across xib.rs and storyboard.rs: [selector, source, destination, eventType].
+#[inline]
+pub fn make_event(sel: P, src: P, dst: P, ev: P) -> Ev {
+    [sel, src, dst, ev]
+}
+
+/// What a subview returns: its object, constraint groups, outlets (source, prop, dest), deferred outlets
+/// (source, prop, dest_id) resolved once sibling subviews are built, events ([selector, source, destination,
+/// event type]), runtime-attribute pairs, deferred stack subtrees
 pub struct Kid<'a> {
     pub obj: usize,
     pub groups: Vec<Vec<usize>>,
     pub outlets: Vec<(usize, String, usize)>,
+    pub pending_outlets: Vec<(usize, String, String)>,
     pub events: Vec<Ev>,
     pub pairs: Pairs<'a>,
     pub deferred: Vec<Vec<usize>>,
@@ -585,15 +593,21 @@ pub fn build_view<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a R
     }
     // a subview stores UIViewDoesNotTranslateAutoresizingMaskIntoConstraints only when it is in the constraint system
     let referenced = constraint_items(el);
-    let (mut kids, mut groups, mut outlets, mut events, mut pairs, mut deferred) = (vec![], vec![], vec![], vec![], vec![], vec![]);
+    let (mut kids, mut groups, mut outlets, mut pending_outlets, mut events, mut pairs, mut deferred) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
     for child in subs_el.map(|s| &s.kids[..]).unwrap_or(&[]) {
         let k = build_subview(b, child, where_, res, id_map, &referenced)?;
         kids.push(k.obj);
         groups.extend(k.groups);
         outlets.extend(k.outlets);
+        pending_outlets.extend(k.pending_outlets);
         events.extend(k.events);
         pairs.extend(k.pairs);
         deferred.extend(k.deferred);
+    }
+    for (src, prop, dst_id) in pending_outlets {
+        if let Some(&dst) = id_map.get(&dst_id) {
+            outlets.push((src, prop, dst));
+        }
     }
     if let Some(s) = subs {
         kids.iter().for_each(|k| b.push(s, *k));
@@ -601,7 +615,7 @@ pub fn build_view<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a R
     // the background key sits right after UISubviews but its color is made after the subview subtree
     if let Some(color) = el.find("color[@key='backgroundColor']") {
         let c = if let Some(sc) = color.get("systemColor") {
-            build_color(b, sc, where_, None)?
+            build_color(b, sc, where_, res)?
         } else if color.has("name") || color.has("white") {
             color_el(b, Some(color), where_, res)?
         } else {
@@ -683,7 +697,7 @@ pub fn build_view<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a R
             outlets.push((o, prop.to_string(), dst));
         }
         for ac in conns.findall("action") {
-            events.push([P::s(ac.get("selector")), P::s(ac.get("destination")), P::s(ac.get("eventType")), P::O(o)]);
+            events.push(make_event(P::s(ac.get("selector")), P::O(o), P::s(ac.get("destination")), P::s(ac.get("eventType"))));
         }
     }
     let mut all = uda_pairs(el, o);
@@ -695,18 +709,19 @@ pub fn build_view<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a R
 pub fn build_subview<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a Res>, id_map: &mut Ids<'a>, referenced: &[&str]) -> R<Kid<'a>> {
     let cid = el.get("id").filter(|i| !i.is_empty());
     let in_cons = cid.is_some_and(|c| referenced.contains(&c));
-    let mut k = Kid { obj: 0, groups: vec![], outlets: vec![], events: vec![], pairs: vec![], deferred: vec![] };
+    let mut k = Kid { obj: 0, groups: vec![], outlets: vec![], pending_outlets: vec![], events: vec![], pairs: vec![], deferred: vec![] };
     match el.tag.as_str() {
-        "label" => k.obj = build_label(b, el, where_, None, id_map)?.0,
+        "label" => (k.obj, k.groups) = build_label(b, el, where_, res, id_map)?,
         "imageView" => (k.obj, k.groups) = build_image_view(b, el, where_, id_map, res, in_cons)?,
         "stackView" => k = build_stack_view(b, el, where_, res, id_map)?,
-        "textField" => (k.obj, k.groups, k.outlets, k.events) = build_text_field(b, el, where_, id_map, in_cons)?,
+        "textField" => (k.obj, k.groups, k.outlets, k.pending_outlets, k.events) = build_text_field(b, el, where_, id_map, in_cons)?,
         "button" => (k.obj, k.groups, k.events) = build_button(b, el, where_, res, id_map, in_cons)?,
+        "slider" => (k.obj, k.groups, k.events) = build_slider(b, el, where_, id_map, res)?,
         "view" | "scrollView" => {
             let (o, decode, outlets, events, pairs) = build_view(b, el, where_, res, false, id_map)?;
             // its decode list (grandkids, its constraints...) lands after this view's own group
             set_id(id_map, el, o);
-            return Ok(Kid { obj: o, groups: vec![decode[1..].to_vec()], outlets, events, pairs, deferred: vec![] });
+            return Ok(Kid { obj: o, groups: vec![decode[1..].to_vec()], outlets, pending_outlets: vec![], events, pairs, deferred: vec![] });
         }
         t => refuse!("unsupported subview <{t}> ({where_})"),
     }
@@ -895,7 +910,12 @@ fn content_view<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a Res
                 kids.push(k);
                 events.extend(ev);
             }
-            "slider" => kids.push(build_slider(b, child, where_, id_map, res)?),
+            "slider" => {
+                let (k, g, ev) = build_slider(b, child, where_, id_map, res)?;
+                kids.push(k);
+                tail.extend(g);
+                events.extend(ev);
+            }
             "imageView" | "stackView" | "textField" | "button" | "view" | "scrollView" => {
                 let k = build_subview(b, child, where_, res, id_map, &referenced)?;
                 kids.push(k.obj);
@@ -1059,9 +1079,9 @@ pub fn build_cell<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a R
         }
     }
     tail.iter().for_each(|g| decode.extend(g));
-    // connections: the contentView's events remapped to (selector, source, destination, event type), then the cell's
+    // connections: the contentView's events are already in canonical [selector, source, destination, eventType] order
     let mut outlets = vec![];
-    let mut events: Vec<Ev> = kevents.into_iter().map(|[sel, dst, ev, src]| [sel, src, dst, ev]).collect();
+    let mut events: Vec<Ev> = kevents;
     if let Some(conns) = el.find("connections") {
         for oc in conns.findall("outlet") {
             let prop = oc.get("property").filter(|p| !p.is_empty());
@@ -1070,7 +1090,7 @@ pub fn build_cell<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a R
             outlets.push((prop.to_string(), dst));
         }
         for ac in conns.findall("action") {
-            events.push([P::s(ac.get("selector")), P::s(ac.get("destination")), P::s(ac.get("eventType")), P::O(o)]);
+            events.push(make_event(P::s(ac.get("selector")), P::O(o), P::s(ac.get("destination")), P::s(ac.get("eventType"))));
         }
     }
     let mut pairs = uda_pairs(el, o);
@@ -1605,7 +1625,7 @@ fn does_not_translate(b: &mut B, o: usize, el: &El, in_cons: bool) {
 }
 
 #[allow(clippy::type_complexity)]
-fn build_text_field(b: &mut B, el: &El, where_: &str, id_map: &mut Ids, in_cons: bool) -> R<(usize, Vec<Vec<usize>>, Vec<(usize, String, usize)>, Vec<Ev>)> {
+fn build_text_field(b: &mut B, el: &El, where_: &str, id_map: &mut Ids, in_cons: bool) -> R<(usize, Vec<Vec<usize>>, Vec<(usize, String, usize)>, Vec<(usize, String, String)>, Vec<Ev>)> {
     check_shape(el, where_, None)?;
     let cls = swift_class(&b.ctx, el);
     let o = b.new_obj(if cls.is_some() { "UIClassSwapper" } else { "UITextField" });
@@ -1675,21 +1695,23 @@ fn build_text_field(b: &mut B, el: &El, where_: &str, id_map: &mut Ids, in_cons:
         b.add_str(o, "UIClassName", &cls);
         b.add_str(o, "UIOriginalClassName", "UITextField");
     }
-    let (mut outlets, mut events) = (vec![], vec![]);
+    let (mut outlets, mut pending_outlets, mut events) = (vec![], vec![], vec![]);
     if let Some(conns) = el.find("connections") {
         for oc in conns.findall("outlet") {
-            let prop = oc.get("property").filter(|p| !p.is_empty());
-            let dst = oc.get("destination").and_then(|d| id_map.get(d).copied());
-            if let (Some(prop), Some(dst)) = (prop, dst) {
+            let Some(prop) = oc.get("property").filter(|p| !p.is_empty()) else { continue };
+            let Some(dst_id) = oc.get("destination").filter(|d| !d.is_empty()) else { continue };
+            if let Some(&dst) = id_map.get(dst_id) {
                 outlets.push((o, prop.to_string(), dst));
+            } else {
+                pending_outlets.push((o, prop.to_string(), dst_id.to_string()));
             }
         }
         for ac in conns.findall("action") {
             let sel = attr(ac, "selector", where_)?;
-            events.push([P::s(Some(sel)), P::s(Some(attr(ac, "destination", where_)?)), P::s(ac.get("eventType")), P::O(o)]);
+            events.push(make_event(P::s(Some(sel)), P::O(o), P::s(Some(attr(ac, "destination", where_)?)), P::s(ac.get("eventType"))));
         }
     }
-    Ok((o, group, outlets, events))
+    Ok((o, group, outlets, pending_outlets, events))
 }
 
 /// <button>: UIButton, or UIClassSwapper for a custom class. Returns (obj, constraint groups, events).
@@ -1780,7 +1802,7 @@ fn build_button(b: &mut B, el: &El, where_: &str, res: Option<&Res>, id_map: &mu
     if let Some(conns) = el.find("connections") {
         for ac in conns.findall("action") {
             let sel = attr(ac, "selector", where_)?;
-            events.push([P::s(Some(sel)), P::s(Some(attr(ac, "destination", where_)?)), P::s(ac.get("eventType")), P::O(o)]);
+            events.push(make_event(P::s(Some(sel)), P::O(o), P::s(Some(attr(ac, "destination", where_)?)), P::s(ac.get("eventType"))));
         }
     }
     Ok((o, group, events))
@@ -1824,7 +1846,7 @@ fn build_stack_view<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a
     }
     b.add_geom(o, "UIViewLayoutMargins", &[0.0, 0.0, 0.0, 0.0]);
     view_tail(b, o);
-    let (mut kids, mut outlets, mut events, mut pairs, mut groups) = (vec![], vec![], vec![], vec![], vec![]);
+    let (mut kids, mut outlets, mut pending_outlets, mut events, mut pairs, mut groups) = (vec![], vec![], vec![], vec![], vec![], vec![]);
     let mut referenced = constraint_items(el);
     let mut allmap = id_map.clone();
     for child in el.find("subviews").map(|s| &s.kids[..]).unwrap_or(&[]) {
@@ -1835,6 +1857,7 @@ fn build_stack_view<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a
         kids.push(k.obj);
         groups.extend(k.groups);
         outlets.extend(k.outlets);
+        pending_outlets.extend(k.pending_outlets);
         events.extend(k.events);
         pairs.extend(k.pairs);
         if !k.deferred.is_empty() {
@@ -1856,12 +1879,20 @@ fn build_stack_view<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: Option<&'a
     for (k, v) in allmap {
         id_map.insert(k, v);
     }
+    let mut still_pending = vec![];
+    for (src, prop, dst_id) in pending_outlets {
+        if let Some(&dst) = id_map.get(&dst_id) {
+            outlets.push((src, prop, dst));
+        } else {
+            still_pending.push((src, prop, dst_id));
+        }
+    }
     let group = own_constraints(b, el, o, id_map, where_)?;
     // arranged kids decode after this stack's constraint group
     if !kids.is_empty() {
         groups.push(kids);
     }
-    Ok(Kid { obj: o, groups: group, outlets, events, pairs, deferred: groups })
+    Ok(Kid { obj: o, groups: group, outlets, pending_outlets: still_pending, events, pairs, deferred: groups })
 }
 
 fn build_image_view(b: &mut B, el: &El, where_: &str, id_map: &mut Ids, res: Option<&Res>, in_cons: bool) -> R<(usize, Vec<Vec<usize>>)> {
@@ -1946,12 +1977,13 @@ pub fn build_switch(b: &mut B<'_>, el: &El, where_: &str, id_map: &mut Ids, res:
         if ac.get("eventType") != Some("valueChanged") {
             refuse!("<switch> action eventType {} not supported ({where_})", repr_opt(ac.get("eventType")));
         }
-        events.push([P::s(ac.get("selector")), P::s(ac.get("destination")), P::s(ac.get("eventType")), P::O(o)]);
+        events.push(make_event(P::s(ac.get("selector")), P::O(o), P::s(ac.get("destination")), P::s(ac.get("eventType"))));
     }
     Ok((o, events))
 }
 
-pub fn build_slider(b: &mut B, el: &El, where_: &str, id_map: &mut Ids, res: Option<&Res>) -> R<usize> {
+#[allow(clippy::type_complexity)]
+pub fn build_slider(b: &mut B, el: &El, where_: &str, id_map: &mut Ids, res: Option<&Res>) -> R<(usize, Vec<Vec<usize>>, Vec<Ev>)> {
     check_shape(el, where_, Some("slider"))?;
     let cls = swift_class(&b.ctx, el);
     let o = b.new_obj(if cls.is_some() { "UIClassSwapper" } else { "UISlider" });
@@ -1961,6 +1993,7 @@ pub fn build_slider(b: &mut B, el: &El, where_: &str, id_map: &mut Ids, res: Opt
     b.add_bool(o, "UIAutoresizeSubviews", false);
     b.add_i8(o, "UIAutoresizingMask", 36);
     b.add_bool(o, "UIViewDoesNotTranslateAutoresizingMaskIntoConstraints", el.get("translatesAutoresizingMaskIntoConstraints").unwrap_or("YES") != "NO");
+    let group = own_constraints(b, el, o, id_map, where_)?;
     b.add_str(o, "UIViewContentHuggingPriority", "{250, 250}");
     view_tail(b, o);
     for (k, a) in [("UIValue", "value"), ("UIMinValue", "minValue"), ("UIMaxValue", "maxValue")] {
@@ -1978,7 +2011,11 @@ pub fn build_slider(b: &mut B, el: &El, where_: &str, id_map: &mut Ids, res: Opt
         b.add_str(o, "UIClassName", &cls);
         b.add_str(o, "UIOriginalClassName", "UISlider");
     }
-    Ok(o)
+    let mut events = vec![];
+    for ac in el.findall("connections/action") {
+        events.push(make_event(P::s(ac.get("selector")), P::O(o), P::s(ac.get("destination")), P::s(ac.get("eventType"))));
+    }
+    Ok((o, group, events))
 }
 
 /// IB's number text in rect strings: integral values without a fraction (293, 12, 51.5)
@@ -2069,8 +2106,10 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str) -> R<Vec<u8>> {
                 pairs = pr;
             }
             "label" => {
-                let o = build_label(&mut b, el, &w, None, &mut root_ids)?.0;
-                main = Some((o, vec![o]));
+                let (o, g) = build_label(&mut b, el, &w, Some(&res), &mut root_ids)?;
+                let mut decode = vec![o];
+                g.into_iter().for_each(|grp| decode.extend(grp));
+                main = Some((o, decode));
             }
             "tableViewCell" => {
                 let c = build_cell(&mut b, el, &w, Some(&res), &mut root_ids)?;
@@ -2096,7 +2135,7 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str) -> R<Vec<u8>> {
             b.add_ref(c, "UIDestination", target);
             b.push(arr, c);
         }
-        for [sel, dst, ev, src] in sort_by_opt(&events, |e| match &e[0] {
+        for [sel, src, dst, ev] in sort_by_opt(&events, |e| match &e[0] {
             P::S(s) => s.clone(),
             P::O(_) => None,
         })? {
@@ -2146,4 +2185,56 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str) -> R<Vec<u8>> {
     b.add_ref(root, "UINibConnectionsKey", conn.unwrap_or(empty));
     b.root_tail(root, empty, kv);
     b.finalize()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dev::ib::nib::Archive;
+
+    #[test]
+    fn standalone_table_view_cell_xib_subview_and_cell_actions_do_not_crash() {
+        let xib = r#"<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" targetRuntime="iOS.CocoaTouch" useAutolayout="YES">
+    <objects>
+        <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner"/>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+        <tableViewCell contentMode="scaleToFill" selectionStyle="default" indentationWidth="10" customClass="ActionCell" id="cell-1">
+            <rect key="frame" x="0.0" y="0.0" width="320" height="44"/>
+            <autoresizingMask key="autoresizingMask"/>
+            <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" tableViewCell="cell-1" id="cv-1">
+                <rect key="frame" x="0.0" y="0.0" width="320" height="44"/>
+                <autoresizingMask key="autoresizingMask"/>
+                <subviews>
+                    <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="btn-1">
+                        <rect key="frame" x="8" y="4" width="80" height="36"/>
+                        <state key="normal" title="Go"/>
+                        <connections>
+                            <action selector="buttonTapped:" destination="cell-1" eventType="touchUpInside" id="act-btn"/>
+                        </connections>
+                    </button>
+                    <slider opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" value="0.5" minValue="0" maxValue="1" id="sl-1">
+                        <rect key="frame" x="100" y="7" width="120" height="30"/>
+                        <constraints>
+                            <constraint firstAttribute="width" constant="120" id="sl-w"/>
+                        </constraints>
+                        <connections>
+                            <action selector="sliderMoved:" destination="-1" eventType="valueChanged" id="act-sl"/>
+                        </connections>
+                    </slider>
+                </subviews>
+            </tableViewCellContentView>
+            <connections>
+                <action selector="cellAction:" destination="-1" eventType="touchUpInside" id="act-cell"/>
+            </connections>
+        </tableViewCell>
+    </objects>
+</document>"#;
+        let doc = crate::dev::xmltree::parse(xib.as_bytes()).unwrap();
+        let raw = compile(&Ctx::default(), &doc, "ActionCell.xib").expect("cell xib with subview + cell actions must compile without tuple crash");
+        let arch = Archive::parse(&raw).unwrap();
+        let event_count = arch.objects.iter().enumerate().filter(|(i, _)| arch.class_of(*i) == "UIRuntimeEventConnection").count();
+        assert_eq!(event_count, 3);
+        assert!(arch.objects.iter().enumerate().any(|(i, _)| arch.class_of(i) == "NSLayoutConstraint"));
+    }
 }

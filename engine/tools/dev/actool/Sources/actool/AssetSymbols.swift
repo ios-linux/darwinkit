@@ -1,3 +1,4 @@
+import DarwinAssets
 import Foundation
 
 /// Generated asset symbols (ColorResource / ImageResource), in the text actool 27.0 writes.
@@ -9,23 +10,35 @@ enum AssetSymbols {
         var catalogPath: String
     }
 
+    private static let nonFolderAssetExtensions: Set<String> = [
+        "appiconset", "icon", "brandassets", "solidimagestack", "symbolset",
+        "dataset", "arresourcegroup", "arobject", "arreferenceimage",
+        "complicationset", "cubetextureset", "gcdecision", "gcleaderboard",
+        "gcleaderboardset", "imagestack", "imagestacklayer", "launchimage",
+        "mipset", "spriteatlas", "sticker", "stickerpack", "stickersequence",
+        "stickersiconset", "textureset", "universalimagestack", "iconset",
+    ]
+
     static func collect(catalog: URL) throws -> [Asset] {
         var found: [Asset] = []
+        let catalogNative = SingleSizeIcon.nativePath(catalog)
         func walk(_ dir: URL, prefix: String, relative: String) throws {
-            let children = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            let children = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey])
             for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 let base = child.deletingPathExtension().lastPathComponent
                 let rel = "\(relative)/\(child.lastPathComponent)"
-                switch child.pathExtension {
+                let ext = child.pathExtension.lowercased()
+                switch ext {
                 case "colorset":
-                    found.append(Asset(name: prefix + base, relativePath: rel, isColor: true, catalogPath: catalog.path))
+                    found.append(Asset(name: prefix + base, relativePath: rel, isColor: true, catalogPath: catalogNative))
                 case "imageset":
-                    found.append(Asset(name: prefix + base, relativePath: rel, isColor: false, catalogPath: catalog.path))
-                case "":
-                    guard child.hasDirectoryPath || (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    found.append(Asset(name: prefix + base, relativePath: rel, isColor: false, catalogPath: catalogNative))
+                default:
+                    guard !nonFolderAssetExtensions.contains(ext),
+                          child.hasDirectoryPath || (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
                     else { continue }
-                    try walk(child, prefix: prefix + (providesNamespace(child) ? base + "/" : ""), relative: rel)
-                default: continue
+                    let folderName = child.lastPathComponent
+                    try walk(child, prefix: prefix + (providesNamespace(child) ? folderName + "/" : ""), relative: rel)
                 }
             }
         }
@@ -135,6 +148,13 @@ enum AssetSymbols {
     private static func escapeLiteral(_ s: String) -> String {
         s.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\0", with: "\\0")
+    }
+
+    private static func escapeDocComment(_ s: String) -> String {
+        escapeLiteral(s).replacingOccurrences(of: "*/", with: "* /")
     }
 
     static func needsBackwardsDeployment(deploymentTarget: String?, platform: String?) -> Bool {
@@ -181,10 +201,10 @@ enum AssetSymbols {
         out += """
 
         #if SWIFT_PACKAGE
-        private let resourceBundle = Foundation.Bundle.module
+        private nonisolated let resourceBundle = Foundation.Bundle.module
         #else
         private class ResourceBundleClass {}
-        private let resourceBundle = Foundation.Bundle(for: ResourceBundleClass.self)
+        private nonisolated let resourceBundle = Foundation.Bundle(for: ResourceBundleClass.self)
         #endif
 
 
@@ -199,11 +219,12 @@ enum AssetSymbols {
             if !backDeploy {
                 out += "@available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)\n"
             }
-            out += "extension \(qualified) {\n\n"
+            out += "nonisolated extension \(qualified) {\n\n"
             for asset in group {
                 let what = isColor ? "color" : "image"
                 let lit = escapeLiteral(asset.name)
-                out += "    /// The \"\(lit)\" asset catalog \(what) resource.\n"
+                let doc = escapeDocComment(asset.name)
+                out += "    /// The \"\(doc)\" asset catalog \(what) resource.\n"
                 out += "    static let \(escapedSwiftName(asset.name)) = \(qualified)"
                 out += "(name: \"\(lit)\", bundle: resourceBundle)\n\n"
             }
@@ -307,7 +328,8 @@ enum AssetSymbols {
                 out += "extension AppKit.NSColor {\n\n"
                 for asset in colors {
                     let lit = escapeLiteral(asset.name)
-                    out += "    /// The \"\(lit)\" asset catalog color.\n"
+                    let doc = escapeDocComment(asset.name)
+                    out += "    /// The \"\(doc)\" asset catalog color.\n"
                     out += "    static var \(escapedSwiftName(asset.name)): AppKit.NSColor {\n"
                     out += "        AppKit.NSColor(named: \"\(lit)\", bundle: resourceBundle)!\n"
                     out += "    }\n\n"
@@ -319,7 +341,8 @@ enum AssetSymbols {
                 out += "extension UIKit.UIColor {\n\n"
                 for asset in colors {
                     let lit = escapeLiteral(asset.name)
-                    out += "    /// The \"\(lit)\" asset catalog color.\n"
+                    let doc = escapeDocComment(asset.name)
+                    out += "    /// The \"\(doc)\" asset catalog color.\n"
                     out += "    static var \(escapedSwiftName(asset.name)): UIKit.UIColor {\n"
                     out += "        UIKit.UIColor(named: \"\(lit)\", in: resourceBundle, compatibleWith: nil)!\n"
                     out += "    }\n\n"
@@ -331,7 +354,8 @@ enum AssetSymbols {
                 out += "extension SwiftUI.Color {\n\n"
                 for asset in colors {
                     let lit = escapeLiteral(asset.name)
-                    out += "    /// The \"\(lit)\" asset catalog color.\n"
+                    let doc = escapeDocComment(asset.name)
+                    out += "    /// The \"\(doc)\" asset catalog color.\n"
                     out += "    static var \(escapedSwiftName(asset.name)): SwiftUI.Color {\n"
                     out += "        SwiftUI.Color(\"\(lit)\", bundle: resourceBundle)\n"
                     out += "    }\n\n"
@@ -346,7 +370,8 @@ enum AssetSymbols {
                 out += "extension AppKit.NSImage {\n\n"
                 for asset in images {
                     let lit = escapeLiteral(asset.name)
-                    out += "    /// The \"\(lit)\" asset catalog image.\n"
+                    let doc = escapeDocComment(asset.name)
+                    out += "    /// The \"\(doc)\" asset catalog image.\n"
                     out += "    static var \(escapedSwiftName(asset.name)): AppKit.NSImage {\n"
                     out += "        resourceBundle.image(forResource: \"\(lit)\")!\n"
                     out += "    }\n\n"
@@ -358,7 +383,8 @@ enum AssetSymbols {
                 out += "extension UIKit.UIImage {\n\n"
                 for asset in images {
                     let lit = escapeLiteral(asset.name)
-                    out += "    /// The \"\(lit)\" asset catalog image.\n"
+                    let doc = escapeDocComment(asset.name)
+                    out += "    /// The \"\(doc)\" asset catalog image.\n"
                     out += "    static var \(escapedSwiftName(asset.name)): UIKit.UIImage {\n"
                     out += "        UIKit.UIImage(named: \"\(lit)\", in: resourceBundle, compatibleWith: nil)!\n"
                     out += "    }\n\n"
@@ -370,7 +396,8 @@ enum AssetSymbols {
                 out += "extension SwiftUI.Image {\n\n"
                 for asset in images {
                     let lit = escapeLiteral(asset.name)
-                    out += "    /// The \"\(lit)\" asset catalog image.\n"
+                    let doc = escapeDocComment(asset.name)
+                    out += "    /// The \"\(doc)\" asset catalog image.\n"
                     out += "    static var \(escapedSwiftName(asset.name)): SwiftUI.Image {\n"
                     out += "        SwiftUI.Image(\"\(lit)\", bundle: resourceBundle)\n"
                     out += "    }\n\n"
@@ -382,6 +409,7 @@ enum AssetSymbols {
     }
 
     static func objc(_ assets: [Asset], bundleID: String) -> String {
+        let escapedBundleID = escapeLiteral(bundleID)
         var out = """
         #import <Foundation/Foundation.h>
 
@@ -392,14 +420,21 @@ enum AssetSymbols {
         #endif
 
         /// The resource bundle ID.
-        static NSString * const ACBundleID AC_SWIFT_PRIVATE = @"\(bundleID)";
+        static NSString * const ACBundleID AC_SWIFT_PRIVATE = @"\(escapedBundleID)";
 
 
         """
+        var seen: Set<String> = []
         for asset in assets.filter(\.isColor) + assets.filter({ !$0.isColor }) {
             let (what, prefix) = asset.isColor ? ("color", "ACColorName") : ("image", "ACImageName")
-            out += "/// The \"\(asset.name)\" asset catalog \(what) resource.\n"
-            out += "static NSString * const \(prefix)\(objcName(asset.name)) AC_SWIFT_PRIVATE = @\"\(asset.name)\";\n\n"
+            let symBase = objcName(asset.name)
+            guard !symBase.isEmpty else { continue }
+            let fullSym = "\(prefix)\(symBase)"
+            guard seen.insert(fullSym).inserted else { continue }
+            let lit = escapeLiteral(asset.name)
+            let doc = escapeDocComment(asset.name)
+            out += "/// The \"\(doc)\" asset catalog \(what) resource.\n"
+            out += "static NSString * const \(fullSym) AC_SWIFT_PRIVATE = @\"\(lit)\";\n\n"
         }
         return out + "#undef AC_SWIFT_PRIVATE\n"
     }

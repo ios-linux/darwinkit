@@ -88,7 +88,8 @@ pub fn codesign(args: Vec<OsString>) -> Result<i32> {
     let mut c = Command::new(&rc);
     c.arg("sign");
     if let Some(e) = ent {
-        c.args(["--entitlements-xml-file", &e]);
+        let scoped = if e.starts_with("@main:") { e } else { format!("@main:{e}") };
+        c.args(["--entitlements-xml-file", &scoped]);
     }
     Ok(c.arg(&path).status()?.code().unwrap_or(1))
 }
@@ -113,8 +114,9 @@ fn der(v: &plist::Value) -> Result<Vec<u8>> {
         plist::Value::Boolean(b) => tlv(0x01, &[if *b { 0xff } else { 0 }]),
         plist::Value::Integer(i) => {
             let n = i.as_signed().context("integer out of range")?;
-            let len = ((64 - n.unsigned_abs().leading_zeros() as usize) + 8) / 8;
-            tlv(0x02, &n.to_be_bytes()[8 - len.clamp(1, 8)..])
+            let bits = 64 - ((n ^ (n >> 63)) as u64).leading_zeros() as usize;
+            let len = (bits / 8) + 1;
+            tlv(0x02, &n.to_be_bytes()[8 - len..])
         }
         plist::Value::String(s) => tlv(0x0c, s.as_bytes()),
         plist::Value::Array(a) => tlv(0x30, &a.iter().map(der).collect::<Result<Vec<_>>>()?.concat()),
@@ -191,6 +193,27 @@ mod tests {
         let hex = crate::hex(&entitlements_der(&plist::Value::Dictionary(d)).unwrap());
         // the fork's derq.py on the same entitlements
         assert_eq!(hex, "704b020101b046301d0c166170706c69636174696f6e2d6964656e7469666965720c03542e7830130c0e6765742d7461736b2d616c6c6f770101ff30070c016d0202ff7f30070c016e02020080");
+    }
+
+    #[test]
+    fn der_minimal_signed_integer_boundaries() {
+        for (n, want) in [
+            (0i64, "020100"),
+            (1, "020101"),
+            (127, "02017f"),
+            (128, "02020080"),
+            (-1, "0201ff"),
+            (-128, "020180"),
+            (-129, "0202ff7f"),
+            (-32768, "02028000"),
+            (-32769, "0203ff7fff"),
+            (-8388608, "0203800000"),
+            (i64::MIN, "02088000000000000000"),
+            (i64::MAX, "02087fffffffffffffff"),
+        ] {
+            let got = crate::hex(&der(&plist::Value::Integer(n.into())).unwrap());
+            assert_eq!(got, want, "DER integer encoding for {n}");
+        }
     }
 
     #[test]

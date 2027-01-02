@@ -2,6 +2,7 @@
 // Omarchy SDK-free UIKit subset, written from public behaviour and names; grows as builds fail.
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <math.h>
 
 #define UIKIT_EXTERN extern
 #define UIKIT_STATIC_INLINE static inline
@@ -20,10 +21,13 @@ typedef NS_ENUM(NSUInteger, UIBackgroundFetchResult) {
   UIBackgroundFetchResultNewData, UIBackgroundFetchResultNoData, UIBackgroundFetchResultFailed
 };
 typedef NS_OPTIONS(NSUInteger, UIInterfaceOrientationMask) {
-  UIInterfaceOrientationMaskPortrait = (1 << 1), UIInterfaceOrientationMaskLandscapeLeft = (1 << 3),
-  UIInterfaceOrientationMaskLandscapeRight = (1 << 2), UIInterfaceOrientationMaskPortraitUpsideDown = (1 << 4),
+  UIInterfaceOrientationMaskPortrait = (1 << 1),
+  UIInterfaceOrientationMaskLandscapeLeft = (1 << 4),
+  UIInterfaceOrientationMaskLandscapeRight = (1 << 3),
+  UIInterfaceOrientationMaskPortraitUpsideDown = (1 << 2),
   UIInterfaceOrientationMaskLandscape = (UIInterfaceOrientationMaskLandscapeLeft | UIInterfaceOrientationMaskLandscapeRight),
-  UIInterfaceOrientationMaskAll = 30, UIInterfaceOrientationMaskAllButUpsideDown = 26
+  UIInterfaceOrientationMaskAll = (UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscapeLeft | UIInterfaceOrientationMaskLandscapeRight | UIInterfaceOrientationMaskPortraitUpsideDown),
+  UIInterfaceOrientationMaskAllButUpsideDown = (UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscapeLeft | UIInterfaceOrientationMaskLandscapeRight)
 };
 typedef NS_ENUM(NSInteger, UIStatusBarStyle) { UIStatusBarStyleDefault, UIStatusBarStyleLightContent, UIStatusBarStyleDarkContent = 3 };
 typedef NS_ENUM(NSInteger, UIUserInterfaceStyle) { UIUserInterfaceStyleUnspecified, UIUserInterfaceStyleLight, UIUserInterfaceStyleDark };
@@ -109,12 +113,12 @@ UIKIT_EXTERN NSString *NSStringFromCGSize(CGSize size);
 UIKIT_EXTERN NSString *NSStringFromCGRect(CGRect rect);
 static inline BOOL CGSizeEqualToSize(CGSize a, CGSize b) { return a.width == b.width && a.height == b.height; }
 static inline BOOL CGPointEqualToPoint(CGPoint a, CGPoint b) { return a.x == b.x && a.y == b.y; }
-static inline BOOL CGRectIsNull(CGRect r) { return r.size.width <= 0 || r.size.height <= 0; }
+static inline BOOL CGRectIsNull(CGRect r) { return isinf(r.origin.x) || isinf(r.origin.y); }
 static inline BOOL CGRectEqualToRect(CGRect a, CGRect b) { return CGPointEqualToPoint(a.origin, b.origin) && CGSizeEqualToSize(a.size, b.size); }
 static inline CGRect CGRectInset(CGRect r, CGFloat dx, CGFloat dy) { r.origin.x += dx; r.origin.y += dy; r.size.width -= 2 * dx; r.size.height -= 2 * dy; return r; }
 static inline CGRect CGRectOffset(CGRect r, CGFloat dx, CGFloat dy) { r.origin.x += dx; r.origin.y += dy; return r; }
 static inline CGRect CGRectUnion(CGRect a, CGRect b) { CGFloat x = MIN(a.origin.x, b.origin.x), y = MIN(a.origin.y, b.origin.y); return CGRectMake(x, y, MAX(a.origin.x + a.size.width, b.origin.x + b.size.width) - x, MAX(a.origin.y + a.size.height, b.origin.y + b.size.height) - y); }
-static inline CGRect CGRectIntersection(CGRect a, CGRect b) { CGFloat x = MAX(a.origin.x, b.origin.x), y = MAX(a.origin.y, b.origin.y); CGFloat w = MIN(a.origin.x + a.size.width, b.origin.x + b.size.width) - x, h = MIN(a.origin.y + a.size.height, b.origin.y + b.size.height) - y; return w > 0 && h > 0 ? CGRectMake(x, y, w, h) : CGRectMake(0, 0, 0, 0); }
+static inline CGRect CGRectIntersection(CGRect a, CGRect b) { CGFloat x = MAX(a.origin.x, b.origin.x), y = MAX(a.origin.y, b.origin.y); CGFloat w = MIN(a.origin.x + a.size.width, b.origin.x + b.size.width) - x, h = MIN(a.origin.y + a.size.height, b.origin.y + b.size.height) - y; return w > 0 && h > 0 ? CGRectMake(x, y, w, h) : CGRectMake(INFINITY, INFINITY, 0, 0); }
 static inline BOOL CGRectIntersectsRect(CGRect a, CGRect b) { return !CGRectIsNull(CGRectIntersection(a, b)); }
 
 NS_ASSUME_NONNULL_BEGIN
@@ -255,7 +259,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) CGRect frame;
 @property(nonatomic) CGRect bounds;
 @property(nonatomic) CGPoint position;
-@property(nonatomic, strong, nullable) UIColor *backgroundColor;
+@property(nullable) CGColorRef backgroundColor;
 @property(nonatomic, getter=isHidden) BOOL hidden;
 @property(nonatomic, readonly) CALayer *presentationLayer;
 @property(nonatomic, strong, nullable) id contents;
@@ -271,7 +275,15 @@ NS_ASSUME_NONNULL_BEGIN
 - (UIColor *)colorWithAlphaComponent:(CGFloat)alpha;
 - (CGColorRef)CGColor;
 @end
-typedef NS_ENUM(NSInteger, UIUserInterfaceIdiom) { UIUserInterfaceIdiomUnspecified = -1, UIUserInterfaceIdiomPhone = 1, UIUserInterfaceIdiomPad = 2 };
+typedef NS_ENUM(NSInteger, UIUserInterfaceIdiom) {
+  UIUserInterfaceIdiomUnspecified = -1,
+  UIUserInterfaceIdiomPhone = 0,
+  UIUserInterfaceIdiomPad = 1,
+  UIUserInterfaceIdiomTV = 2,
+  UIUserInterfaceIdiomCarPlay = 3,
+  UIUserInterfaceIdiomMac = 5,
+  UIUserInterfaceIdiomVision = 6
+};
 @interface UIDevice (UIKitShim)
 @property(nonatomic, readonly) UIUserInterfaceIdiom userInterfaceIdiom;
 - (void)beginGeneratingDeviceOrientationNotifications;
@@ -286,7 +298,7 @@ typedef NS_ENUM(NSInteger, UIUserInterfaceIdiom) { UIUserInterfaceIdiomUnspecifi
 
 @interface UIWindow : UIView
 @property(nonatomic, strong, nullable) UIViewController *rootViewController;
-@property(nonatomic, readonly, nullable) UIWindowScene *windowScene;
+@property(nonatomic, weak, nullable) UIWindowScene *windowScene;
 - (void)makeKeyAndVisible;
 - (void)makeKeyWindow;
 @end
@@ -414,7 +426,7 @@ typedef NS_ENUM(NSInteger, UIUserInterfaceIdiom) { UIUserInterfaceIdiomUnspecifi
 @end
 
 UIKIT_EXTERN int UIApplicationMain(int argc, char *_Nonnull *_Nonnull argv, NSString *_Nullable principalClassName, NSString *_Nullable delegateClassName);
-UIKIT_EXTERN NSString *const UIApplicationLaunchOptionsURLKey;
+UIKIT_EXTERN UIApplicationLaunchOptionsKey const UIApplicationLaunchOptionsURLKey;
 UIKIT_EXTERN UIApplicationOpenURLOptionsKey const UIApplicationOpenURLOptionsSourceApplicationKey;
 
 NS_ASSUME_NONNULL_END

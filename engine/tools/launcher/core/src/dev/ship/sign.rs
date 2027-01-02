@@ -76,7 +76,11 @@ pub fn requested_domains() -> Result<Vec<Value>> {
 
 /// The push and Sign in with Apple entitlements requested: (aps-environment, Sign in with Apple)
 pub fn requested_capabilities() -> Result<(Option<String>, bool)> {
-    let Some(r) = requested()? else { return Ok((None, false)) };
+    requested_capabilities_from(requested()?.as_ref())
+}
+
+fn requested_capabilities_from(r: Option<&plist::Dictionary>) -> Result<(Option<String>, bool)> {
+    let Some(r) = r else { return Ok((None, false)) };
     let aps = match r.get(APS) {
         None => None,
         Some(v) => Some(v.as_string().filter(|s| *s == "development" || *s == "production").context("requested aps-environment must be development or production")?.to_string()),
@@ -101,8 +105,8 @@ pub(crate) fn siwa_granted(v: Option<&Value>) -> bool {
 
 /// Signed values for the requested capabilities: push takes the profile's environment (as Xcode signs), Sign in
 /// with Apple must be granted; a missing grant fails
-fn capability_entitlements(granted: &plist::Dictionary, ident: &str) -> Result<plist::Dictionary> {
-    let (aps, siwa) = requested_capabilities()?;
+fn capability_entitlements_from(granted: &plist::Dictionary, req: Option<&plist::Dictionary>, ident: &str) -> Result<plist::Dictionary> {
+    let (aps, siwa) = requested_capabilities_from(req)?;
     let mut out = plist::Dictionary::new();
     if aps.is_some() {
         let g = granted.get(APS).and_then(Value::as_string).filter(|s| *s == "development" || *s == "production");
@@ -114,6 +118,132 @@ fn capability_entitlements(granted: &plist::Dictionary, ident: &str) -> Result<p
         out.insert(SIWA.into(), Value::Array(vec!["Default".into()]));
     }
     Ok(out)
+}
+
+fn expand_team_prefix_value(v: &Value, team: &str) -> Value {
+    if team.is_empty() {
+        return v.clone();
+    }
+    let prefix = format!("{team}.");
+    match v {
+        Value::String(s) => Value::String(s.replace("$(AppIdentifierPrefix)", &prefix).replace("$(TeamIdentifierPrefix)", &prefix)),
+        Value::Array(a) => Value::Array(a.iter().map(|x| expand_team_prefix_value(x, team)).collect()),
+        Value::Dictionary(d) => Value::Dictionary(d.iter().map(|(k, x)| (k.clone(), expand_team_prefix_value(x, team))).collect()),
+        other => other.clone(),
+    }
+}
+
+fn string_matches_grant(req: &str, grant: &str) -> bool {
+    grant == "*" || req == grant || (grant.ends_with('*') && req.starts_with(&grant[..grant.len() - 1]))
+}
+
+fn entitlement_value_granted(req: &Value, granted: &Value) -> bool {
+    if req == granted {
+        return true;
+    }
+    if let Some(gs) = granted.as_string() {
+        if gs == "*" {
+            return true;
+        }
+        if let Some(rs) = req.as_string() {
+            return string_matches_grant(rs, gs);
+        }
+    }
+    if let Some(ga) = granted.as_array() {
+        if ga.iter().any(|x| x.as_string() == Some("*")) {
+            return true;
+        }
+        if let Some(ra) = req.as_array() {
+            return ra.iter().all(|r| {
+                ga.iter().any(|g| {
+                    r == g
+                        || matches!((r.as_string(), g.as_string()), (Some(rs), Some(gs)) if string_matches_grant(rs, gs))
+                })
+            });
+        }
+        if let Some(rs) = req.as_string() {
+            return ga.iter().any(|g| g.as_string().is_some_and(|gs| string_matches_grant(rs, gs)));
+        }
+    }
+    false
+}
+
+/// Builds the signed entitlements dictionary for a bundle by combining mandatory profile entitlements
+/// with all profile-granted entitlements requested via `ASC_ENTITLEMENTS_PATH` (including iCloud,
+/// HealthKit, NFC, NetworkExtension, custom keychain-access-groups, and extension capabilities).
+fn merge_entitlements(
+    granted: &plist::Dictionary,
+    req: Option<&plist::Dictionary>,
+    is_app: bool,
+    ident: &str,
+    domains: &[Value],
+    groups: &[String],
+    warned: &mut bool,
+) -> Result<plist::Dictionary> {
+    let mut e: plist::Dictionary = ["application-identifier", "com.apple.developer.team-identifier", "beta-reports-active", "keychain-access-groups"]
+        .iter()
+        .filter_map(|k| Some((k.to_string(), granted.get(k)?.clone())))
+        .collect();
+    e.insert("get-task-allow".into(), false.into());
+    if is_app && !domains.is_empty() {
+        ensure!(
+            domains_allowed(&Value::Array(domains.to_vec()), granted.get(DOMAINS).unwrap_or(&Value::Array(vec![]))),
+            "profile for {ident} does not grant the app's requested Associated Domains; enable ASSOCIATED_DOMAINS for the bundle ID and recreate its profile"
+        );
+        e.insert(DOMAINS.into(), Value::Array(domains.to_vec()));
+    }
+    if is_app {
+        e.extend(capability_entitlements_from(granted, req, ident)?);
+    }
+    let g: BTreeSet<&str> = granted.get(GROUPS).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_string).collect();
+    if !g.is_empty() {
+        e.insert(GROUPS.into(), Value::Array(g.into_iter().map(Value::from).collect()));
+    } else if !groups.is_empty() && !*warned {
+        println!("warning: {GROUPS} dropped for {ident} (profile grants none; requested {})", groups.join(", "));
+        *warned = true;
+    }
+    if let Some(req) = req {
+        let team = granted
+            .get("com.apple.developer.team-identifier")
+            .and_then(Value::as_string)
+            .or_else(|| granted.get("application-identifier").and_then(Value::as_string).and_then(|s| s.split_once('.').map(|(t, _)| t)))
+            .unwrap_or("");
+        for (k, v) in req {
+            match k.as_str() {
+                "application-identifier" | "com.apple.developer.team-identifier" | "beta-reports-active" | "get-task-allow" | GROUPS => {}
+                DOMAINS => {
+                    if !is_app {
+                        if let Some(gd) = granted.get(DOMAINS) {
+                            if domains_allowed(v, gd) {
+                                e.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                }
+                APS => {
+                    if !is_app {
+                        if let Some(ga) = granted.get(APS).and_then(Value::as_string).filter(|s| *s == "development" || *s == "production") {
+                            e.insert(k.clone(), ga.into());
+                        }
+                    }
+                }
+                SIWA => {
+                    if !is_app && siwa_granted(granted.get(SIWA)) {
+                        e.insert(k.clone(), Value::Array(vec!["Default".into()]));
+                    }
+                }
+                _ => {
+                    let expanded = expand_team_prefix_value(v, team);
+                    if let Some(gv) = granted.get(k) {
+                        if entitlement_value_granted(&expanded, gv) {
+                            e.insert(k.clone(), expanded);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(e)
 }
 
 // --- export options --------------------------------------------------------------------------------------------------
@@ -224,35 +354,15 @@ pub fn install_all(app: &Path, out: &Path, prov_for: &mut dyn FnMut(&str) -> Res
     std::fs::create_dir_all(out)?;
     let groups = app_groups();
     let domains = requested_domains()?;
+    let req = requested()?;
     let mut warned = false;
     for (b, ident) in bundles(app)? {
         let prov = prov_for(&ident)?;
         std::fs::write(b.join("embedded.mobileprovision"), &prov)?;
         let p = crypto::profile_payload(&prov)?;
         let granted = p.get("Entitlements").and_then(Value::as_dictionary).cloned().unwrap_or_default();
-        let mut e: plist::Dictionary = ["application-identifier", "com.apple.developer.team-identifier", "beta-reports-active", "keychain-access-groups"]
-            .iter()
-            .filter_map(|k| Some((k.to_string(), granted.get(k)?.clone())))
-            .collect();
-        e.insert("get-task-allow".into(), false.into());
         let is_app = b == app;
-        if is_app && !domains.is_empty() {
-            ensure!(
-                domains_allowed(&Value::Array(domains.clone()), granted.get(DOMAINS).unwrap_or(&Value::Array(vec![]))),
-                "profile for {ident} does not grant the app's requested Associated Domains; enable ASSOCIATED_DOMAINS for the bundle ID and recreate its profile"
-            );
-            e.insert(DOMAINS.into(), Value::Array(domains.clone()));
-        }
-        if is_app {
-            e.extend(capability_entitlements(&granted, &ident)?);
-        }
-        let g: BTreeSet<&str> = granted.get(GROUPS).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_string).collect();
-        if !g.is_empty() {
-            e.insert(GROUPS.into(), Value::Array(g.into_iter().map(Value::from).collect()));
-        } else if !groups.is_empty() && !warned {
-            println!("warning: {GROUPS} dropped for {ident} (profile grants none; requested {})", groups.join(", "));
-            warned = true;
-        }
+        let e = merge_entitlements(&granted, req.as_ref(), is_app, &ident, &domains, &groups, &mut warned)?;
         let name = if is_app { "entitlements.plist".to_string() } else { format!("{}-entitlements.plist", b.file_stem().unwrap().to_string_lossy()) };
         std::fs::write(out.join(name), xml(Value::Dictionary(e.clone()))?)?;
         let expires = p.get("ExpirationDate").and_then(Value::as_date).map(|d| d.to_xml_format()[..10].to_string()).unwrap_or_default();
@@ -454,7 +564,7 @@ impl TeamSource {
 fn team_plists(b: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = if let Ok(yml) = std::fs::read_to_string(b.join("xtool.yml")) {
         let mut v = vec![b.join("Info.plist")];
-        v.extend(yml.lines().filter_map(|l| l.trim().strip_prefix("infoPath:")).map(|p| b.join(p.trim())));
+        v.extend(yml.lines().filter_map(|l| l.trim().strip_prefix("infoPath:")).map(|p| b.join(p.trim().trim_matches('"').trim_matches('\''))));
         v.sort();
         v.dedup();
         v
@@ -588,35 +698,77 @@ fn run_parallel(cmds: Vec<Command>) -> Result<()> {
     Ok(())
 }
 
+/// Prefixes `@main:` onto `--entitlements-xml-file` paths so rcodesign never misparses colons
+/// (e.g. Windows drive letters `C:\...` or timestamped directories) as `<scope>:<path>`.
+fn scoped_entitlement_arg(ent: &Path) -> std::ffi::OsString {
+    let mut arg = std::ffi::OsString::from("@main:");
+    arg.push(ent.as_os_str());
+    arg
+}
+
+fn build_sign_args(key: &Path, cert: &Path, team: Option<&str>, target: &Path, ent: Option<&Path>, shallow: bool) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec!["sign".into()];
+    if shallow {
+        args.push("--shallow".into());
+    }
+    args.push("--pem-file".into());
+    args.push(key.as_os_str().to_os_string());
+    args.push("--certificate-der-file".into());
+    args.push(cert.as_os_str().to_os_string());
+    if let Some(team) = team {
+        args.push("--team-name".into());
+        args.push(team.into());
+    }
+    if let Some(e) = ent {
+        args.push("--entitlements-xml-file".into());
+        args.push(scoped_entitlement_arg(e));
+    }
+    args.push(target.as_os_str().to_os_string());
+    args
+}
+
 /// Signs APP inside-out with the identity in SIGN_DIR (key.pem, cert.der, entitlements.plist, <Ext>-entitlements.plist):
-/// each framework and extension in parallel, then the outer app so its seal covers signed nested code (#245).
+/// each framework, dylib, XPC service, and extension in parallel deepest-first, then the outer app with `--shallow`
+/// so its seal covers signed nested code without wiping PlugIns/*.appex entitlements (#245).
 pub fn sign_app(app: &Path, sign_dir: &Path, team: &str) -> Result<()> {
     let rc = rcodesign()?;
-    let base = |target: &Path, ent: Option<PathBuf>| {
+    let key = sign_dir.join("key.pem");
+    let cert = sign_dir.join("cert.der");
+    let make_cmd = |target: &Path, ent: Option<&Path>, shallow: bool| {
         let mut c = Command::new(&rc);
-        c.arg("sign").arg("--pem-file").arg(sign_dir.join("key.pem")).arg("--certificate-der-file").arg(sign_dir.join("cert.der")).args(["--team-name", team]);
-        if let Some(e) = ent {
-            c.arg("--entitlements-xml-file").arg(e);
-        }
-        c.arg(target);
+        c.args(build_sign_args(&key, &cert, Some(team), target, ent, shallow));
         c
     };
     // Group nested targets by directory depth and sign each level deepest-first (inside-out)
     // so an extension containing its own nested framework or appex never races with its child.
     let mut by_depth: std::collections::BTreeMap<usize, Vec<Command>> = std::collections::BTreeMap::new();
-    for fw in super::glob_dir(&app.join("Frameworks"), "", ".framework") {
+    for fw in super::glob_dir(&app.join("Frameworks"), "", ".framework")
+        .into_iter()
+        .chain(super::glob_dir(&app.join("Frameworks"), "", ".dylib"))
+        .chain(super::glob_dir(&app.join("XPCServices"), "", ".xpc"))
+    {
         let depth = fw.components().count();
-        by_depth.entry(depth).or_default().push(base(&fw, None));
+        by_depth.entry(depth).or_default().push(make_cmd(&fw, None, false));
     }
     for appex in super::stamp::bundles(app).into_iter().skip(1) {
+        let mut has_nested = false;
+        for nested_fw in super::glob_dir(&appex.join("Frameworks"), "", ".framework")
+            .into_iter()
+            .chain(super::glob_dir(&appex.join("Frameworks"), "", ".dylib"))
+        {
+            has_nested = true;
+            let depth = nested_fw.components().count();
+            by_depth.entry(depth).or_default().push(make_cmd(&nested_fw, None, false));
+        }
         let depth = appex.components().count();
         let ent = sign_dir.join(format!("{}-entitlements.plist", appex.file_stem().unwrap().to_string_lossy()));
-        by_depth.entry(depth).or_default().push(base(&appex, Some(ent)));
+        by_depth.entry(depth).or_default().push(make_cmd(&appex, Some(&ent), has_nested));
     }
     for (_, cmds) in by_depth.into_iter().rev() {
         run_parallel(cmds)?;
     }
-    run(base(app, Some(sign_dir.join("entitlements.plist"))))
+    let app_ent = sign_dir.join("entitlements.plist");
+    run(make_cmd(app, Some(&app_ent), true))
 }
 
 /// `sign-dev`: a copy of APP signed with an iOS Development identity and its profiles (DEV holds key.pem, cert.der,
@@ -632,23 +784,30 @@ pub fn sign_dev(app: &Path, ipa: &Path, dev: &Path) -> Result<()> {
     // SwiftPM's outputs are read-only; rcodesign writes _CodeSignature into each bundle
     super::make_writable(&payload)?;
     let app = payload.join(app.file_name().unwrap());
-    let signer = || {
-        let mut c = Command::new(&rc);
-        c.arg("sign").arg("--pem-file").arg(dev.join("key.pem")).arg("--certificate-der-file").arg(dev.join("cert.der"));
-        c
+    let key = dev.join("key.pem");
+    let cert = dev.join("cert.der");
+    let app_id = dict(&app.join("Info.plist"))?.get("CFBundleIdentifier").and_then(Value::as_string).context("no CFBundleIdentifier")?.to_string();
+    let app_prof = dev.join(format!("{app_id}.mobileprovision"));
+    let app_team = if app_prof.is_file() {
+        let p = crypto::profile_payload(&std::fs::read(&app_prof)?)?;
+        profile_team(&p).filter(|t| super::archive::is_team(t)).map(str::to_string)
+    } else {
+        None
     };
     let mut nested = super::glob_dir(&app.join("Frameworks"), "", ".framework");
     nested.extend(super::glob_dir(&app.join("Frameworks"), "", ".dylib"));
+    nested.extend(super::glob_dir(&app.join("XPCServices"), "", ".xpc"));
     let nested_cmds: Vec<Command> = nested
         .into_iter()
         .map(|f| {
-            let mut c = signer();
-            c.arg(&f);
+            let mut c = Command::new(&rc);
+            c.args(build_sign_args(&key, &cert, app_team.as_deref(), &f, None, false));
             c
         })
         .collect();
     run_parallel(nested_cmds)?;
     for b in super::stamp::bundles(&app).into_iter().skip(1).chain([app.clone()]) {
+        let is_outer = b == app;
         let id = dict(&b.join("Info.plist"))?.get("CFBundleIdentifier").and_then(Value::as_string).context("no CFBundleIdentifier")?.to_string();
         let prof = dev.join(format!("{id}.mobileprovision"));
         ensure!(prof.is_file(), "no profile for {id} in {}", dev.display());
@@ -659,8 +818,8 @@ pub fn sign_dev(app: &Path, ipa: &Path, dev: &Path) -> Result<()> {
         let ent = stage.join(format!("{id}.entitlements.plist"));
         std::fs::write(&ent, xml(p.get("Entitlements").cloned().unwrap_or(Value::Dictionary(Default::default())))?)?;
         std::fs::write(b.join("embedded.mobileprovision"), &raw)?;
-        let mut c = signer();
-        c.args(["--team-name", &team]).arg("--entitlements-xml-file").arg(&ent).arg(&b);
+        let mut c = Command::new(&rc);
+        c.args(build_sign_args(&key, &cert, Some(&team), &b, Some(&ent), is_outer));
         run(c)?;
         std::fs::remove_file(&ent)?;
     }
@@ -716,5 +875,49 @@ mod tests {
         assert!(check_signing_certificate(Some(&fp.to_lowercase()), b"x").is_ok());
         assert!(check_signing_certificate(Some(&fp), b"y").is_err());
         assert_eq!(uuid4().len(), 36);
+    }
+
+    #[test]
+    fn sign_args_use_shallow_and_main_entitlement_scope() {
+        let outer = build_sign_args(Path::new("/tmp/key.pem"), Path::new("/tmp/cert.der"), Some("ABCDE12345"), Path::new("/tmp/My.app"), Some(Path::new("C:\\work\\entitlements.plist")), true);
+        let strs: Vec<String> = outer.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert_eq!(strs[0], "sign");
+        assert!(strs.contains(&"--shallow".to_string()));
+        assert!(strs.contains(&"@main:C:\\work\\entitlements.plist".to_string()));
+
+        let inner = build_sign_args(Path::new("/tmp/key.pem"), Path::new("/tmp/cert.der"), Some("ABCDE12345"), Path::new("/tmp/My.app/Frameworks/Foo.framework"), None, false);
+        let inner_strs: Vec<String> = inner.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert!(!inner_strs.contains(&"--shallow".to_string()));
+    }
+
+    #[test]
+    fn merge_entitlements_keeps_granted_extra_capabilities_and_extensions() {
+        let mut granted = plist::Dictionary::new();
+        granted.insert("application-identifier".into(), "ABCDE12345.com.example.app".into());
+        granted.insert("com.apple.developer.team-identifier".into(), "ABCDE12345".into());
+        granted.insert("keychain-access-groups".into(), Value::Array(vec!["ABCDE12345.*".into()]));
+        granted.insert("com.apple.developer.icloud-container-identifiers".into(), Value::Array(vec!["iCloud.com.example.app".into()]));
+        granted.insert("com.apple.developer.healthkit".into(), true.into());
+        granted.insert(APS.into(), "production".into());
+        granted.insert(DOMAINS.into(), "*".into());
+
+        let mut req = plist::Dictionary::new();
+        req.insert("keychain-access-groups".into(), Value::Array(vec!["$(AppIdentifierPrefix)com.example.shared".into()]));
+        req.insert("com.apple.developer.icloud-container-identifiers".into(), Value::Array(vec!["iCloud.com.example.app".into()]));
+        req.insert("com.apple.developer.healthkit".into(), true.into());
+        req.insert("com.apple.developer.nfc.readersession.formats".into(), Value::Array(vec!["NDEF".into()]));
+        req.insert(APS.into(), "development".into());
+        req.insert(DOMAINS.into(), Value::Array(vec!["applinks:example.com".into()]));
+
+        let mut warned = false;
+        let app_e = merge_entitlements(&granted, Some(&req), true, "com.example.app", &[Value::from("applinks:example.com")], &[], &mut warned).unwrap();
+        assert_eq!(app_e.get("keychain-access-groups"), Some(&Value::Array(vec!["ABCDE12345.com.example.shared".into()])));
+        assert_eq!(app_e.get("com.apple.developer.icloud-container-identifiers"), Some(&Value::Array(vec!["iCloud.com.example.app".into()])));
+        assert_eq!(app_e.get("com.apple.developer.healthkit"), Some(&Value::Boolean(true)));
+        assert!(app_e.get("com.apple.developer.nfc.readersession.formats").is_none());
+
+        let ext_e = merge_entitlements(&granted, Some(&req), false, "com.example.app.ext", &[], &[], &mut warned).unwrap();
+        assert_eq!(ext_e.get(APS).and_then(Value::as_string), Some("production"));
+        assert_eq!(ext_e.get(DOMAINS), Some(&Value::Array(vec!["applinks:example.com".into()])));
     }
 }

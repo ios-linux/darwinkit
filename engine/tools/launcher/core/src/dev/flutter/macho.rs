@@ -35,35 +35,52 @@ fn u64_at(d: &[u8], o: usize) -> Result<u64> {
     le64(d, o).context("truncated Mach-O")
 }
 
-/// (cputype, offset) of each slice: one at 0 for a thin image, the fat (32- or 64-bit) table's otherwise; empty when
-/// the file is no Mach-O
-fn slices(d: &[u8]) -> Result<Vec<(u32, usize)>> {
+/// (cputype, offset, size) of each slice: one at 0..d.len() for a thin image, the fat (32- or 64-bit) table's
+/// otherwise; empty when the file is no Mach-O
+fn slices(d: &[u8]) -> Result<Vec<(u32, usize, usize)>> {
     if let Some(fat) = Fat::parse(d) {
         let n = fat.count.context("truncated Mach-O")?;
-        ensure!(d.len() >= 8 + fat.entry * n, "fat header declares {n} arches, file too short for its arch table");
-        return Ok(fat.archs().map(|a| (a.cputype, a.offset as usize)).collect());
+        let hdr_end = n.checked_mul(fat.entry).and_then(|x| x.checked_add(8)).context("fat header size overflow")?;
+        ensure!(d.len() >= hdr_end, "fat header declares {n} arches, file too short for its arch table");
+        let mut out = Vec::with_capacity(n);
+        for a in fat.archs() {
+            let off = usize::try_from(a.offset).context("fat slice offset overflow")?;
+            let size = usize::try_from(a.size).context("fat slice size overflow")?;
+            let end = off.checked_add(size).context("fat slice range overflow")?;
+            ensure!(end <= d.len(), "fat slice {off}..{end} exceeds file length {}", d.len());
+            out.push((a.cputype, off, size));
+        }
+        return Ok(out);
     }
     match le32(d, 0) {
-        Some(MH_MAGIC_64 | MH_MAGIC) => Ok(vec![(u32_at(d, 4)?, 0)]),
+        Some(MH_MAGIC_64 | MH_MAGIC) => Ok(vec![(u32_at(d, 4)?, 0, d.len())]),
         _ => Ok(vec![]),
     }
 }
 
-/// (offset, cmd, size) of each load command of the thin image at BASE (none for a slice that is no Mach-O)
-fn commands(d: &[u8], base: usize) -> Result<Vec<(usize, u32, usize)>> {
-    if !matches!(u32_at(d, base)?, MH_MAGIC_64 | MH_MAGIC) {
+/// (offset, cmd, size) of each load command of the thin image in BASE..END (none for a slice that is no Mach-O)
+fn commands(d: &[u8], base: usize, end: usize) -> Result<Vec<(usize, u32, usize)>> {
+    let slice = d.get(base..end).context("truncated Mach-O")?;
+    if !matches!(u32_at(slice, 0)?, MH_MAGIC_64 | MH_MAGIC) {
         return Ok(vec![]);
     }
-    let mut cmds = LoadCommands::new(&d[base..]).context("truncated Mach-O")?;
-    let out = cmds.by_ref().map(|c| (base + c.off, c.cmd, c.size)).collect();
+    let mut cmds = LoadCommands::new(slice).context("truncated Mach-O")?;
+    let mut out = Vec::new();
+    for c in cmds.by_ref() {
+        ensure!(c.size >= 8, "malformed Mach-O load command size {}", c.size);
+        let cmd_end = c.off.checked_add(c.size).context("Mach-O load command overflow")?;
+        ensure!(cmd_end <= slice.len(), "truncated Mach-O load command");
+        out.push((base + c.off, c.cmd, c.size));
+    }
     ensure!(cmds.left == 0, "truncated Mach-O");
     Ok(out)
 }
 
-/// The path a dylib command names
-fn dylib_path(d: &[u8], at: usize) -> Result<String> {
-    let s = at + u32_at(d, at + 8)? as usize;
-    let b = d.get(s..).context("truncated Mach-O")?;
+/// The path a dylib command names within `slice_end`
+fn dylib_path(d: &[u8], at: usize, slice_end: usize) -> Result<String> {
+    let off = u32_at(d, at + 8)? as usize;
+    let s = at.checked_add(off).context("dylib name offset overflow")?;
+    let b = d.get(s..slice_end).context("truncated Mach-O")?;
     let end = b.iter().position(|&c| c == 0).context("unterminated dylib name")?;
     Ok(String::from_utf8_lossy(&b[..end]).into_owned())
 }
@@ -71,10 +88,11 @@ fn dylib_path(d: &[u8], at: usize) -> Result<String> {
 /// (cmd, path) of each dylib load of every slice
 fn loads(d: &[u8]) -> Result<Vec<(u32, String)>> {
     let mut v = vec![];
-    for (_, base) in slices(d)? {
-        for (at, cmd, _) in commands(d, base)? {
+    for (_, base, size) in slices(d)? {
+        let end = base + size;
+        for (at, cmd, _) in commands(d, base, end)? {
             if ORDINAL_DYLIBS.contains(&cmd) || cmd == LC_ID_DYLIB || cmd == LC_LAZY_LOAD_DYLIB {
-                v.push((cmd, dylib_path(d, at)?));
+                v.push((cmd, dylib_path(d, at, end)?));
             }
         }
     }
@@ -107,16 +125,15 @@ pub fn weaklink(path: &Path, frameworks: &[String], weak_imports: &[String]) -> 
     let fw = |n: &String| format!("{n}.framework");
     let want_load: Vec<String> = frameworks.iter().map(fw).collect();
     let want_import: Vec<String> = frameworks.iter().chain(weak_imports).map(fw).collect();
-    let arm64: Vec<usize> = slices(&d)?.into_iter().filter(|&(cpu, base)| cpu == CPU_TYPE_ARM64 || base == 0).map(|(_, b)| b).collect();
+    let arm64: Vec<(usize, usize)> = slices(&d)?.into_iter().filter(|&(cpu, _, _)| cpu == CPU_TYPE_ARM64).map(|(_, b, sz)| (b, b + sz)).collect();
     ensure!(!arm64.is_empty(), "no arm64 Mach-O slice found");
     let (mut flips, mut writes, mut w) = (vec![], vec![], Weakened::default());
-    for (i, &base) in arm64.iter().enumerate() {
-        let end = arm64.get(i + 1).copied().unwrap_or(d.len());
+    for &(base, end) in &arm64 {
         let (mut dylibs, mut chained, mut classic, mut lazy) = (vec![], None, false, false);
-        for (at, cmd, _) in commands(&d, base)? {
+        for (at, cmd, _) in commands(&d, base, end)? {
             match cmd {
                 _ if ORDINAL_DYLIBS.contains(&cmd) => {
-                    let name = dylib_path(&d, at)?;
+                    let name = dylib_path(&d, at, end)?;
                     if cmd == LC_LOAD_DYLIB && want_load.iter().any(|f| f == framework_of(&name)) {
                         flips.push(at);
                         w.loads.push(name.clone());
@@ -138,7 +155,8 @@ pub fn weaklink(path: &Path, frameworks: &[String], weak_imports: &[String]) -> 
             ensure!(!classic || !touched, "classic dyld bind opcodes are not supported, refusing to leave imports into weak-linked frameworks unchecked");
             continue; // neither fixups nor binds: no imports here
         };
-        let (blob, blob_end) = (base + off, base + off + size);
+        let blob = base.checked_add(off).context("LC_DYLD_CHAINED_FIXUPS offset overflow")?;
+        let blob_end = blob.checked_add(size).context("LC_DYLD_CHAINED_FIXUPS size overflow")?;
         ensure!(blob_end <= end, "LC_DYLD_CHAINED_FIXUPS blob lies outside the slice");
         let h: Vec<u32> = (0..7).map(|k| u32_at(&d, blob + 4 * k)).collect::<Result<_>>()?;
         let (version, imports_offset, count, format) = (h[0], h[2] as usize, h[4] as usize, h[5]);
@@ -151,8 +169,10 @@ pub fn weaklink(path: &Path, frameworks: &[String], weak_imports: &[String]) -> 
             3 => (16, 0xFFFF, 16, 0xFFF0),
             _ => bail!("unsupported chained fixups imports format {format}"),
         };
-        let table = blob + imports_offset;
-        ensure!(table + count * entry <= blob_end, "chained fixups imports table lies outside the fixups blob");
+        let table = blob.checked_add(imports_offset).context("chained fixups imports offset overflow")?;
+        let table_bytes = count.checked_mul(entry).context("chained fixups imports table size overflow")?;
+        let table_end = table.checked_add(table_bytes).context("chained fixups imports table range overflow")?;
+        ensure!(table_end <= blob_end, "chained fixups imports table lies outside the fixups blob");
         for i in 0..count {
             let at = table + i * entry;
             let word = if format == 3 { u64_at(&d, at)? } else { u32_at(&d, at)? as u64 };
@@ -227,6 +247,27 @@ fn walk(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Reads just the first 8 bytes of `path` to pre-filter Mach-O binaries without loading large non-Mach-O assets
+/// into memory and without misclassifying Java `.class` files (`0xCAFEBABE`, major version >= 45) as fat Mach-Os.
+fn looks_like_macho(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut head = [0u8; 8];
+    if f.read_exact(&mut head).is_err() {
+        return false;
+    }
+    let le_magic = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+    if le_magic == MH_MAGIC_64 || le_magic == MH_MAGIC {
+        return true;
+    }
+    let be_magic = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+    if be_magic == 0xCAFE_BABE || be_magic == 0xCAFE_BABF {
+        let nfat = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
+        return (1..=32).contains(&nfat);
+    }
+    false
+}
+
 /// The images outside REMOVING that hard-load NAME.framework: @rpath from the app's Frameworks, @loader_path from the
 /// image's dir, @executable_path from its bundle (an app framework: from every app and extension bundle)
 fn hard_users(app: &Path, name: &str, removing: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -237,10 +278,14 @@ fn hard_users(app: &Path, name: &str, removing: &[PathBuf]) -> Result<Vec<PathBu
     let bundles: Vec<PathBuf> = std::iter::once(app.to_path_buf()).chain(all.iter().filter(|p| p.is_dir() && bundle_dir(p)).cloned()).collect();
     let mut users = vec![];
     for path in all.iter().filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()) && !removing.iter().any(|r| p.starts_with(r))) {
+        if !looks_like_macho(path) {
+            continue;
+        }
         let parent = path.parent().unwrap();
         let exe_dirs = if path.starts_with(&fws) { bundles.clone() } else { vec![path.ancestors().skip(1).find(|p| bundle_dir(p)).unwrap_or(app).to_path_buf()] };
         let d = std::fs::read(path)?;
-        for (cmd, lib) in loads(&d).with_context(|| path.display().to_string())? {
+        let Ok(file_loads) = loads(&d) else { continue };
+        for (cmd, lib) in file_loads {
             let Some((prefix, rel)) = lib.split_once('/') else { continue };
             let roots = match prefix {
                 "@rpath" => vec![fws.clone()],
@@ -284,4 +329,86 @@ pub fn strip_frameworks(app: &Path, names: &[String]) -> Result<Vec<String>> {
         out.push(format!("removed {} ({} KiB)", present.iter().map(|n| format!("{n}.framework")).collect::<Vec<_>>().join(", "), freed / 1024));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thin_macho64(cputype: u32, dylib: Option<&str>) -> Vec<u8> {
+        let mut cmds = Vec::new();
+        let mut ncmds = 0u32;
+        if let Some(name) = dylib {
+            let mut cmd = vec![0u8; 24];
+            cmd[0..4].copy_from_slice(&LC_LOAD_DYLIB.to_le_bytes());
+            cmd[8..12].copy_from_slice(&24u32.to_le_bytes());
+            cmd.extend_from_slice(name.as_bytes());
+            cmd.push(0);
+            while cmd.len() % 8 != 0 {
+                cmd.push(0);
+            }
+            let sz = cmd.len() as u32;
+            cmd[4..8].copy_from_slice(&sz.to_le_bytes());
+            cmds.extend_from_slice(&cmd);
+            ncmds = 1;
+        }
+        let mut out = vec![0u8; 32];
+        out[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
+        out[4..8].copy_from_slice(&cputype.to_le_bytes());
+        out[16..20].copy_from_slice(&ncmds.to_le_bytes());
+        out[20..24].copy_from_slice(&(cmds.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cmds);
+        out
+    }
+
+    #[test]
+    fn weaklink_rejects_thin_x86_64_and_zero_cmdsize_and_handles_out_of_order_fat() {
+        let dir = std::env::temp_dir().join(format!("x86sim-macho-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Thin x86_64 must fail with "no arm64 Mach-O slice found".
+        let x64_path = dir.join("thin_x64");
+        std::fs::write(&x64_path, thin_macho64(0x0100_0007, Some("/System/Library/Frameworks/Foo.framework/Foo"))).unwrap();
+        assert!(weaklink(&x64_path, &["Foo".into()], &[]).is_err());
+
+        // Malformed load command with cmdsize == 0 must return Err rather than loop/OOM.
+        let mut zero_cmd = vec![0u8; 40];
+        zero_cmd[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
+        zero_cmd[4..8].copy_from_slice(&CPU_TYPE_ARM64.to_le_bytes());
+        zero_cmd[16..20].copy_from_slice(&1000u32.to_le_bytes());
+        zero_cmd[20..24].copy_from_slice(&8u32.to_le_bytes());
+        assert!(commands(&zero_cmd, 0, zero_cmd.len()).is_err());
+
+        // Out-of-order fat binary [arm64e @ higher offset, arm64 @ lower offset] must weaken both slices.
+        let s1 = thin_macho64(CPU_TYPE_ARM64, Some("/System/Library/Frameworks/Foo.framework/Foo"));
+        let s2 = thin_macho64(CPU_TYPE_ARM64, Some("/System/Library/Frameworks/Foo.framework/Foo"));
+        let off_low = 64usize;
+        let off_high = off_low + s1.len();
+        let mut fat = vec![0u8; off_low];
+        fat[0..4].copy_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        fat[4..8].copy_from_slice(&2u32.to_be_bytes());
+        // Entry 0 at higher offset
+        fat[8..12].copy_from_slice(&CPU_TYPE_ARM64.to_be_bytes());
+        fat[12..16].copy_from_slice(&2u32.to_be_bytes());
+        fat[16..20].copy_from_slice(&(off_high as u32).to_be_bytes());
+        fat[20..24].copy_from_slice(&(s2.len() as u32).to_be_bytes());
+        // Entry 1 at lower offset
+        fat[28..32].copy_from_slice(&CPU_TYPE_ARM64.to_be_bytes());
+        fat[36..40].copy_from_slice(&(off_low as u32).to_be_bytes());
+        fat[40..44].copy_from_slice(&(s1.len() as u32).to_be_bytes());
+        fat.extend_from_slice(&s1);
+        fat.extend_from_slice(&s2);
+        let fat_path = dir.join("fat_out_of_order");
+        std::fs::write(&fat_path, &fat).unwrap();
+        let weakened = weaklink(&fat_path, &["Foo".into()], &[]).unwrap();
+        assert_eq!(weakened.loads.len(), 2);
+
+        // Java .class file (0xCAFEBABE, major version 65) must be ignored by looks_like_macho / hard_users.
+        let java_cls = dir.join("Sample.class");
+        std::fs::write(&java_cls, [0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00, 0x00, 0x41, 0x00, 0x10]).unwrap();
+        assert!(!looks_like_macho(&java_cls));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

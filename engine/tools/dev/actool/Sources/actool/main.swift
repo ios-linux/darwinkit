@@ -88,15 +88,16 @@ guard !catalogs.isEmpty else { fail("no .xcassets input") }
 let inputs = catalogs.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
 for input in inputs {
     var isDir: ObjCBool = false
-    guard FileManager.default.fileExists(atPath: input.path, isDirectory: &isDir) else {
-        fail("The file \"\(input.lastPathComponent)\" couldn't be opened because there is no such file (\(input.path)).")
+    let native = SingleSizeIcon.nativePath(input)
+    guard FileManager.default.fileExists(atPath: native, isDirectory: &isDir) else {
+        fail("The file \"\(input.lastPathComponent)\" couldn't be opened because there is no such file (\(native)).")
     }
 }
 try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
 func report(_ outputs: [URL]) {
     print("/* com.apple.actool.compilation-results */")
-    for url in outputs { print(url.path) }
+    for url in outputs { print(SingleSizeIcon.nativePath(url)) }
     print("")
 }
 
@@ -140,7 +141,7 @@ if symbolFlags.contains(where: { options[$0] != nil }) {
             .write(to: URL(fileURLWithPath: path))
         written.append(URL(fileURLWithPath: path))
     }
-    report(written.sorted { $0.path < $1.path })
+    report(written.sorted { SingleSizeIcon.nativePath($0) < SingleSizeIcon.nativePath($1) })
     exit(0)
 }
 

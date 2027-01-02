@@ -33,15 +33,79 @@ pub(super) struct Found {
     pub class: String,
 }
 
-/// The Swift sources of a plugin, as find(1) saw them: no Package.swift, nothing whose path has example, Tests or test
+/// The Swift sources of a plugin under `dir`: excludes `Package.swift` and files inside `example`, `test`, `Tests`,
+/// or `*Tests` relative path components (never checking ancestor paths outside `dir` or substrings of plugin names).
 fn swift_files(dir: &Path) -> Vec<PathBuf> {
     crate::dev::ship::files(dir)
         .into_iter()
         .filter(|p| {
-            let s = p.to_string_lossy();
-            s.ends_with(".swift") && !p.ends_with("Package.swift") && !["example", "Tests", "test"].iter().any(|x| s.contains(x))
+            if p.extension().and_then(|e| e.to_str()) != Some("swift") {
+                return false;
+            }
+            if p.file_name().and_then(|n| n.to_str()) == Some("Package.swift") {
+                return false;
+            }
+            let rel = p.strip_prefix(dir).unwrap_or(p);
+            !rel.components().any(|c| {
+                if let std::path::Component::Normal(s) = c {
+                    let s = s.to_string_lossy();
+                    matches!(s.as_ref(), "example" | "Tests" | "test") || s.ends_with("Tests")
+                } else {
+                    false
+                }
+            })
         })
         .collect()
+}
+
+/// Parses `flutter.plugin.platforms.{ios,darwin}.pluginClass` from `pubspec.yaml` (preferring `ios`, then `darwin`,
+/// ignoring `#` comments; falls back to legacy top-level `pluginClass:` only when no `platforms:` section exists).
+fn parse_ios_plugin_class(pubspec: &str) -> Option<String> {
+    let (mut in_platforms, mut plat_indent, mut cur_plat, mut cur_indent) = (false, 0usize, String::new(), 0usize);
+    let (mut ios_cls, mut darwin_cls, mut fallback_cls) = (None, None, None);
+    for raw in pubspec.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim_end();
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        if in_platforms && indent <= plat_indent {
+            in_platforms = false;
+            cur_plat.clear();
+        }
+        if !in_platforms && trimmed == "platforms:" {
+            in_platforms = true;
+            plat_indent = indent;
+            cur_plat.clear();
+            continue;
+        }
+        if in_platforms {
+            if let Some(k) = trimmed.strip_suffix(':') {
+                if cur_plat.is_empty() || indent <= cur_indent {
+                    cur_plat = k.trim().to_string();
+                    cur_indent = indent;
+                    continue;
+                }
+            }
+            if let Some(val) = trimmed.strip_prefix("pluginClass:") {
+                let cls = val.trim().trim_matches('"').trim_matches('\'').to_string();
+                if !cls.is_empty() {
+                    if cur_plat == "ios" {
+                        ios_cls = Some(cls);
+                    } else if cur_plat == "darwin" {
+                        darwin_cls = Some(cls);
+                    }
+                }
+            }
+        } else if let Some(val) = trimmed.strip_prefix("pluginClass:") {
+            let cls = val.trim().trim_matches('"').trim_matches('\'').to_string();
+            if !cls.is_empty() && fallback_cls.is_none() {
+                fallback_cls = Some(cls);
+            }
+        }
+    }
+    ios_cls.or(darwin_cls).or(fallback_cls)
 }
 
 fn plugins(app: &Path) -> Result<Vec<Found>> {
@@ -61,8 +125,8 @@ fn plugins(app: &Path) -> Result<Vec<Found>> {
             continue;
         }
         let pubspec = std::fs::read_to_string(path.join("pubspec.yaml")).unwrap_or_default();
-        let Some(class) = pubspec.lines().find(|l| l.contains("pluginClass:")).and_then(|l| l.split_whitespace().nth(1)) else { continue };
-        out.push(Found { swift: !swift_files(&path).is_empty(), name: p.name.clone(), path, class: class.to_string() });
+        let Some(class) = parse_ios_plugin_class(&pubspec) else { continue };
+        out.push(Found { swift: !swift_files(&path).is_empty(), name: p.name.clone(), path, class });
     }
     Ok(out)
 }
@@ -133,6 +197,13 @@ pub fn build(app: &Path, debug: bool) -> Result<i32> {
     }
     let bid = bundle_id(&app);
     ensure!(!bid.is_empty(), Exit(1, "no bundle id found; set BUNDLE_ID".into()));
+    for stale in ["obj", "sbc", "Runner.app", "ipa"] {
+        let p = out.join(stale);
+        if p.exists() {
+            let _ = std::fs::remove_dir_all(&p);
+        }
+    }
+    let _ = std::fs::remove_file(out.join("Runner-unsigned.ipa"));
     for d in ["obj", "inc", "sbc", "icons", "assemble"] {
         std::fs::create_dir_all(out.join(d))?;
     }
@@ -203,9 +274,9 @@ pub fn build(app: &Path, debug: bool) -> Result<i32> {
     for f in [rdir.join("main.m"), rdir.join("AppDelegate.m"), rdir.join("SceneDelegate.m"), out.join("inc/GeneratedPluginRegistrant.m")] {
         compile(&["-Wall", "-Wno-unused-variable", "-Wno-deprecated"], &f, out.join("obj").join(format!("{}.o", f.file_stem().unwrap().to_string_lossy())))?;
     }
-    for d in &plugin_src {
+    for (idx, d) in plugin_src.iter().enumerate() {
         for f in super::glob(d, "", ".m") {
-            compile(&["-w", "-include", "Foundation/Foundation.h"], &f, out.join("obj").join(format!("plugin-{}.o", f.file_stem().unwrap().to_string_lossy())))?;
+            compile(&["-w", "-include", "Foundation/Foundation.h"], &f, out.join("obj").join(format!("plugin-{idx}-{}.o", f.file_stem().unwrap().to_string_lossy())))?;
         }
     }
 
@@ -294,4 +365,59 @@ pub fn build(app: &Path, debug: bool) -> Result<i32> {
     run_cmd(Command::new("zip").arg("-qry").arg(out.join("Runner-unsigned.ipa")).arg("Payload").current_dir(out.join("ipa")))?;
     println!("built {} ({bid}, {mode}, iOS {MIN}+)", out.join("Runner-unsigned.ipa").display());
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swift_files_ignores_test_substring_in_ancestor_dir_and_plugin_name() {
+        let base = std::env::temp_dir().join(format!("x86sim-test-example-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let plugin = base.join("attest_plugin");
+        std::fs::create_dir_all(plugin.join("ios/Classes")).unwrap();
+        std::fs::create_dir_all(plugin.join("example/ios")).unwrap();
+        std::fs::create_dir_all(plugin.join("ios/AttestTests")).unwrap();
+        std::fs::create_dir_all(plugin.join("test")).unwrap();
+        let kept = plugin.join("ios/Classes/AttestPlugin.swift");
+        std::fs::write(&kept, "public class AttestPlugin {}").unwrap();
+        std::fs::write(plugin.join("ios/Package.swift"), "// manifest").unwrap();
+        std::fs::write(plugin.join("example/ios/Runner.swift"), "// example").unwrap();
+        std::fs::write(plugin.join("ios/AttestTests/T.swift"), "// unit test").unwrap();
+        std::fs::write(plugin.join("test/Foo.swift"), "// test").unwrap();
+
+        let got = swift_files(&plugin);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(got, vec![kept]);
+    }
+
+    #[test]
+    fn parse_ios_plugin_class_prefers_ios_over_android_and_ignores_comments() {
+        let yaml = r#"
+name: shared_preferences
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: io.flutter.plugins.sharedpreferences
+        pluginClass: SharedPreferencesPlugin
+      # ios:
+      #   pluginClass: CommentedOutPlugin
+      ios:
+        pluginClass: FLTSharedPreferencesPlugin
+"#;
+        assert_eq!(parse_ios_plugin_class(yaml).as_deref(), Some("FLTSharedPreferencesPlugin"));
+
+        let darwin_only = r#"
+flutter:
+  plugin:
+    platforms:
+      android:
+        pluginClass: AndroidOnlyPlugin
+      darwin:
+        pluginClass: "DarwinSharedPlugin"
+"#;
+        assert_eq!(parse_ios_plugin_class(darwin_only).as_deref(), Some("DarwinSharedPlugin"));
+    }
 }

@@ -29,7 +29,7 @@ fn no<T>(what: impl std::fmt::Display) -> R<T> {
 const GRAY22_ICC: &[u8] = include_bytes!("gray22.icc");
 const SRGB_ICC: &[u8] = include_bytes!("srgb.icc");
 
-/// System catalog colors resolve to Generic Gray Gamma 2.2 at compile time: (name, NSWhite, NSComponents)
+/// System catalog colors: (name, NSWhite or NSRGB payload, NSComponents). 4-component NSComponents are encoded in sRGB; 2-component in Generic Gray Gamma 2.2.
 const CATALOG_COLORS: &[(&str, &[u8], &[u8])] = &[
     ("controlColor", b"0.602715373\0", b"0.6666666667 1"),
     ("labelColor", b"0\0", b"0 1"),
@@ -41,8 +41,8 @@ const CATALOG_COLORS: &[(&str, &[u8], &[u8])] = &[
     ("selectedTextColor", b"0\0", b"0 1"),
     ("textBackgroundColor", b"1\0", b"1 1"),
     ("selectedTextBackgroundColor", b"0.602715373\0", b"0.6666666667 1"),
-    ("keyboardFocusIndicatorColor", b"0.213Second\0", b"0.213 1"),
-    ("controlAccentColor", b"0.09019608\0", b"0.352941 0.666667 0.913725 1"),
+    ("keyboardFocusIndicatorColor", b"0.213\0", b"0.213 1"),
+    ("controlAccentColor", b"0.352941 0.666667 0.913725\0", b"0.352941 0.666667 0.913725 1"),
     ("controlTextColor", b"0\0", b"0 1"),
     ("disabledControlTextColor", b"0.4375036359\0", b"0.4666666667 1"),
     ("controlBackgroundColor", b"0.602715373\0", b"0.6666666667 1"),
@@ -50,19 +50,19 @@ const CATALOG_COLORS: &[(&str, &[u8], &[u8])] = &[
     ("selectedControlTextColor", b"0\0", b"0 1"),
     ("windowBackgroundColor", b"0.9493610263\0", b"0.9493610263 1"),
     ("windowFrameTextColor", b"0\0", b"0 1"),
-    ("underPageBackgroundColor", b"0.8 got\0", b"0.8 1"),
-    ("findHighlightColor", b"1\0", b"1 0.9 0.35 1"),
+    ("underPageBackgroundColor", b"0.8\0", b"0.8 1"),
+    ("findHighlightColor", b"1 0.9 0.35\0", b"1 0.9 0.35 1"),
     ("unemphasizedSelectedTextBackgroundColor", b"0.9015956522\0", b"0.9015956522 1"),
     ("alternatingEvenBackgroundColor", b"1\0", b"1 1"),
     ("alternatingOddBackgroundColor", b"0.9658410256\0", b"0.9658410256 1"),
-    ("linkColor", b"0.16151028\0", b"0.039216 0.423529 0.815686 1"),
+    ("linkColor", b"0.039216 0.423529 0.815686\0", b"0.039216 0.423529 0.815686 1"),
     ("separatorColor", b"0.874618\0", b"0.874618 1"),
     ("gridColor", b"0.4246723652\0", b"0.5 1"),
     ("headerTextColor", b"0\0", b"0 1"),
     ("headerColor", b"1\0", b"1 1"),
-    ("highlightColor", b"0.8470830959\0", b"0.733333 0.827451 0.898039 1"),
+    ("highlightColor", b"0.733333 0.827451 0.898039\0", b"0.733333 0.827451 0.898039 1"),
     ("selectedMenuItemTextColor", b"1\0", b"1 1"),
-    ("selectedContentBackgroundColor", b"0.2826356863\0", b"0.258824 0.513725 0.870588 1"),
+    ("selectedContentBackgroundColor", b"0.258824 0.513725 0.870588\0", b"0.258824 0.513725 0.870588 1"),
     ("unemphasizedSelectedContentBackgroundColor", b"0.9015956522\0", b"0.9015956522 1"),
 ];
 
@@ -610,8 +610,10 @@ impl M<'_> {
             // the gridColor wrapper (separator's own values never archive)
             "separatorColor" => m.wrapper("System", name, |m| m.catalog_color(Some("System"), Some("gridColor")), false),
             _ => {
-                let Some(&(_, white, comps)) = CATALOG_COLORS.iter().find(|c| c.0 == name) else { fail!("System color {name} not probed") };
-                m.wrapper("System", name, |m| m.pooled(Some(format!("white:{white:?}|{comps:?}")), |m| Ok(m.spaced(true, white, comps, b"1"))), false)
+                let Some(&(_, payload, comps)) = CATALOG_COLORS.iter().find(|c| c.0 == name) else { fail!("System color {name} not probed") };
+                let is_gray = comps.split(|&b| b == b' ').count() == 2;
+                let tag = if is_gray { "white" } else { "rgb" };
+                m.wrapper("System", name, |m| m.pooled(Some(format!("{tag}:{payload:?}|{comps:?}")), |m| Ok(m.spaced(is_gray, payload, comps, b"1"))), false)
             }
         })
     }
@@ -1094,11 +1096,12 @@ impl<'a> M<'a> {
         if self.get(dest).is_none() {
             let Some(el) = find_id(d.objects, dest)?.filter(|e| e.tag == "userDefaultsController") else { fail!("binding destination {dest:?} not found") };
             let u = self.o("NSUserDefaultsController");
-            // representsSharedInstance=YES archives NSSharedInstance false
+            // representsSharedInstance=YES archives NSSharedInstance false (Apple YES);
+            // appliesImmediately defaults to YES in AppKit, so only explicit "NO" archives Val::True (Apple NO).
             if el.get("representsSharedInstance") == Some("YES") {
                 self.t(u, "NSSharedInstance", false);
             } else {
-                self.t(u, "NSAppliesImmediately", el.get("appliesImmediately") == Some("YES"));
+                self.t(u, "NSAppliesImmediately", el.get("appliesImmediately") == Some("NO"));
             }
             self.set(dest, u);
             row = Some(Pr::P(u, Some(d.owner)));
@@ -1332,5 +1335,124 @@ mod tests {
         }
         assert!(b64("d").is_err());
         assert!(b64("dwx").is_err());
+    }
+
+    #[test]
+    fn catalog_colors_have_valid_floats_and_srgb_for_rgba() {
+        for &(name, payload, comps) in CATALOG_COLORS {
+            let p_str = std::str::from_utf8(payload.strip_suffix(b"\0").unwrap()).unwrap();
+            let c_str = std::str::from_utf8(comps).unwrap();
+            for tok in p_str.split_whitespace().chain(c_str.split_whitespace()) {
+                assert!(tok.parse::<f64>().is_ok(), "{name}: invalid float token {tok:?}");
+            }
+        }
+        let mut m = M::new(&Ctx::default(), false, false);
+        let id = m.catalog_color(Some("System"), Some("controlAccentColor")).unwrap();
+        let inner = match m.b.objs[id].values.iter().find(|(k, _)| k == "NSColor").unwrap().1 {
+            Val::Ref(r) => r,
+            _ => panic!("expected inner color ref"),
+        };
+        assert!(m.b.objs[inner].values.iter().any(|(k, v)| k == "NSColorSpace" && *v == Val::I8(1)));
+        assert!(m.b.objs[inner].values.iter().any(|(k, _)| k == "NSRGB"));
+
+        let gray_id = m.catalog_color(Some("System"), Some("underPageBackgroundColor")).unwrap();
+        let gray_inner = match m.b.objs[gray_id].values.iter().find(|(k, _)| k == "NSColor").unwrap().1 {
+            Val::Ref(r) => r,
+            _ => panic!("expected inner gray ref"),
+        };
+        assert!(m.b.objs[gray_inner].values.iter().any(|(k, v)| k == "NSColorSpace" && *v == Val::I8(3)));
+        assert!(m.b.objs[gray_inner].values.iter().any(|(k, v)| k == "NSWhite" && *v == Val::Data(b"0.8\0".to_vec())));
+    }
+
+    #[test]
+    fn mac_booleans_have_correct_apple_polarity() {
+        // Val::False == Apple YES, Val::True == Apple NO
+        let xib = r#"<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.Cocoa.XIB" version="3.0" targetRuntime="MacOSX.Cocoa">
+    <objects>
+        <customObject id="-2" userLabel="File's Owner" customClass="Owner"/>
+        <customObject id="-1" userLabel="First Responder" customClass="FirstResponder"/>
+        <customObject id="-3" userLabel="Application" customClass="NSObject"/>
+        <window title="W" visibleAtLaunch="YES" id="w-1">
+            <rect key="contentRect" x="0" y="0" width="200" height="200"/>
+            <rect key="screenRect" x="0" y="0" width="1440" height="900"/>
+            <view key="contentView" id="cv-1">
+                <rect key="frame" x="0" y="0" width="200" height="200"/>
+                <subviews>
+                    <stepper id="st-1">
+                        <rect key="frame" x="10" y="10" width="19" height="27"/>
+                        <stepperCell key="cell" autorepeat="YES" id="stc-1"/>
+                    </stepper>
+                    <imageView id="iv-1">
+                        <rect key="frame" x="40" y="10" width="32" height="32"/>
+                        <imageCell key="cell" editable="YES" id="ivc-1"/>
+                        <connections>
+                            <binding destination="ud-1" name="value" keyPath="values.foo" id="b-1"/>
+                        </connections>
+                    </imageView>
+                    <scrollView borderType="none" autohidesScrollers="YES" hasHorizontalScroller="YES" id="sv-1">
+                        <rect key="frame" x="0" y="50" width="200" height="100"/>
+                        <clipView key="contentView" id="clip-1">
+                            <rect key="frame" x="0" y="0" width="200" height="100"/>
+                            <subviews>
+                                <tableView verticalHuggingPriority="750" allowsExpansionToolTips="YES" columnAutoresizingStyle="lastColumnOnly" columnReordering="NO" columnResizing="NO" autosaveColumns="NO" rowHeight="96" typeSelect="NO" viewBased="YES" id="tv-1">
+                                    <rect key="frame" x="0" y="0" width="200" height="100"/>
+                                    <color key="backgroundColor" name="controlBackgroundColor" catalog="System"/>
+                                    <tableColumns>
+                                        <tableColumn identifier="c1" width="100" id="col-1">
+                                            <tableHeaderCell key="headerCell" title="H"/>
+                                            <textFieldCell key="dataCell" title="T" id="dc-1"/>
+                                            <sortDescriptor key="sortDescriptorPrototype" sortKey="name" ascending="YES"/>
+                                        </tableColumn>
+                                    </tableColumns>
+                                </tableView>
+                            </subviews>
+                        </clipView>
+                    </scrollView>
+                    <textView textCompletion="YES" id="tv-text">
+                        <rect key="frame" x="0" y="160" width="100" height="20"/>
+                        <color key="backgroundColor" name="textBackgroundColor" catalog="System"/>
+                    </textView>
+                </subviews>
+            </view>
+        </window>
+        <userDefaultsController appliesImmediately="YES" id="ud-1"/>
+    </objects>
+</document>"#;
+        let doc = crate::dev::xmltree::parse(xib.as_bytes()).unwrap();
+        let raw = compile(&Ctx::default(), &doc, "Test.xib").unwrap();
+        let arch = super::super::nib::Archive::parse(&raw).unwrap();
+        let find_bool = |cls: &str, key: &str| {
+            arch.objects.iter().enumerate().find(|(i, _)| arch.class_of(*i) == cls).and_then(|(_, o)| {
+                o.values.clone().find(|&vi| arch.keys[arch.values[vi].key] == key).map(|vi| arch.values[vi].val.clone())
+            })
+        };
+        assert_eq!(find_bool("NSUserDefaultsController", "NSAppliesImmediately"), Some(Val::False));
+        assert_eq!(find_bool("NSStepperCell", "NSAutorepeat"), Some(Val::False));
+        assert_eq!(find_bool("NSImageView", "NSEditable"), Some(Val::False));
+        assert_eq!(find_bool("NSSortDescriptor", "NSAscending"), Some(Val::False));
+        assert_eq!(find_bool("NSTextViewSharedData", "NSAutomaticTextCompletionDisabled"), Some(Val::True));
+
+        // Explicit "NO" must archive Val::True (Apple NO) for all four default-YES AppKit properties,
+        // and textCompletion="NO" must archive Val::False (Disabled = Apple YES).
+        let xib_no = xib
+            .replace("autorepeat=\"YES\"", "autorepeat=\"NO\"")
+            .replace("editable=\"YES\"", "editable=\"NO\"")
+            .replace("ascending=\"YES\"", "ascending=\"NO\"")
+            .replace("appliesImmediately=\"YES\"", "appliesImmediately=\"NO\"")
+            .replace("textCompletion=\"YES\"", "textCompletion=\"NO\"");
+        let doc_no = crate::dev::xmltree::parse(xib_no.as_bytes()).unwrap();
+        let raw_no = compile(&Ctx::default(), &doc_no, "TestNo.xib").unwrap();
+        let arch_no = super::super::nib::Archive::parse(&raw_no).unwrap();
+        let find_bool_no = |cls: &str, key: &str| {
+            arch_no.objects.iter().enumerate().find(|(i, _)| arch_no.class_of(*i) == cls).and_then(|(_, o)| {
+                o.values.clone().find(|&vi| arch_no.keys[arch_no.values[vi].key] == key).map(|vi| arch_no.values[vi].val.clone())
+            })
+        };
+        assert_eq!(find_bool_no("NSUserDefaultsController", "NSAppliesImmediately"), Some(Val::True));
+        assert_eq!(find_bool_no("NSStepperCell", "NSAutorepeat"), Some(Val::True));
+        assert_eq!(find_bool_no("NSImageView", "NSEditable"), Some(Val::True));
+        assert_eq!(find_bool_no("NSSortDescriptor", "NSAscending"), Some(Val::True));
+        assert_eq!(find_bool_no("NSTextViewSharedData", "NSAutomaticTextCompletionDisabled"), Some(Val::False));
     }
 }
