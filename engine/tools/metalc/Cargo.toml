@@ -1,0 +1,20 @@
+[package]
+name = "darwinkit-metalc"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Zero-Darling Tier-1 Metal Shading Language (MSL) to SPIR-V compiler and Apple MTLB+DKSV container packer for DarwinKit"
+
+[lib]
+name = "darwinkit_metalc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "darwinkit-metalc"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,41 @@
+# DarwinKit Bazel configuration for Linux & Windows Apple cross-builds + darwinkit-cache.
+# Import from your workspace .bazelrc:
+#   try-import %workspace%/integrations/bazel/.bazelrc.darwinkit
+
+common:darwinkit --enable_bzlmod
+build:darwinkit --xcode_version_config=@darwinkit_xcode_config//:host_xcodes
+build:darwinkit --action_env=DARWIN_SDK_BUNDLE
+build:darwinkit --action_env=DARWINKIT_METALC
+build:darwinkit --action_env=DARWINKIT_SWIFT_EXPLICIT_MODULES
+build:darwinkit --action_env=DARWINKIT_HOT_RELOAD
+
+# Target platform presets
+build:darwinkit-ios-sim --config=darwinkit
+build:darwinkit-ios-sim --platforms=@apple_support//platforms:ios_sim_arm64
+build:darwinkit-ios-sim --apple_platform_type=ios
+build:darwinkit-ios-sim --cpu=ios_sim_arm64
+
+build:darwinkit-ios --config=darwinkit
+build:darwinkit-ios --platforms=@apple_support//platforms:ios_arm64
+build:darwinkit-ios --apple_platform_type=ios
+build:darwinkit-ios --cpu=ios_arm64
+
+build:darwinkit-macos --config=darwinkit
+build:darwinkit-macos --platforms=@apple_support//platforms:macos_arm64
+build:darwinkit-macos --apple_platform_type=macos
+build:darwinkit-macos --cpu=macos_arm64
+
+# Swift 6 Explicit Modules + scanner prefix canonicalization
+build:darwinkit-explicit-modules --swiftcopt=-explicit-module-build
+build:darwinkit-explicit-modules --features=swift.use_explicit_modules
+
+# Live Hot-Reload (-enable-implicit-dynamic + -enable-private-imports)
+build:darwinkit-hot-reload --swiftcopt=-Xfrontend
+build:darwinkit-hot-reload --swiftcopt=-enable-implicit-dynamic
+build:darwinkit-hot-reload --swiftcopt=-Xfrontend
+build:darwinkit-hot-reload --swiftcopt=-enable-private-imports
+
+# Optional darwinkit-cache HTTP CAS sidecar (start: `darwinkit-cache --listen 127.0.0.1:9090`)
+build:darwinkit-cache --remote_cache=http://127.0.0.1:9090
+build:darwinkit-cache --remote_upload_local_results=true
+build:darwinkit-cache --remote_download_toplevel

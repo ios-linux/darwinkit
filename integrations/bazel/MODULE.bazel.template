@@ -1,0 +1,22 @@
+"""DarwinKit Bzlmod overlay template for building Apple targets on Linux & Windows."""
+
+module(
+    name = "@PROJECT_NAME@",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "platforms", version = "0.0.11")
+bazel_dep(name = "apple_support", version = "2.9.1")
+bazel_dep(name = "rules_swift", version = "4.1.1")
+bazel_dep(name = "rules_apple", version = "5.4.0")
+
+# Synthetic Xcode/SDK version configuration read from $DARWIN_SDK_BUNDLE on Linux/Windows
+# (replaces macOS-only @local_config_xcode / xcode-locator).
+darwinkit_xcode = use_extension("//integrations/bazel:xcode_config.bzl", "darwinkit_xcode")
+use_repo(darwinkit_xcode, "darwinkit_xcode_config")
+
+# Register DarwinKit cross-compilation toolchains for Linux and Windows exec platforms.
+darwinkit_toolchains = use_extension("//integrations/bazel:darwinkit_toolchains.bzl", "darwinkit_toolchains")
+use_repo(darwinkit_toolchains, "darwinkit_apple_toolchains")
+
+register_toolchains("@darwinkit_apple_toolchains//:all")

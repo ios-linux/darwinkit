@@ -1,0 +1,7 @@
+exports_files([
+    "MODULE.bazel.template",
+    ".bazelrc.darwinkit",
+    "xcode_config.bzl",
+    "darwinkit_toolchains.bzl",
+    "README.md",
+])

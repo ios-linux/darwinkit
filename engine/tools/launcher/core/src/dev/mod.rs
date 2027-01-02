@@ -48,6 +48,7 @@ pub mod darwin_exec;
 pub mod device;
 #[cfg(unix)]
 pub mod flutter;
+pub mod hotreload;
 pub mod ib;
 pub mod intentbuilder;
 #[cfg(unix)]

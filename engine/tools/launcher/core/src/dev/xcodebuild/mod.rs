@@ -26,6 +26,7 @@ mod console;
 #[cfg(unix)]
 mod destinations;
 pub mod helpers;
+pub mod hotreload;
 #[cfg(unix)]
 mod package;
 pub mod sweetpad;

@@ -112,6 +112,14 @@ def build_command(
         path_key = next((k for k in out_env if k.lower() == "path"), "PATH")
         path_sep = ";" if win else ":"
         out_env[path_key] = f"{apple_tc / 'bin'}{path_sep}{out_env.get(path_key, '')}"
+        host_key = "mingw_x64" if win else "linux_x64"
+        cache_kind_args = sdk_mod.emit_gradle_cache_kind_args(
+            work / "kn",
+            targets,
+            kotlin_version,
+            env=src_env,
+            host_key=host_key,
+        )
         cmd = [
             wrapper,
             "--no-daemon",
@@ -119,7 +127,7 @@ def build_command(
             "--no-build-cache",
             "-I", str(base / "scripts/repos.init.gradle"),
             f"-Pkotlin.native.home={work / 'kn'}",
-            "-Pkotlin.native.cacheKind=none",
+            *cache_kind_args,
             "-Pkotlin.native.binary.enableDebugTransparentStepping=false",
             *gradle_args,
         ]

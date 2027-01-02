@@ -136,13 +136,64 @@ pub const TOOLS: &[Tool] = &[
 ];
 
 #[cfg(windows)]
+fn find_metalc_windows() -> Option<PathBuf> {
+    if let Some(p) = super::var("DARWINKIT_METALC") {
+        let lower = p.to_ascii_lowercase();
+        if matches!(lower.as_str(), "0" | "false" | "no" | "off") {
+            return None;
+        }
+        let pb = PathBuf::from(&p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if super::var("DARWINKIT_METALC_MODE")
+        .map(|s| s.to_ascii_lowercase())
+        .is_some_and(|m| matches!(m.as_str(), "darling" | "off" | "disabled" | "0"))
+    {
+        return None;
+    }
+    if let Ok(exe) = crate::canonical_current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("darwinkit-metalc.exe");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    let home_bin = dev_home().join("bin").join("darwinkit-metalc.exe");
+    if home_bin.is_file() {
+        return Some(home_bin);
+    }
+    crate::platform::find_on_path("darwinkit-metalc")
+}
+
+#[cfg(windows)]
+fn run_metal_tool_windows(tool: &str, argv: Vec<OsString>) -> Result<i32> {
+    let args = strings(argv);
+    if let Some(bin) = find_metalc_windows() {
+        let status = std::process::Command::new(&bin)
+            .arg(tool)
+            .args(&args)
+            .status()
+            .with_context(|| format!("running darwinkit-metalc ({})", bin.display()))?;
+        let code = status.code().unwrap_or(1);
+        if code != 42 {
+            return Ok(code);
+        }
+        eprintln!("metal: Tier-1 darwinkit-metalc requested Tier-2 fallback; delegating to guest {tool}");
+    }
+    crate::sim_backend::run_guest_tool(tool, &args)
+}
+
+#[cfg(windows)]
 fn run_metal_windows(argv: Vec<OsString>) -> Result<i32> {
-    crate::sim_backend::run_guest_tool("metal", &strings(argv))
+    run_metal_tool_windows("metal", argv)
 }
 
 #[cfg(windows)]
 fn run_metallib_windows(argv: Vec<OsString>) -> Result<i32> {
-    crate::sim_backend::run_guest_tool("metallib", &strings(argv))
+    run_metal_tool_windows("metallib", argv)
 }
 
 #[cfg(windows)]

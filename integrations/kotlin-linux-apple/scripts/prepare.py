@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare a patched Kotlin/Native distribution for Linux (linux_x64) or Windows (mingw_x64) hosts."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from typing import Callable, Mapping, Sequence
 import urllib.request
 import zipfile
 
@@ -228,6 +230,7 @@ def build_konan_properties_addition(
     sdk_roots: dict[str, Path],
     sdk_versions: dict[str, str],
     ios_min: str,
+    static_cache_targets: Sequence[str] = (),
 ) -> str:
     lines = [
         "",
@@ -241,7 +244,190 @@ def build_konan_properties_addition(
             f"osVersionMin.{target}={ios_min}",
             f"sdkVersion.{target}={sdk_versions[target]}",
         ])
+    staged_list = [t for t in dict.fromkeys(static_cache_targets) if t in sdk_mod.STATIC_CACHE_TARGETS]
+    if staged_list:
+        lines.append(f"cacheableTargets.{host_key}={' '.join(staged_list)}")
     return "\n".join(lines) + "\n"
+
+
+def konanc_executable(kn_dir: Path, is_win: bool | None = None) -> Path:
+    """Return the host-appropriate ``konanc`` wrapper inside ``kn_dir/bin``."""
+    win = (os.name == "nt") if is_win is None else is_win
+    return kn_dir / "bin" / ("konanc.bat" if win else "konanc")
+
+
+def compute_konan_cache_digest(kn_dir: Path, target: str, kotlin_version: str, host_key: str) -> str:
+    """Compute a deterministic fingerprint for a target's staged static klib cache inputs."""
+    h = hashlib.sha256()
+    h.update(f"{kotlin_version}|{host_key}|{target}\n".encode("utf-8"))
+    props = kn_dir / "konan" / "konan.properties"
+    if props.is_file():
+        h.update(props.read_bytes())
+    stdlib_manifest = kn_dir / "klib" / "common" / "stdlib" / "default" / "manifest"
+    if stdlib_manifest.is_file():
+        h.update(stdlib_manifest.read_bytes())
+    return h.hexdigest()
+
+
+def build_static_klib_cache(
+    kn_dir: Path,
+    target: str,
+    kotlin_version: str,
+    host_key: str,
+    *,
+    apple_tc: Path | None = None,
+    extra_klibs: Sequence[Path] = (),
+    env: Mapping[str, str] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    force: bool = False,
+) -> Path:
+    """Build a staged static klib cache for an Apple target using ``konanc -Xmake-cache``.
+
+    Compiles into a temporary staging directory under ``klib/cache/`` and swaps atomically into
+    ``klib/cache/<target>-gSTATIC`` only after compiled cache artifacts exist and the verification
+    manifest is written. Idempotent when an up-to-date matching cache is already staged.
+    """
+    if target not in sdk_mod.STATIC_CACHE_TARGETS:
+        raise ValueError(
+            f"Unsupported static cache target {target!r}; supported: {', '.join(sdk_mod.STATIC_CACHE_TARGETS)}"
+        )
+    kn_root = Path(kn_dir).resolve()
+    cache_dir = sdk_mod.static_cache_dir(kn_root, target)
+    if not force:
+        ok, _ = sdk_mod.verify_staged_static_cache(kn_root, target, kotlin_version, host_key=host_key)
+        if ok:
+            return cache_dir
+
+    is_win = host_key.startswith("mingw") or host_key.startswith("windows")
+    konanc = konanc_executable(kn_root, is_win=is_win)
+    if not konanc.is_file():
+        raise RuntimeError(f"Missing konanc executable required to build static klib cache: {konanc}")
+
+    stdlib_klib = kn_root / "klib" / "common" / "stdlib"
+    if not stdlib_klib.exists():
+        raise RuntimeError(f"Missing Kotlin/Native stdlib klib at {stdlib_klib}")
+
+    src_env = dict(os.environ if env is None else env)
+    klibs_to_cache: list[Path] = [stdlib_klib]
+    for extra in extra_klibs:
+        p = Path(extra)
+        if p.exists():
+            klibs_to_cache.append(p)
+    raw_platform_libs = (src_env.get("DARWINKIT_KMP_STATIC_CACHE_PLATFORM_LIBS") or "").strip()
+    if raw_platform_libs:
+        for lib_name in (item.strip() for item in raw_platform_libs.split(",") if item.strip()):
+            plat_klib = kn_root / "klib" / "platform" / target / lib_name
+            if plat_klib.exists():
+                klibs_to_cache.append(plat_klib)
+
+    child_env = dict(src_env)
+    child_env["KONAN_DATA_DIR"] = str(kn_root)
+    if apple_tc is not None:
+        path_key = next((k for k in child_env if k.lower() == "path"), "PATH")
+        path_sep = ";" if is_win else ":"
+        tc_bin = str(Path(apple_tc).resolve() / "bin")
+        child_env[path_key] = f"{tc_bin}{path_sep}{child_env.get(path_key, '')}"
+        clang_res = Path(apple_tc).resolve() / "lib" / "swift" / "clang"
+        if clang_res.is_dir():
+            child_env["CLANG_RESOURCE_DIR"] = str(clang_res)
+
+    cache_parent = cache_dir.parent
+    os.makedirs(_win_long_path(cache_parent), exist_ok=True)
+    staging_dir = cache_parent / f".{cache_dir.name}.staging.{os.getpid()}"
+    _rmtree_safe(staging_dir)
+    os.makedirs(_win_long_path(staging_dir), exist_ok=True)
+
+    built_klibs: list[str] = []
+    try:
+        for klib in klibs_to_cache:
+            cmd = [
+                str(konanc),
+                "-target", target,
+                f"-Xmake-cache={klib}",
+                f"-Xcache-directory={staging_dir}",
+                "-g",
+            ]
+            # Include staging_dir as an existing cache directory when caching dependent klibs after stdlib.
+            if built_klibs:
+                cmd.append(f"-Xadd-cache={stdlib_klib}")
+            res = runner(cmd, env=child_env, check=False)
+            if getattr(res, "returncode", 1) != 0:
+                raise RuntimeError(
+                    f"konanc -Xmake-cache failed for target={target} klib={klib} (exit {res.returncode})"
+                )
+            built_klibs.append(str(klib))
+
+        if not sdk_mod._has_compiled_cache_artifacts(staging_dir):
+            raise RuntimeError(
+                f"konanc -Xmake-cache succeeded for {target} but produced no compiled static cache artifacts in {staging_dir}"
+            )
+
+        manifest = {
+            "schema_version": 1,
+            "kotlin_version": kotlin_version,
+            "konan_version": sdk_mod.read_konan_version(kn_root) or kotlin_version,
+            "target": target,
+            "host_key": host_key,
+            "cache_kind": "STATIC",
+            "built_klibs": built_klibs,
+            "konan_digest": compute_konan_cache_digest(kn_root, target, kotlin_version, host_key),
+        }
+        manifest_file = staging_dir / sdk_mod.STATIC_CACHE_STAMP
+        manifest_file.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+        backup_dir = cache_parent / f".{cache_dir.name}.old.{os.getpid()}"
+        _rmtree_safe(backup_dir)
+        had_existing = os.path.exists(_win_long_path(cache_dir))
+        if had_existing:
+            shutil.move(_win_long_path(cache_dir), _win_long_path(backup_dir))
+        try:
+            shutil.move(_win_long_path(staging_dir), _win_long_path(cache_dir))
+        except Exception:
+            if had_existing and os.path.exists(_win_long_path(backup_dir)):
+                shutil.move(_win_long_path(backup_dir), _win_long_path(cache_dir))
+            raise
+        if had_existing:
+            _rmtree_safe(backup_dir)
+    finally:
+        _rmtree_safe(staging_dir)
+
+    ok, reason = sdk_mod.verify_staged_static_cache(kn_root, target, kotlin_version, host_key=host_key)
+    if not ok:
+        raise RuntimeError(f"Staged static klib cache verification failed for {target}: {reason}")
+    return cache_dir
+
+
+def stage_static_klib_caches(
+    kn_dir: Path,
+    targets: Sequence[str],
+    kotlin_version: str,
+    host_key: str,
+    *,
+    apple_tc: Path | None = None,
+    extra_klibs: Sequence[Path] = (),
+    env: Mapping[str, str] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    force: bool = False,
+) -> dict[str, Path]:
+    """Build and verify staged static klib caches for ``targets`` when ``DARWINKIT_KMP_STATIC_CACHE=1``."""
+    if not sdk_mod.is_static_cache_enabled(env=env):
+        return {}
+    staged: dict[str, Path] = {}
+    for target in dict.fromkeys(targets):
+        if target not in sdk_mod.STATIC_CACHE_TARGETS:
+            continue
+        staged[target] = build_static_klib_cache(
+            kn_dir,
+            target,
+            kotlin_version,
+            host_key,
+            apple_tc=apple_tc,
+            extra_klibs=extra_klibs,
+            env=env,
+            runner=runner,
+            force=force,
+        )
+    return staged
 
 
 def prop_path(p: Path) -> str:
@@ -377,6 +563,27 @@ def main() -> None:
     )
     with props_file.open("a", encoding="utf-8", newline="\n") as f:
         f.write(addition)
+
+    if sdk_mod.is_static_cache_enabled():
+        staged = stage_static_klib_caches(
+            kn_dir=kn_dir,
+            targets=targets,
+            kotlin_version=version,
+            host_key=host_key,
+            apple_tc=apple_tc,
+        )
+        ok, reasons = sdk_mod.verify_all_staged_static_caches(
+            kn_dir, list(staged.keys()), version, host_key=host_key
+        )
+        if not ok:
+            sys.exit("Staged KMP static klib cache verification failed: " + "; ".join(reasons))
+        if staged:
+            with props_file.open("a", encoding="utf-8", newline="\n") as f:
+                f.write(f"cacheableTargets.{host_key}={' '.join(staged.keys())}\n")
+            print(
+                f"Staged static klib caches ({', '.join(staged.keys())}) at {kn_dir / 'klib/cache'}",
+                flush=True,
+            )
 
     target_desc = ", ".join(f"{t} (SDK {sdk_versions[t]})" for t in targets)
     print(f"Prepared patched Kotlin/Native ({host_key} -> {target_desc}) at {kn_dir}", flush=True)
