@@ -146,6 +146,7 @@ impl Scope {
             if args.get("steps").is_some_and(|v| !v.is_null() && !v.is_array()) {
                 return Err("batch steps: must be an array".into());
             }
+            let batch_default = phone.as_deref().map(|p| args["phone"].as_str().unwrap_or(p).to_string());
             for st in args["steps"].as_array_mut().into_iter().flatten() {
                 let t = st["tool"].as_str().unwrap_or("").to_string();
                 if !DEVICE_TOOLS.contains(&t.as_str()) || t == "batch" {
@@ -155,9 +156,8 @@ impl Scope {
                     if MANY_DEVICES.contains(&t.as_str()) {
                         return Err(format!("batch step {t}: this link is for one device"));
                     }
-                    if st.get("phone").is_some() || st.get("device").is_some() {
-                        check_phone(p, st)?;
-                    }
+                    let def = batch_default.as_deref().unwrap_or(p);
+                    check_phone_with_default(p, def, st)?;
                 }
                 check_tool_args(&dirs, &upload_dir, &t, st)?;
             }
@@ -229,7 +229,11 @@ fn partner(id: &str) -> Option<String> {
 }
 
 fn check_phone(allowed: &str, args: &mut Value) -> Result<(), String> {
-    let mut saw_any = false;
+    check_phone_with_default(allowed, allowed, args)
+}
+
+fn check_phone_with_default(allowed: &str, default_target: &str, args: &mut Value) -> Result<(), String> {
+    let mut target: Option<String> = None;
     for k in ["phone", "device"] {
         let Some(v) = args.get(k) else { continue };
         if v.is_null() {
@@ -238,15 +242,31 @@ fn check_phone(allowed: &str, args: &mut Value) -> Result<(), String> {
         let Some(n) = v.as_str() else {
             return Err(format!("{k}: must be a string"));
         };
-        saw_any = true;
-        let id = crate::instance::find(n).map(|i| i.id);
-        if !(id.as_deref() == Some(allowed) || id.is_some_and(|i| partner(allowed).as_deref() == Some(i.as_str()))) {
-            return Err(format!("{n}: this link is for another device"));
+        let resolved = if n == allowed {
+            allowed.to_string()
+        } else {
+            let id = crate::instance::find(n).map(|i| i.id);
+            if id.as_deref() == Some(allowed) {
+                allowed.to_string()
+            } else if let Some(peer) = id.filter(|i| partner(allowed).as_deref() == Some(i.as_str())) {
+                peer
+            } else {
+                return Err(format!("{n}: this link is for another device"));
+            }
+        };
+        if let Some(prev) = &target {
+            if prev != &resolved {
+                return Err("phone and device must name the same device".into());
+            }
+        } else {
+            target = Some(resolved);
         }
     }
-    if !saw_any {
-        args["phone"] = json!(allowed);
-    }
+    let Some(obj) = args.as_object_mut() else {
+        return Err("arguments must be a JSON object".into());
+    };
+    obj.remove("device");
+    obj.insert("phone".into(), json!(target.unwrap_or_else(|| default_target.to_string())));
     Ok(())
 }
 
@@ -482,7 +502,7 @@ fn validate_xctestrun_plist(plist_path: &Path, products: Option<&str>, upload_di
             }
         }
     } else {
-        for (k, v) in root_dict.iter().filter(|(k, _)| !k.starts_with("__")) {
+        for (_, v) in root_dict.iter().filter(|(k, _)| !k.starts_with("__")) {
             if let Some(t) = v.as_dictionary() {
                 targets.push(t);
             }
@@ -632,6 +652,24 @@ mod tests {
         assert!(one.check("batch", &mut json!({"steps": [{"tool": "pool_status"}]})).is_err());
         assert!(one.check("batch", &mut json!({"steps": [{"tool": "phone_take"}]})).is_err());
         assert!(one.check("batch", &mut json!({"steps": [{"tool": "phone_release", "phone": "device-a64-nosuch"}]})).is_err());
+        // Regression: {"phone": null, "device": "<allowed>"} must never leave phone=null or unpinned batch steps
+        let mut batch_args = json!({
+            "phone": null,
+            "device": "device-a64-nosuch",
+            "steps": [
+                {"tool": "screenshot"},
+                {"tool": "tap", "phone": null, "device": "device-a64-nosuch", "target": "OK"}
+            ]
+        });
+        assert!(one.check("batch", &mut batch_args).is_ok());
+        assert_eq!(batch_args["phone"], "device-a64-nosuch");
+        assert!(batch_args.get("device").is_none());
+        assert_eq!(batch_args["steps"][0]["phone"], "device-a64-nosuch");
+        assert!(batch_args["steps"][0].get("device").is_none());
+        assert_eq!(batch_args["steps"][1]["phone"], "device-a64-nosuch");
+        assert!(batch_args["steps"][1].get("device").is_none());
+        assert!(one.check("batch", &mut json!({"phone": null, "device": "someone-else", "steps": [{"tool": "screenshot"}]})).is_err());
+        assert!(one.check("batch", &mut json!({"steps": [{"tool": "screenshot", "phone": null, "device": "someone-else"}]})).is_err());
         cleanup_session_dirs(&format!("one-{}", std::process::id()));
     }
 
