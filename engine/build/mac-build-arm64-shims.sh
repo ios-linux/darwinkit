@@ -3,7 +3,7 @@
 # the guest's frameworks, so they must be guest code): simshim, SimFramebuffer (simfb), the host side of Apple's SimulatorHID (indigohid),
 # metalhostd (+vkmtl), iosurfaced, mtlprobe, openurl, netconfig, fpsim2host, nisimhost, fseventsd, mmhost, pairsimhost. Output under host/<name>/arm64/ (mksimdevice picks
 # them up).
-# Usage: build/mac-build-arm64-shims.sh [simshim simax simnet simaudio simfb indigohid metalhostd iosurfaced mtlprobe openurl netconfig fpsim2host nisimhost fseventsd mmhost pairsimhost simswt xcrt ideagent]
+# Usage: build/mac-build-arm64-shims.sh [simshim simax simnet simaudio simfb indigohid metalhostd iosurfaced mtlprobe openurl netconfig fpsim2host nisimhost fseventsd mmhost pairsimhost simstubd simswt xcrt ideagent]
 # Platforms 1: X86SIM_PLATFORM=tvos|watchos builds the same for the tvOS / watchOS simulator (dyld_sim takes only
 # Mach-Os of its own platform) into host/<name>/arm64-tvos|arm64-watchos (default ios: host/<name>/arm64).
 set -e
@@ -134,6 +134,11 @@ pairsimhost)
 	tar cf - -C "$X/host/pairsimhost" pairsimhost.m pairsimhost.entitlements | build_exe a64pair "$X/host/pairsimhost/arm64$SUF/pairsimhost" "$CC \
 		-O2 -g -Wall -Wno-deprecated-declarations -Wno-arc-performSelector-leaks -fobjc-arc -framework Foundation \
 		-Wl,-sectcreate,__TEXT,__entitlements,pairsimhost.entitlements -o pairsimhost pairsimhost.m" ;;
+simstubd)
+	# Wave P (E8): MIG & XPC-aware lightweight guest stub daemon answering parked Mach/XPC lookups cleanly
+	tar cf - -C "$X/host/simstubd" simstubd.m | build_exe a64stub "$X/host/simstubd/arm64$SUF/simstubd" "$CC \
+		-O2 -g -Wall -Wextra -Wno-deprecated-declarations -Wno-unused-parameter -fobjc-arc -framework Foundation \
+		-o simstubd simstubd.m" ;;
 simswt)
 	# x86sim test's helper in the test process (Swift Testing's events, XCTest issue stacks): built against Xcode's
 	# <Platform>.platform Testing.framework (x86sim dev setup sdk --xip; X86SIM_XCTEST_PLATFORMS = its Platforms dir).
@@ -158,7 +163,12 @@ xcrt)
 	xcrun -sdk $SIMSDK clang $T27 -O2 -o "$W/batch" "$X/host/xcrt/batch.c"
 	mkdir -p "$D" && mv "$W/libxcrtshim.dylib" "$W/batch" "$W/xcrt.src" "$D/" ;;
 *) echo "unknown target: $w" >&2; exit 1 ;;
-esac; done
+esac
+# Stamp deterministic .src.sha256 sidecar immediately after building (Wave O2 / BUG-SHM-1).
+if [ -f "$X/build/release/check-shim-freshness.py" ]; then
+	python3 "$X/build/release/check-shim-freshness.py" --stamp --shims "$w" --platforms "${X86SIM_PLATFORM:-ios}" --allow-missing-binaries >/dev/null 2>&1 || true
+fi
+done
 file "$X"/host/sim*/arm64$SUF/*/* "$X"/host/sim*/arm64$SUF/*/*/* \
 	"$X"/host/metalhostd/arm64$SUF/metalhostd "$X"/host/iosurfaced/arm64$SUF/iosurfaced \
 	"$X"/tests/metal/arm64$SUF/mtlprobe "$X"/host/openurl/arm64$SUF/openurl "$X"/host/netconfig/arm64$SUF/netconfig "$X"/host/fpsim2host/arm64$SUF/fpsim2host 2>/dev/null | grep -i mach || true

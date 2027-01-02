@@ -9,15 +9,15 @@ This document provides the **exact, zero-duplication engineering roadmap** start
 All items below were verified non-overlapping with Waves A–L during Investigations 175–176.
 
 ### M1 (P0, Est. `1x +0.2–0.5 Hz` / `2x +0.2–0.4 Hz`) — `arm64jit` Tier B `_objc_autoreleasePoolPop` + `dynarmic` `EmitPushRSB` / Shift `DirectOp`
-*Requires `kCodegenVersion` bump (`0x5f → 0x60`).*
+*Requires `kCodegenVersion` bump (`0x60 → 0x61`, consolidated with the unified `0x61` codegen train since `HEAD` `engine/linux/arm64jit/jitcache.cpp:124` is already `0x60`).*
 
-1. **Tier B Inline `_objc_autoreleasePoolPop` (`ios-linux/x86sim/linux/arm64jit/objc.cpp:219, 545-590`):**
+1. **Tier B Inline `_objc_autoreleasePoolPop` (`engine/linux/arm64jit/objc.cpp:219, 545-590`, formerly `ios-linux/x86sim/linux/arm64jit/objc.cpp`):**
    - Wave I armed Tier A (`_objc_storeStrong`, `__objc_rootAutorelease`, `_objc_opt_respondsToSelector`, `_cache_getImp`), leaving `_objc_autoreleasePoolPop` out-of-line.
    - Implement an inline x86-64 fast path for single-page small pools: walk `page->next` down to `token`, skip tagged pointers & `POOL_BOUNDARY`, inline non-tagged refcount decrement (falling back to the real ObjC runtime on zero-refcount dealloc, side-table overflow, or parent/child page boundary).
    - Validate hit/fallback rate with a single `X86SIM_A64_DUMP_ARC=1` diagnostic run if needed.
-2. **Reduced Register Pressure in `EmitPushRSB` (`ios-linux/dynarmic/src/dynarmic/backend/x64/emit_x64.cpp:380-390`):**
+2. **Reduced Register Pressure in `EmitPushRSB` (`engine/external/dynarmic/src/dynarmic/backend/x64/emit_x64.cpp:380-390`):**
    - `EmitPushRSB` currently pins `RCX` plus 2 scratch GPRs on every ARM64 `BL` call, causing avoidable spills around call sites. Refactor to 1 scratch GPR + direct `[r15 + offsetof(rsb_location_descriptors) + idx*8]` store.
-3. **`DirectOp` Pinned/Memory Operands for Immediate Shifts (`ios-linux/dynarmic/src/dynarmic/backend/x64/emit_x64_data_processing.cpp:339-737`):**
+3. **`DirectOp` Pinned/Memory Operands for Immediate Shifts (`engine/external/dynarmic/src/dynarmic/backend/x64/emit_x64_data_processing.cpp:339-737`):**
    - Wave K1 lowered `UBFM`/`SBFM`/`BFM` directly into `LogicalShiftLeft`/`LogicalShiftRight`/`ArithmeticShiftRight`. Adding `DirectOp` support (or BMI2 `shlx`/`shrx`/`sarx` with direct `[r15+off]` source) removes the extra `mov` materialization for pinned/guest-memory shift operands.
 
 ### M2 (P1, Est. `1x +0.2–0.4 Hz` / `2x +0.2–0.4 Hz`) — `darlingserver` Inline Small-Payload Cross-Process `mach_msg` (`<= 2 KiB`)

@@ -21,6 +21,10 @@ APPIMAGE_PREFIX=${APPIMAGE_PREFIX:-darwinkit}
 XTOOL_APPDIR=${XTOOL_APPDIR:-}
 XTOOL_VERSION=${XTOOL_VERSION:-}
 ZSTD_LEVEL=${ZSTD_LEVEL:-19}
+APPIMAGE_DIET=${APPIMAGE_DIET:-1}
+APPIMAGE_KEEP_DIAG=${APPIMAGE_KEEP_DIAG:-0}
+SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$X" log -1 --format=%ct 2>/dev/null || echo 1704067200)}
+export SOURCE_DATE_EPOCH
 DL=$OUT/downloads
 A=$OUT/AppDir
 S=$A/usr/share/x86sim
@@ -164,7 +168,60 @@ cp "$X/build/release/x86sim.png" "$A/usr/share/icons/hicolor/256x256/apps/"
 cp "$X/build/release/x86sim.desktop" "$A/usr/share/applications/"
 ln -s x86sim.png "$A/.DirIcon"
 
-echo "== pack"
+# Wave P (E18) AppImage diet: drop opt-in diagnostic shims, Python caches, static archives,
+# and debug sections on bundled ELF helpers (preserving .symtab/.dynsym on libarm64jit.so).
+if [ "$APPIMAGE_DIET" = "1" ]; then
+	echo "== AppImage diet"
+	if [ "$APPIMAGE_KEEP_DIAG" != "1" ]; then
+		rm -rf "$P/host/simshim/diag/arm64"
+	fi
+	find "$A" -type d \( -name '__pycache__' -o -name '*.dSYM' \) -exec rm -rf {} + 2>/dev/null || true
+	find "$A" -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '.DS_Store' -o -name '*.a' \) -delete 2>/dev/null || true
+	if command -v strip >/dev/null 2>&1; then
+		for elf_dir in "$S/bin" "$S/xtool/usr/lib" "$P/linux/mtlvk/target/lavapipe"; do
+			[ -d "$elf_dir" ] || continue
+			find "$elf_dir" -type f \( -perm /111 -o -name '*.so*' \) | while IFS= read -r elf; do
+				[ -L "$elf" ] && continue
+				[ "$(od -An -tx1 -N4 "$elf" 2>/dev/null | tr -d ' \n')" = "7f454c46" ] || continue
+				strip --strip-debug "$elf" 2>/dev/null || true
+			done
+		done
+	fi
+fi
+
+# Wave P (E18) SOURCE_DATE_EPOCH determinism & .zsync delta-friendly SquashFS layout:
+#   1. Normalize all file/symlink timestamps to SOURCE_DATE_EPOCH (do NOT combine SOURCE_DATE_EPOCH
+#      with explicit -mkfs-time/-all-time because modern mksquashfs rejects both simultaneously).
+#   2. Pass -no-fragments, -no-xattrs, and -b 131072 so small scripts/configs aren't interleaved into
+#      shared fragments with frequently-recompiled binaries.
+#   3. Directory-level deterministic -sort puts stable heavy trees (darling, lavapipe, webinspector,
+#      xtool, tools) first at stable offsets and fast-changing binaries (x86sim, mtlvk, VERSION) at
+#      the tail, keeping .zsync deltas compact (~20-60 MB across binary releases, <10 MB on script bumps).
+find "$A" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} + 2>/dev/null || true
+SORT_FILE="$OUT/squashfs.sort"
+: > "$SORT_FILE"
+for entry in \
+	"usr/share/x86sim/licenses:-100" \
+	"usr/share/x86sim/NOTICE:-100" \
+	"usr/share/x86sim/webinspector:-100" \
+	"usr/share/x86sim/darling:-80" \
+	"usr/share/x86sim/payload/linux/mtlvk/target/lavapipe:-60" \
+	"usr/share/x86sim/bin:-40" \
+	"usr/share/x86sim/xtool:-20" \
+	"usr/share/x86sim/payload/host:0" \
+	"usr/share/x86sim/payload/cli:20" \
+	"usr/share/x86sim/payload/tools/dev:20" \
+	"usr/share/x86sim/payload/linux/mtlvk/target/release:60" \
+	"usr/share/x86sim/payload/tools/launcher/target/release:80" \
+	"usr/share/x86sim/VERSION:100" \
+	"usr/share/x86sim/DARLING_ID:100" \
+	"AppRun:100"; do
+	rel=${entry%:*}
+	prio=${entry##*:}
+	[ -e "$A/$rel" ] && printf '%s %s\n' "$rel" "$prio" >> "$SORT_FILE"
+done
+
+echo "== pack (SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH, -no-fragments, deterministic -sort)"
 # appimagetool 1.9.1, pinned by hash (APPIMAGETOOL_URL / APPIMAGETOOL_SHA override both together)
 fetch "${APPIMAGETOOL_URL:-https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage}" \
 	appimagetool-1.9.1.AppImage "${APPIMAGETOOL_SHA:-ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0}"
@@ -172,9 +229,18 @@ cp "$DL/appimagetool-1.9.1.AppImage" "$DL/appimagetool.AppImage"
 chmod +x "$DL/appimagetool.AppImage"
 NAME=$APPIMAGE_PREFIX-$VERSION-x86_64.AppImage
 rm -f "$OUT/$NAME" "$OUT/$NAME.zsync"
-set -- --comp zstd --mksquashfs-opt -Xcompression-level --mksquashfs-opt "$ZSTD_LEVEL" --no-appstream
+set -- --comp zstd \
+	--mksquashfs-opt -b --mksquashfs-opt 131072 \
+	--mksquashfs-opt -no-fragments \
+	--mksquashfs-opt -no-xattrs \
+	--mksquashfs-opt -Xcompression-level --mksquashfs-opt "$ZSTD_LEVEL" \
+	--mksquashfs-opt -sort --mksquashfs-opt "$SORT_FILE" \
+	--no-appstream
 [ "$UPDATE_INFO" = none ] || set -- "$@" -u "$UPDATE_INFO"
-(cd "$OUT" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$DL/appimagetool.AppImage" "$@" "$A" "$OUT/$NAME") > "$OUT/appimagetool.log" 2>&1 \
+# Unset SOURCE_DATE_EPOCH only for appimagetool itself: appimagetool internally passes `-mkfs-time 0`
+# to mksquashfs, and modern squashfs-tools aborts if both SOURCE_DATE_EPOCH and -mkfs-time are set.
+# Every file/symlink in $A was already normalized to @$SOURCE_DATE_EPOCH above for deterministic builds.
+(cd "$OUT" && env -u SOURCE_DATE_EPOCH ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$DL/appimagetool.AppImage" "$@" "$A" "$OUT/$NAME") > "$OUT/appimagetool.log" 2>&1 \
 	|| { tail -30 "$OUT/appimagetool.log"; exit 1; }
 (cd "$OUT" && sha256sum "$NAME" $( [ -f "$NAME.zsync" ] && echo "$NAME.zsync") > SHA256SUMS)
 echo "$OUT/$NAME ($(du -h "$OUT/$NAME" | cut -f1))"

@@ -24,7 +24,7 @@ holder() {
 # to execute /opt/x86sim/darling/bin/darling"). Same build id, same tree.
 # Phones started at the same time run this concurrently (#376): serialize relink + holder creation
 # under flock, replace the symlink atomically via rename, and close fd 9 before exec nsenter.
-mkdir -p "$O/x86sim"
+mkdir -p "$O/x86sim/device/data"
 if command -v flock > /dev/null 2>&1; then exec 9> "$C/userns-$ID.lock"; flock 9; fi
 relink() {
 	[ -L "$2" ] && [ "$(readlink "$2")" = "$1" ] && return 0
@@ -48,4 +48,34 @@ if ! p=$(holder); then
 	done
 fi
 exec 9>&-
+# Wave P (E8): optional single-userns OverlayFS golden clone & canonical /var/x86sim/device/data bind-mount.
+# Uses `unshare -m` (private mount namespace inside the SAME single userns — zero nested userns, avoiding
+# Ubuntu 24.04 AppArmor nested-userns & CVE-2023-0386 failures while keeping concurrent devices' canonical
+# bind-mounts completely isolated). Strict no-op unless overlay/canonical env vars are set.
+if [ -n "${X86SIM_OVERLAY_LOWER:-}" ] && [ -n "${X86SIM_OVERLAY_UPPER:-}" ] && [ -n "${X86SIM_OVERLAY_WORK:-}" ] && [ -n "${X86SIM_OVERLAY_MERGED:-}" ]; then
+	exec nsenter --preserve-credentials -t "$p" -U -m -- unshare -m -- sh -e -c '
+		lower=$1 upper=$2 work=$3 merged=$4 ux=$5 canon=$6 canon_dir=$7
+		shift 7
+		mkdir -p "$upper" "$work" "$merged"
+		if ! grep -Fq " $merged " /proc/self/mountinfo 2>/dev/null; then
+			opts="lowerdir=${lower},upperdir=${upper},workdir=${work},index=off,metacopy=off"
+			[ "$ux" = "1" ] && opts="${opts},userxattr"
+			mount -t overlay overlay -o "$opts" "$merged"
+		fi
+		if [ "$canon" = "1" ] && [ -n "$canon_dir" ]; then
+			[ -d "$canon_dir" ] || mkdir -p "$canon_dir"
+			mount --bind "$merged" "$canon_dir"
+		fi
+		exec /opt/x86sim/darling/bin/darling "$@"
+	' sh "$X86SIM_OVERLAY_LOWER" "$X86SIM_OVERLAY_UPPER" "$X86SIM_OVERLAY_WORK" "$X86SIM_OVERLAY_MERGED" "${X86SIM_OVERLAY_USERXATTR:-1}" "${X86SIM_CANONICAL_DATA_MOUNT:-0}" "${X86SIM_CANONICAL_DATA_DIR:-/var/x86sim/device/data}" "$@"
+elif [ "${X86SIM_CANONICAL_DATA_MOUNT:-0}" = "1" ] && [ -n "${X86SIM_DEVICE:-}" ]; then
+	exec nsenter --preserve-credentials -t "$p" -U -m -- unshare -m -- sh -e -c '
+		src=$1 canon_dir=$2
+		shift 2
+		mkdir -p "$src"
+		[ -d "$canon_dir" ] || mkdir -p "$canon_dir"
+		mount --bind "$src" "$canon_dir"
+		exec /opt/x86sim/darling/bin/darling "$@"
+	' sh "$X86SIM_DEVICE/data" "${X86SIM_CANONICAL_DATA_DIR:-/var/x86sim/device/data}" "$@"
+fi
 exec nsenter --preserve-credentials -t "$p" -U -m -- /opt/x86sim/darling/bin/darling "$@"

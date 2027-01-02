@@ -380,19 +380,58 @@ def run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None =
     return res
 
 
-def find_ring_path(x86sim_data: Path, phone: str) -> Path | None:
-    sim_env = x86sim_data / "var" / f"device-a64-{phone}" / "sim.env"
+def resolve_device_dir(x86sim: str, phone: str, x86sim_data: Path) -> Path:
+    """Resolve the live device directory via `x86sim device path <phone>`, falling back to X86SIM_DATA."""
+    res = run([x86sim, "device", "path", phone], timeout=30, check=False)
+    if res.returncode == 0:
+        cand = Path(res.stdout.strip())
+        if cand.is_dir():
+            return cand
+    return x86sim_data / "var" / f"device-a64-{phone}"
+
+
+def resolve_fidelity_mode(dev_dir: Path, sim_base: list[str]) -> tuple[str, str]:
+    """Return `(mode, source)` for the device's fidelity setting.
+
+    Reads `<dev_dir>/fidelity` first; if absent, queries `x86sim --phone <phone> fidelity` directly
+    so Issue #96/#102 checks never silently skip due to a mismatched `X86SIM_DATA` env var.
+    """
+    fidelity_file = dev_dir / "fidelity"
+    if fidelity_file.is_file():
+        val = fidelity_file.read_text(encoding="utf-8", errors="replace").strip().lower()
+        if val:
+            return val, f"file:{fidelity_file}"
+    res = run(sim_base + ["fidelity"], timeout=30, check=False)
+    if res.returncode == 0:
+        tokens = res.stdout.strip().split()
+        if tokens and tokens[0].lower() in ("1x", "fast", "high"):
+            return tokens[0].lower(), "cli:x86sim fidelity"
+    return "", "missing"
+
+
+def find_ring_path(x86sim_data: Path, phone: str, dev_dir: Path | None = None) -> Path | None:
+    sim_env = (dev_dir or (x86sim_data / "var" / f"device-a64-{phone}")) / "sim.env"
     if sim_env.is_file():
         for line in sim_env.read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.startswith("SIMFB_RING="):
-                raw = line.split("=", 1)[1].strip()
-                if raw.startswith("/Volumes/SystemRoot/"):
-                    raw = raw[len("/Volumes/SystemRoot"):]
-                p = Path(raw)
-                if p.is_file():
-                    return p
-    for cand in sorted(Path("/dev/shm").glob(f"*{phone}*simfb*.ring")):
-        return cand
+            for key in ("SIMFB_RING_LINUX=", "SIMFB_RING="):
+                if line.startswith(key):
+                    raw = line.split("=", 1)[1].strip().strip("'\"")
+                    if raw.startswith("/Volumes/SystemRoot/"):
+                        raw = raw[len("/Volumes/SystemRoot"):]
+                    p = Path(raw)
+                    if p.is_file():
+                        return p
+    search_roots = [Path("/dev/shm")]
+    run_user = Path("/run/user")
+    if run_user.is_dir():
+        search_roots.extend(sorted(p for p in run_user.iterdir() if p.is_dir()))
+    for root in search_roots:
+        try:
+            for cand in sorted(root.glob(f"*{phone}*simfb*.ring")):
+                if cand.is_file():
+                    return cand
+        except OSError:
+            continue
     return None
 
 
@@ -400,7 +439,11 @@ def read_ring_stats(ring_path: Path | None) -> dict:
     if not ring_path or not ring_path.is_file():
         return {"error": f"ring missing ({ring_path})"}
     try:
-        raw = ring_path.read_bytes()[:320]
+        # Read only the 320-byte header instead of copying the entire 22-50 MB frame ring into RAM.
+        with ring_path.open("rb") as fp:
+            raw = fp.read(320)
+        if len(raw) < 272:
+            return {"error": f"ring header truncated ({len(raw)} bytes)"}
         magic = raw[0:4].decode("ascii", errors="replace")
         ver, nslots, slot_bytes, w, h, stride = struct.unpack_from("<6I", raw, 4)
         seq = struct.unpack_from("<Q", raw, 32)[0]
@@ -408,6 +451,8 @@ def read_ring_stats(ring_path: Path | None) -> dict:
         want_ns, held = struct.unpack_from("<2Q", raw, 48)
         st = struct.unpack_from("<10Q", raw, 192)
         return {
+            "magic": magic,
+            "ver": ver,
             "size": f"{w}x{h}",
             "seq": seq,
             "latest": latest,
@@ -431,6 +476,9 @@ def analyze_png(path: Path, ref_rgb: bytes | None = None) -> tuple[dict, bytes |
         from PIL import Image
         im = Image.open(path).convert("RGB")
         rgb_bytes = im.tobytes()
+        info["size"] = f"{im.width}x{im.height}"
+        if ref_rgb is not None and len(rgb_bytes) != len(ref_rgb):
+            raise ValueError(f"screenshot byte length changed ({len(rgb_bytes)} != {len(ref_rgb)})")
         step = 16
         r_sum = g_sum = b_sum = cnt = diff_cnt = 0
         for off in range(0, len(rgb_bytes), 3 * step):
@@ -439,12 +487,14 @@ def analyze_png(path: Path, ref_rgb: bytes | None = None) -> tuple[dict, bytes |
             g_sum += g
             b_sum += b
             cnt += 1
-            if ref_rgb is not None and off + 2 < len(ref_rgb):
+            if ref_rgb is not None:
                 if abs(r - ref_rgb[off]) + abs(g - ref_rgb[off + 1]) + abs(b - ref_rgb[off + 2]) > 15:
                     diff_cnt += 1
         info["mean_rgb"] = (round(r_sum / max(1, cnt), 1), round(g_sum / max(1, cnt), 1), round(b_sum / max(1, cnt), 1))
         if ref_rgb is not None:
             info["diff_pct"] = round(100.0 * diff_cnt / max(1, cnt), 2)
+    except ValueError:
+        raise
     except Exception as exc:
         info["pil_note"] = str(exc)
     return info, rgb_bytes
@@ -570,6 +620,7 @@ def run_mode(sim_base: list[str], ring_path: Path | None, bundle_id: str, mode: 
 
     brief = {
         "mode": mode,
+        "note_ax_ok": note_ax_ok,
         "t1a_diff": t1a["png"].get("diff_pct", 0),
         "t1b_diff": t1b["png"].get("diff_pct", 0),
         "t1c_diff": t1c["png"].get("diff_pct", 0),
@@ -648,11 +699,14 @@ def main() -> int:
     sim_base = [args.x86sim, "--phone", args.phone]
     bundle_id = "com.darwinkit.probe.uimenu94"
 
-    # Inspect fidelity & Accessibility plist right after first boot (#96)!
-    dev_dir = x86sim_data / "var" / f"device-a64-{args.phone}"
-    fidelity_mode = (dev_dir / "fidelity").read_text(errors="replace").strip() if (dev_dir / "fidelity").is_file() else ""
+    # Inspect fidelity & Accessibility plist right after first boot (#96 / #102).
+    # Resolve via `x86sim device path <phone>` and `x86sim fidelity` so mismatched X86SIM_DATA or a
+    # missing `fidelity` file can NEVER silently skip Issues #96 and #102 under --assert-pass (BUG-CI-1).
+    dev_dir = resolve_device_dir(args.x86sim, args.phone, x86sim_data)
+    fidelity_mode, fidelity_source = resolve_fidelity_mode(dev_dir, sim_base)
     print("== Initial device UI & Accessibility state ==", flush=True)
-    print("fidelity file:", fidelity_mode or "<missing>", flush=True)
+    print(f"device dir: {dev_dir}", flush=True)
+    print(f"fidelity: {fidelity_mode or '<missing>'} (source={fidelity_source})", flush=True)
     ax_plist = dev_dir / "data" / "Library" / "Preferences" / "com.apple.Accessibility.plist"
     if ax_plist.is_file():
         print("com.apple.Accessibility.plist:", plistlib.loads(ax_plist.read_bytes()), flush=True)
@@ -664,6 +718,11 @@ def main() -> int:
     if ui_res.returncode != 0:
         print("x86sim ui stderr:", ui_res.stderr.strip(), flush=True)
 
+    if args.assert_pass:
+        assert fidelity_mode in ("1x", "fast", "high"), (
+            f"Issues #96/#102 integrity failure: could not determine device fidelity mode at {dev_dir / 'fidelity'} "
+            f"or via `x86sim fidelity` (got {fidelity_mode!r}, source={fidelity_source}); refusing to silently skip #96/#102"
+        )
     if args.assert_pass and fidelity_mode in ("fast", "1x"):
         assert ui_res.returncode == 0, f"Issue #96 check failed: x86sim ui exited {ui_res.returncode}: {ui_res.stderr}"
         ui_map = {}
@@ -720,7 +779,7 @@ def main() -> int:
         print("== Building UIMenuProbe.app ==", flush=True)
         app_path = build_probe_app(args.xtool, tmp)
         run(sim_base + ["install", str(app_path)], timeout=120)
-        ring_path = find_ring_path(x86sim_data, args.phone)
+        ring_path = find_ring_path(x86sim_data, args.phone, dev_dir=dev_dir)
         print(f"Ring path: {ring_path}", flush=True)
 
         modes = ["pv-exact-nosuper", "pv-with-super", "pv-keep-frame", "metal-direct-tap"] if args.ab_sweep else ["pv-exact-nosuper", "metal-direct-tap"]
@@ -742,6 +801,7 @@ def main() -> int:
 
         if args.assert_pass:
             for r in results:
+                assert r.get("note_ax_ok"), f"Issue #94 regression: Note UIAction did not update AX state in {r['mode']}: {r}"
                 menu_diff = max(r["t1b_diff"] or 0.0, r["t1c_diff"] or 0.0)
                 assert menu_diff >= 4.0, f"Issue #94 regression: UIMenu invisible in {r['mode']}: {r}"
                 post_diff = r["t2b_diff"] or 0.0

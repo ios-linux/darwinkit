@@ -10,6 +10,13 @@ APPIMAGE="${2:?Usage: simrootfs.sh <out_dir> <appimage_path> [bzimage_path]}"
 BZIMAGE="${3:-}"
 WORK_DIR="${WORK_DIR:-${RUNNER_TEMP:-/tmp}/darwinkit-simrootfs-build}"
 REPO_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$REPO_ROOT" log -1 --format=%ct 2>/dev/null || echo 1704067200)}"
+export SOURCE_DATE_EPOCH
+ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
+SIMROOTFS_DIET="${SIMROOTFS_DIET:-1}"
+SIMROOTFS_KEEP_XTOOL="${SIMROOTFS_KEEP_XTOOL:-0}"
+SIMROOTFS_MAX_MB="${SIMROOTFS_MAX_MB:-210}"
+SIMROOTFS_ENFORCE_BUDGET="${SIMROOTFS_ENFORCE_BUDGET:-0}"
 
 mkdir -p "$OUT_DIR" "$WORK_DIR"
 OUT_DIR=$(cd "$OUT_DIR" && pwd)
@@ -53,6 +60,98 @@ remaining_suid=$(sudo find "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" ! -type 
 if [[ -n "$remaining_suid" ]]; then
   echo "::error::simrootfs: setuid/setgid bit remained under /opt after stripping: $remaining_suid" >&2
   exit 1
+fi
+
+# Wave P (E18) simrootfs diet (486 MB -> <=210 MB): strip docs, man/info, non-English locales,
+# C/C++ development headers, static archives (*.a), unused LLVM binaries/dev artifacts, Python
+# bytecode/tests, hardware-only standalone DRI drivers, debug sections, and Linux-only xtool
+# (Windows hosts run native xtool.exe from darwinkit-<ver>-windows-x86_64.zip). All required
+# runtime libraries, LLVM tools, and bundled Mesa 26.x Lavapipe are verified AFTER the diet pass.
+if [[ "$SIMROOTFS_DIET" = "1" ]]; then
+  echo "== Applying simrootfs diet (target <= ${SIMROOTFS_MAX_MB} MB)"
+  before_kb=$(sudo du -sk "$ROOTFS" | awk '{print $1}')
+
+  # 1. Remove docs (preserving license/copyright notices), manpages, info, lintian, gdb, completions, i18n, non-en locales.
+  sudo find "$ROOTFS/usr/share/doc" -mindepth 2 ! -name 'copyright*' -delete 2>/dev/null || true
+  sudo rm -rf \
+    "$ROOTFS/usr/share/man/"* \
+    "$ROOTFS/usr/share/info/"* \
+    "$ROOTFS/usr/share/lintian/"* \
+    "$ROOTFS/usr/share/linda/"* \
+    "$ROOTFS/usr/share/gdb/"* \
+    "$ROOTFS/usr/share/bash-completion/"* \
+    "$ROOTFS/usr/share/zsh/"* \
+    "$ROOTFS/usr/share/gtk-doc/"* \
+    "$ROOTFS/usr/share/i18n/"* \
+    "$ROOTFS/usr/lib/firmware/"* \
+    "$ROOTFS/usr/share/bug/"* \
+    "$ROOTFS/usr/share/pixmaps/"* \
+    "$ROOTFS/usr/share/icons/"*
+  if [[ -d "$ROOTFS/usr/share/locale" ]]; then
+    sudo find "$ROOTFS/usr/share/locale" -mindepth 1 -maxdepth 1 \
+      ! -name 'en' ! -name 'en_*' ! -name 'C' ! -name 'C.*' -exec rm -rf {} + 2>/dev/null || true
+  fi
+
+  # 2. Remove C/C++ development headers, static archives (*.a), CMake/pkg-config metadata, and unused LLVM tools.
+  sudo rm -rf \
+    "$ROOTFS/usr/include/"* \
+    "$ROOTFS/usr/lib/llvm-"*/include \
+    "$ROOTFS/usr/lib/llvm-"*/lib/cmake \
+    "$ROOTFS/usr/lib/llvm-"*/share \
+    "$ROOTFS/usr/lib/x86_64-linux-gnu/cmake" \
+    "$ROOTFS/usr/lib/x86_64-linux-gnu/pkgconfig" \
+    "$ROOTFS/usr/share/pkgconfig"
+  # Keep compiler-rt/clang resource headers under /usr/lib/llvm-*/lib/clang/*/include for clang, remove host *.a archives.
+  sudo find "$ROOTFS/usr/lib" "$ROOTFS/lib" -type f -name '*.a' \
+    ! -path '*/lib/clang/*' ! -path '*/gcc/*' -delete 2>/dev/null || true
+  for llvm_bin in "$ROOTFS"/usr/lib/llvm-*/bin; do
+    [[ -d "$llvm_bin" ]] || continue
+    for tool_path in "$llvm_bin"/*; do
+      tname=$(basename "$tool_path")
+      case "$tname" in
+        clang|clang-*|clang++|lld|ld.lld|ld64.lld|wasm-ld|llvm-lipo|llvm-ar|llvm-ranlib|dsymutil|llvm-dsymutil|llvm-dwarfdump|llvm-nm|llvm-objdump|llvm-strip|llvm-symbolizer|llvm-cov|llvm-profdata|llvm-readobj|llvm-readelf|llvm-objcopy|llvm-install-name-tool|llvm-rc|opt|llc)
+          ;;
+        *)
+          sudo rm -f "$tool_path"
+          ;;
+      esac
+    done
+  done
+
+  # 3. Strip Python bytecode caches & unused stdlib test/GUI trees (python3 stdlib remains intact).
+  sudo find "$ROOTFS/usr/lib/python3"* \( -type d -name '__pycache__' -o -name 'test' -o -name 'tests' -o -name 'idlelib' -o -name 'tkinter' -o -name 'ensurepip' -o -name 'turtledemo' \) -exec rm -rf {} + 2>/dev/null || true
+  sudo find "$ROOTFS/usr/lib/python3"* -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/null || true
+
+  # 4. Remove standalone hardware-only DRI drivers unused in WSL2/OpenVMM (only when nlink == 1 so shared megadriver/swrast is never broken).
+  if [[ -d "$ROOTFS/usr/lib/x86_64-linux-gnu/dri" ]]; then
+    for drv in nouveau_dri.so radeonsi_dri.so r300_dri.so r600_dri.so iris_dri.so crocus_dri.so i915_dri.so vmwgfx_dri.so vc4_dri.so v3d_dri.so etnaviv_dri.so freedreno_dri.so lima_dri.so panfrost_dri.so tegra_dri.so zink_dri.so; do
+      p="$ROOTFS/usr/lib/x86_64-linux-gnu/dri/$drv"
+      if [[ -f "$p" && ! -L "$p" ]] && [[ "$(stat -c %h "$p" 2>/dev/null || echo 2)" = "1" ]]; then
+        sudo rm -f "$p"
+      fi
+    done
+  fi
+
+  # 5. Strip debug sections from Linux ELF binaries/shared libraries (--strip-debug preserves .symtab/.dynsym).
+  if command -v strip >/dev/null 2>&1; then
+    sudo find "$ROOTFS/usr/lib" "$ROOTFS/usr/bin" "$ROOTFS/lib" -type f \( -name '*.so*' -o -perm /111 \) 2>/dev/null | while IFS= read -r elf; do
+      [[ -L "$elf" ]] && continue
+      [[ "$(od -An -tx1 -N4 "$elf" 2>/dev/null | tr -d ' \n')" = "7f454c46" ]] || continue
+      sudo strip --strip-debug "$elf" 2>/dev/null || true
+    done
+  fi
+
+  # 6. Trim Linux-only xtool Swift runtime & opt-in diagnostic shims inside /opt/darwinkit when not requested.
+  if [[ "$SIMROOTFS_KEEP_XTOOL" != "1" ]]; then
+    sudo rm -rf "$ROOTFS/opt/darwinkit/usr/share/x86sim/xtool"
+  fi
+  sudo rm -rf \
+    "$ROOTFS/opt/darwinkit/usr/share/x86sim/payload/host/simshim/diag/arm64" \
+    "$ROOTFS/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/src"
+  sudo find "$ROOTFS/opt/darwinkit" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+
+  after_kb=$(sudo du -sk "$ROOTFS" | awk '{print $1}')
+  echo "== simrootfs diet: $((before_kb / 1024)) MB -> $((after_kb / 1024)) MB uncompressed"
 fi
 
 # Ensure unversioned LLVM cross & DWARF/symbol tool symlinks (darwinkit#43).
@@ -284,11 +383,21 @@ if [[ -n "$bad" ]]; then
 fi
 
 ARCHIVE="$OUT_DIR/darwinkit-simrootfs-${VERSION}-x86_64.tar.zst"
-TAR_GZ="$OUT_DIR/darwinkit-simrootfs-${VERSION}-x86_64.tar.gz"
-echo "== Packing $ARCHIVE (and WSL2-compatible .tar.gz)"
-# Use plain GNU tar + zstd for compact distribution; Windows `wsl --import` supports .tar / .tar.gz natively
-# and `x86sim.exe` decompresses .tar.zst on the fly into `wsl --import -`!
-sudo tar --numeric-owner -C "$ROOTFS" -cf - . | zstd -T0 -12 -o "$ARCHIVE"
+echo "== Packing $ARCHIVE (zstd -${ZSTD_LEVEL}, SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH})"
+# Plain deterministic GNU tar + zstd for compact distribution; `x86sim.exe` decompresses .tar.zst on the fly into `wsl --import -`.
+sudo tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --numeric-owner -C "$ROOTFS" -cf - . \
+  | zstd -T0 -"${ZSTD_LEVEL}" -f -o "$ARCHIVE"
 (cd "$OUT_DIR" && sha256sum "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256")
+size_bytes=$(stat -c %s "$ARCHIVE")
+size_mb=$(( (size_bytes + 1048575) / 1048576 ))
+echo "== simrootfs archive size: ${size_mb} MB (${size_bytes} bytes; target <= ${SIMROOTFS_MAX_MB} MB)"
+if [[ "$size_mb" -gt "$SIMROOTFS_MAX_MB" ]]; then
+  if [[ "$SIMROOTFS_ENFORCE_BUDGET" = "1" ]]; then
+    echo "::error::simrootfs exceeded ${SIMROOTFS_MAX_MB} MB diet budget (${size_mb} MB)" >&2
+    exit 1
+  else
+    echo "::warning::simrootfs (${size_mb} MB) exceeded target diet budget (${SIMROOTFS_MAX_MB} MB)" >&2
+  fi
+fi
 ls -lh "$ARCHIVE"
 cat "${ARCHIVE}.sha256"

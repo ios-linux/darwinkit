@@ -4,12 +4,28 @@
 //! AppRun copies its payload into the data dir once per version, so phones and data carry over.
 //! Uses curl (a required program, see setup::checks) so the launcher needs no HTTP or TLS crates.
 use anyhow::{bail, Context, Result};
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub const REPO: &str = "ios-linux/darwinkit";
+
+/// Validates that a GitHub release download URL belongs strictly to `https://github.com/ios-linux/darwinkit/`.
+pub fn validate_release_url(url: &str) -> Result<&str> {
+    let prefix = format!("https://github.com/{REPO}/");
+    anyhow::ensure!(
+        url.starts_with(&prefix) && !url.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "refusing release URL outside {prefix}: {url:?}"
+    );
+    Ok(url)
+}
+
+/// Validates a 64-character lowercase hex SHA-256 digest.
+fn is_valid_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 /// Validates that a GitHub release asset name is a single safe AppImage filename (no path separators,
 /// no `..`, no hidden leading dot, ASCII safe characters only).
@@ -32,7 +48,7 @@ pub fn validate_asset_name(name: &str) -> Result<&str> {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Release {
-    /// "v0.1.0-pre4"
+    /// "v1.2.7"
     pub tag: String,
     pub url: String,
     pub prerelease: bool,
@@ -41,6 +57,117 @@ pub struct Release {
     pub asset_url: String,
     pub asset_size: u64,
     pub sums_url: Option<String>,
+    /// atomic `release-manifest.json` asset URL (Wave P / E18)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_url: Option<String>,
+    /// `.zsync` delta control file URL for compact incremental AppImage updates
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zsync_url: Option<String>,
+    /// Expected SHA-256 digest if already resolved from `release-manifest.json`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_sha256: Option<String>,
+}
+
+/// Atomic `release-manifest.json` (schema v1) emitted by `engine/build/release/release-manifest.py`.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct ReleaseManifest {
+    pub schema_version: u32,
+    pub repo: String,
+    pub tag: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub artifacts: BTreeMap<String, ManifestArtifact>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct ManifestArtifact {
+    pub filename: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub kind: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub url: String,
+    #[serde(default)]
+    pub zsync_url: Option<String>,
+}
+
+/// Parsed `.zsync` delta header metadata (`Filename`, `Length`, `Blocksize`, `SHA-1`, `URL`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ZsyncMeta {
+    pub filename: String,
+    pub length: u64,
+    pub blocksize: u64,
+    pub sha1: Option<String>,
+    pub url: Option<String>,
+}
+
+/// Parses the ASCII header lines at the top of a `.zsync` control file (before the blank line
+/// separating headers from binary rolling-checksum blocks).
+pub fn parse_zsync_meta(header: &str) -> Option<ZsyncMeta> {
+    let mut filename = None;
+    let mut length = None;
+    let mut blocksize = None;
+    let mut sha1 = None;
+    let mut url = None;
+    for line in header.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            break;
+        }
+        let Some((k, v)) = trimmed.split_once(':') else { continue };
+        let val = v.trim();
+        match k.trim() {
+            "Filename" => filename = Some(val.to_string()),
+            "Length" => length = val.parse::<u64>().ok(),
+            "Blocksize" => blocksize = val.parse::<u64>().ok(),
+            "SHA-1" => sha1 = Some(val.to_string()),
+            "URL" => url = Some(val.to_string()),
+            _ => {}
+        }
+    }
+    Some(ZsyncMeta {
+        filename: filename?,
+        length: length?,
+        blocksize: blocksize?,
+        sha1,
+        url,
+    })
+}
+
+/// Extracts and validates the expected SHA-256 for `asset_name` from a `release-manifest.json` payload,
+/// strictly verifying `manifest.repo == REPO` (`ios-linux/darwinkit`) and schema version.
+pub fn verify_manifest_sha256(manifest_json: &str, asset_name: &str) -> Result<(String, Option<u64>, Option<String>)> {
+    let m: ReleaseManifest = serde_json::from_str(manifest_json).context("parsing release-manifest.json")?;
+    anyhow::ensure!(m.schema_version == 1, "unsupported release-manifest schema_version {}", m.schema_version);
+    anyhow::ensure!(m.repo == REPO, "release-manifest repo {:?} does not match {REPO:?}", m.repo);
+    let art = m
+        .artifacts
+        .values()
+        .find(|a| a.filename == asset_name)
+        .with_context(|| format!("release-manifest.json does not list {asset_name:?}"))?;
+    let sha = art.sha256.trim().to_ascii_lowercase();
+    anyhow::ensure!(is_valid_sha256(&sha), "invalid sha256 in release-manifest.json: {sha:?}");
+    validate_release_url(&art.url)?;
+    if let Some(z) = &art.zsync_url {
+        validate_release_url(z)?;
+    }
+    Ok((sha, Some(art.size_bytes), art.zsync_url.clone()))
+}
+
+/// Extracts the expected SHA-256 for `asset_name` from a `SHA256SUMS` file.
+pub fn parse_sha256sums(sums_text: &str, asset_name: &str) -> Result<String> {
+    let want = sums_text
+        .lines()
+        .find_map(|l| {
+            let (h, n) = l.split_once("  ").or_else(|| l.split_once(" *"))?;
+            (n.trim() == asset_name).then(|| h.trim().to_ascii_lowercase())
+        })
+        .with_context(|| format!("SHA256SUMS doesn't list {asset_name:?}"))?;
+    anyhow::ensure!(is_valid_sha256(&want), "malformed SHA-256 in SHA256SUMS for {asset_name:?}");
+    Ok(want)
 }
 
 /// The running AppImage file ($APPIMAGE, set by the AppImage runtime); None in a checkout.
@@ -103,15 +230,22 @@ pub fn latest(channel: &str) -> Result<Option<Release>> {
         let Some(k) = version_key(&tag) else { continue };
         let assets = r["assets"].as_array().map(Vec::as_slice).unwrap_or_default();
         let Some(a) = assets.iter().find(|a| a["name"].as_str().is_some_and(|n| validate_asset_name(n).is_ok())) else { continue };
+        let asset_name = a["name"].as_str().unwrap_or("").to_string();
         let sums = assets.iter().find(|a| a["name"] == "SHA256SUMS").and_then(|a| a["browser_download_url"].as_str()).map(String::from);
+        let manifest_url = assets.iter().find(|a| a["name"] == "release-manifest.json").and_then(|a| a["browser_download_url"].as_str()).map(String::from);
+        let zsync_name = format!("{asset_name}.zsync");
+        let zsync_url = assets.iter().find(|a| a["name"].as_str() == Some(zsync_name.as_str())).and_then(|a| a["browser_download_url"].as_str()).map(String::from);
         let rel = Release {
             tag,
             url: r["html_url"].as_str().unwrap_or("").into(),
             prerelease: r["prerelease"].as_bool().unwrap_or(false),
-            asset_name: a["name"].as_str().unwrap_or("").into(),
+            asset_name,
             asset_url: a["browser_download_url"].as_str().unwrap_or("").into(),
             asset_size: a["size"].as_u64().unwrap_or(0),
             sums_url: sums,
+            manifest_url,
+            zsync_url,
+            asset_sha256: None,
         };
         if best.as_ref().is_none_or(|b| k > b.1) {
             best = Some((rel, k));
@@ -128,52 +262,118 @@ pub fn check(channel: &str) -> Result<Option<Release>> {
     Ok(latest(channel)?.filter(|r| version_key(&r.tag).is_some_and(|k| k > ck)))
 }
 
-/// Downloads the release's AppImage next to `target`, checks its sha256 and renames it over `target`. `done` gets the
-/// bytes written so far (for progress). Returns the installed path.
+fn curl_text(url: &str) -> Result<String> {
+    validate_release_url(url)?;
+    let out = Command::new("curl")
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--max-time", "30", "-H", "User-Agent: x86sim-launcher", url])
+        .stdin(Stdio::null())
+        .output()
+        .context("running curl")?;
+    anyhow::ensure!(out.status.success(), "couldn't fetch {url}");
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Attempts an incremental `.zsync` delta download seeded from `target` into `part` when `zsync`
+/// is installed on PATH. Returns `true` only if `zsync` succeeded and produced a non-empty `part`.
+fn try_zsync_download(zsync_url: &str, seed_target: &Path, part: &Path) -> bool {
+    if !seed_target.is_file() || validate_release_url(zsync_url).is_err() {
+        return false;
+    }
+    let status = Command::new("zsync")
+        .arg("-i")
+        .arg(seed_target)
+        .arg("-o")
+        .arg(part)
+        .arg(zsync_url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match status {
+        Ok(s) if s.success() && std::fs::metadata(part).is_ok_and(|m| m.len() > 0) => true,
+        _ => {
+            let _ = std::fs::remove_file(part);
+            false
+        }
+    }
+}
+
+/// Downloads the release's AppImage next to `target` (using `.zsync` delta when available, with
+/// automatic `curl` fallback), verifies its SHA-256 against `SHA256SUMS` and `release-manifest.json`,
+/// and atomically renames it over `target`. `done` gets the bytes written so far (for progress).
 pub fn install(rel: &Release, target: &Path, done: Arc<AtomicU64>) -> Result<PathBuf> {
     let asset_name = validate_asset_name(&rel.asset_name)?;
-    anyhow::ensure!(rel.asset_url.starts_with("https://"), "refusing non-HTTPS release asset URL: {:?}", rel.asset_url);
-    let sums_url = rel.sums_url.as_deref().context("the release has no SHA256SUMS")?;
-    anyhow::ensure!(sums_url.starts_with("https://"), "refusing non-HTTPS SHA256SUMS URL: {sums_url:?}");
+    validate_release_url(&rel.asset_url)?;
+    anyhow::ensure!(
+        rel.sums_url.is_some() || rel.manifest_url.is_some(),
+        "the release has neither SHA256SUMS nor release-manifest.json"
+    );
+    if let Some(sums_url) = rel.sums_url.as_deref() {
+        validate_release_url(sums_url)?;
+    }
+    if let Some(manifest_url) = rel.manifest_url.as_deref() {
+        validate_release_url(manifest_url)?;
+    }
     let dir = target.parent().context("AppImage path has no folder")?;
     let part = dir.join(format!(".{asset_name}.part"));
     let _ = std::fs::remove_file(&part);
-    let mut child = Command::new("curl")
-        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-H", "User-Agent: x86sim-launcher", "-o"])
-        .arg(&part)
-        .arg(&rel.asset_url)
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("running curl")?;
-    let stderr_handle = child.stderr.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut e = String::new();
-            let _ = std::io::Read::read_to_string(&mut s, &mut e);
-            e
-        })
-    });
-    let status = loop {
-        if let Some(s) = child.try_wait()? {
-            break s;
+
+    let used_zsync = rel
+        .zsync_url
+        .as_deref()
+        .is_some_and(|z| try_zsync_download(z, target, &part));
+    if !used_zsync {
+        let mut child = Command::new("curl")
+            .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-H", "User-Agent: x86sim-launcher", "-o"])
+            .arg(&part)
+            .arg(&rel.asset_url)
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("running curl")?;
+        let stderr_handle = child.stderr.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut e = String::new();
+                let _ = std::io::Read::read_to_string(&mut s, &mut e);
+                e
+            })
+        });
+        let status = loop {
+            if let Some(s) = child.try_wait()? {
+                break s;
+            }
+            done.store(std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        };
+        let stderr_text = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+        if !status.success() {
+            let _ = std::fs::remove_file(&part);
+            bail!("download failed: {}", stderr_text.trim());
         }
-        done.store(std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    };
-    let stderr_text = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-    if !status.success() {
-        let _ = std::fs::remove_file(&part);
-        bail!("download failed: {}", stderr_text.trim());
     }
     done.store(std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
-    // checksum (the release's SHA256SUMS); refuse an AppImage that doesn't match or can't be checked
+    // Cryptographic verification: verify SHA-256 against SHA256SUMS and/or release-manifest.json
+    // (cross-checking both when both are published; refuse any mismatch).
     let check = (|| -> Result<()> {
-        let out = Command::new("curl").args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--max-time", "30", sums_url]).stdin(Stdio::null()).output()?;
-        anyhow::ensure!(out.status.success(), "couldn't fetch SHA256SUMS");
-        let sums = String::from_utf8_lossy(&out.stdout);
-        let want = sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| n.trim() == asset_name).map(|(h, _)| h.to_string())).context("SHA256SUMS doesn't list the AppImage")?;
         let got = crate::ocr::sha256_file(&part)?;
-        anyhow::ensure!(got == want, "checksum mismatch (got {got}, expected {want})");
+        let mut verified_any = false;
+        if let Some(sums_url) = rel.sums_url.as_deref() {
+            let sums = curl_text(sums_url)?;
+            let want = parse_sha256sums(&sums, asset_name)?;
+            anyhow::ensure!(got == want, "SHA256SUMS mismatch (got {got}, expected {want})");
+            verified_any = true;
+        }
+        if let Some(manifest_url) = rel.manifest_url.as_deref() {
+            let mtxt = curl_text(manifest_url)?;
+            let (want, want_size, _) = verify_manifest_sha256(&mtxt, asset_name)?;
+            anyhow::ensure!(got == want, "release-manifest.json checksum mismatch (got {got}, expected {want})");
+            if let Some(sz) = want_size {
+                let got_sz = std::fs::metadata(&part)?.len();
+                anyhow::ensure!(got_sz == sz, "release-manifest.json size mismatch (got {got_sz}, expected {sz})");
+            }
+            verified_any = true;
+        }
+        anyhow::ensure!(verified_any, "no checksum source verified");
         Ok(())
     })();
     if let Err(e) = check {
@@ -241,8 +441,59 @@ mod tests {
             asset_url: "https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/pwn".into(),
             asset_size: 10,
             sums_url: Some("https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/SHA256SUMS".into()),
+            manifest_url: None,
+            zsync_url: None,
+            asset_sha256: None,
         };
         let err = install(&bad_rel, Path::new("/tmp/darwinkit.AppImage"), Arc::new(AtomicU64::new(0))).unwrap_err();
         assert!(err.to_string().contains("unsafe release asset name"), "{err:#}");
+    }
+
+    #[test]
+    fn release_url_manifest_and_zsync_parsing() {
+        assert!(validate_release_url("https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/darwinkit-1.2.7-x86_64.AppImage").is_ok());
+        assert!(validate_release_url("https://github.com/x86sim/x86sim/releases/download/v1.2.7/x86sim.AppImage").is_err());
+        assert!(validate_release_url("http://github.com/ios-linux/darwinkit/releases/download/v1.2.7/a").is_err());
+
+        let sha = "a".repeat(64);
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "repo": "ios-linux/darwinkit",
+            "tag": "v1.2.7",
+            "version": "1.2.7",
+            "artifacts": {
+                "linux-x86_64-appimage": {
+                    "filename": "darwinkit-1.2.7-x86_64.AppImage",
+                    "platform": "linux-x86_64",
+                    "kind": "appimage",
+                    "size_bytes": 12345678,
+                    "sha256": sha,
+                    "url": "https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/darwinkit-1.2.7-x86_64.AppImage",
+                    "zsync_url": "https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/darwinkit-1.2.7-x86_64.AppImage.zsync"
+                }
+            }
+        })
+        .to_string();
+        let (got_sha, got_sz, got_zsync) = verify_manifest_sha256(&manifest, "darwinkit-1.2.7-x86_64.AppImage").unwrap();
+        assert_eq!(got_sha, sha);
+        assert_eq!(got_sz, Some(12345678));
+        assert!(got_zsync.unwrap().ends_with(".zsync"));
+
+        // Foreign repo manifest must be rejected cleanly.
+        let evil_manifest = manifest.replace("ios-linux/darwinkit", "evil/darwinkit");
+        assert!(verify_manifest_sha256(&evil_manifest, "darwinkit-1.2.7-x86_64.AppImage").is_err());
+
+        // SHA256SUMS parsing handles both text (`  `) and binary (` *`) modes.
+        let sums = format!("{sha}  darwinkit-1.2.7-x86_64.AppImage\n");
+        assert_eq!(parse_sha256sums(&sums, "darwinkit-1.2.7-x86_64.AppImage").unwrap(), sha);
+        assert!(parse_sha256sums(&sums, "missing.AppImage").is_err());
+
+        // .zsync header parser extracts delta metadata cleanly.
+        let zhdr = "zsync: 0.6.2\nFilename: darwinkit-1.2.7-x86_64.AppImage\nBlocksize: 131072\nLength: 131072000\nHash-Lengths: 2,2,5\nURL: darwinkit-1.2.7-x86_64.AppImage\nSHA-1: 0123456789abcdef0123456789abcdef01234567\n\nBINARY";
+        let meta = parse_zsync_meta(zhdr).unwrap();
+        assert_eq!(meta.filename, "darwinkit-1.2.7-x86_64.AppImage");
+        assert_eq!(meta.blocksize, 131072);
+        assert_eq!(meta.length, 131072000);
+        assert_eq!(meta.sha1.as_deref(), Some("0123456789abcdef0123456789abcdef01234567"));
     }
 }

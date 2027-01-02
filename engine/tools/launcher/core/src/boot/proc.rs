@@ -74,8 +74,22 @@ pub fn pidfile(path: &Path) -> Option<u32> {
 }
 
 pub fn kill(pid: u32, sig: i32) {
-    // SAFETY: plain libc call
-    unsafe { libc::kill(pid as i32, sig) };
+    if pid == 0 || pid > i32::MAX as u32 {
+        return;
+    }
+    // SAFETY: plain libc call on positive pid
+    unsafe { libc::kill(pid as libc::pid_t, sig) };
+}
+
+/// Signals an entire process group (`-pgid`) for `setsid`-spawned services so child helpers
+/// (`pw-cat`, `parec`, `ssh`) are never orphaned. Strictly guards `pgid > 1 && pgid <= i32::MAX`
+/// so `kill(-1, ...)` can never be issued.
+pub fn kill_group(pgid: u32, sig: i32) {
+    if pgid <= 1 || pgid > i32::MAX as u32 {
+        return;
+    }
+    // SAFETY: pgid is strictly in 2..=i32::MAX, so -(pgid as pid_t) targets only that process group.
+    unsafe { libc::kill(-(pgid as libc::pid_t), sig) };
 }
 
 /// Ends the process of `pidfile` if it still runs `comm`; the pidfile goes either way
