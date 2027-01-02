@@ -154,12 +154,17 @@ impl Generator {
     }
 }
 
-/// The INFOPLIST_KEY_* settings as plist keys (layers are highest-precedence first, so iterate in reverse)
+/// The INFOPLIST_KEY_* settings as plist keys (resolved via highest-precedence layer with `$(inherited)` expansion)
 fn generated_keys(layers: &[Layer]) -> Dictionary {
     let mut g = Dictionary::new();
-    for (k, v) in layers.iter().rev().flatten() {
+    let mut seen = std::collections::HashSet::new();
+    for (k, _) in layers.iter().flatten() {
         let Some(key) = k.strip_prefix("INFOPLIST_KEY_").filter(|_| !k.contains("[sdk=")) else { continue };
-        let v = expand(v, layers);
+        if !seen.insert(k.as_str()) {
+            continue;
+        }
+        let Some(raw) = setting(layers, k) else { continue };
+        let v = expand(&raw, layers);
         if key.starts_with("UISupportedInterfaceOrientations") {
             let name = if key.ends_with("_iPad") { "UISupportedInterfaceOrientations~ipad" } else { "UISupportedInterfaceOrientations" };
             g.insert(name.into(), Value::Array(v.split_whitespace().map(|s| Value::String(s.into())).collect()));

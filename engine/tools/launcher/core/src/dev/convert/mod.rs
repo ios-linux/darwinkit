@@ -824,11 +824,14 @@ impl Generator {
             // what Xcode's approachable concurrency turns on (PackageDescription has no enableApproachableConcurrency)
             upcoming.extend(["NonisolatedNonsendingByDefault".into(), "InferIsolatedConformances".into()]);
         }
-        for (k, val) in layers.iter().flatten() {
-            if let Some(f) = k.strip_prefix("SWIFT_UPCOMING_FEATURE_").filter(|_| val == "YES" && !k.contains("[sdk=")) {
-                if !upcoming.iter().any(|u| u == f) {
-                    upcoming.push(f.into());
-                }
+        let mut seen_upcoming = std::collections::HashSet::new();
+        for (k, _) in layers.iter().flatten() {
+            let Some(f) = k.strip_prefix("SWIFT_UPCOMING_FEATURE_").filter(|_| !k.contains("[sdk=")) else { continue };
+            if !seen_upcoming.insert(k.as_str()) {
+                continue;
+            }
+            if setting(layers, k).as_deref() == Some("YES") && !upcoming.iter().any(|u| u == f) {
+                upcoming.push(f.into());
             }
         }
         out.extend(upcoming.iter().map(|f| format!(".enableUpcomingFeature({})", sw_sy(f))));
@@ -1066,7 +1069,10 @@ mod precedence_tests {
                 BAR = proj_bs;
                 BAZ = proj_bs;
                 INFOPLIST_KEY_CFBundleDisplayName = "Proj Name";
-                INFOPLIST_KEY_UILaunchScreen_Generation = NO;
+                INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+                INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait";
+                SWIFT_UPCOMING_FEATURE_ExistentialAny = YES;
+                SWIFT_UPCOMING_FEATURE_ConciseMagicFile = YES;
                 GENERATE_INFOPLIST_FILE = YES;
             };
             name = Release;
@@ -1077,6 +1083,9 @@ mod precedence_tests {
             buildSettings = {
                 FOO = target_bs;
                 INFOPLIST_KEY_CFBundleDisplayName = "Target Name";
+                INFOPLIST_KEY_UILaunchScreen_Generation = NO;
+                INFOPLIST_KEY_UISupportedInterfaceOrientations = "$(inherited) UIInterfaceOrientationLandscapeLeft";
+                SWIFT_UPCOMING_FEATURE_ExistentialAny = NO;
                 PRODUCT_NAME = "CustomProd";
             };
             name = Release;
@@ -1110,7 +1119,15 @@ mod precedence_tests {
         let info = g.target_infoplan(&layers, "PrecApp", Some("en"), false).unwrap().unwrap();
         assert_eq!(info.get("CFBundleDisplayName").and_then(Value::as_string), Some("Target Name"));
         assert!(info.get("UILaunchScreen_Generation").is_none());
-        assert!(info.get("UILaunchScreen").is_none());
+        assert!(info.get("UILaunchScreen").is_none(), "Target UILaunchScreen_Generation=NO must override Project YES");
+        assert_eq!(
+            info.get("UISupportedInterfaceOrientations"),
+            Some(&Value::Array(vec!["UIInterfaceOrientationPortrait".into(), "UIInterfaceOrientationLandscapeLeft".into()])),
+            "INFOPLIST_KEY_* must expand $(inherited) from lower layers"
+        );
+        let swift = g.swift_settings(&layers);
+        assert!(swift.iter().any(|s| s == ".enableUpcomingFeature(\"ConciseMagicFile\")"), "expected inherited upcoming feature: {swift:?}");
+        assert!(!swift.iter().any(|s| s.contains("ExistentialAny")), "Target SWIFT_UPCOMING_FEATURE_*=NO must override Project YES: {swift:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
