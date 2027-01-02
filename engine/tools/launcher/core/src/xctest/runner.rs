@@ -531,6 +531,32 @@ fn wait_ide_authorized(ide: &Ide, alive: &dyn Fn() -> Result<bool>, max_wait: Du
 /// Canonical OverlayFS data mount path shared with the device clone runtime (Seam C).
 pub const CANONICAL_DEVICE_DATA_MOUNT: &str = "/var/x86sim/device/data";
 
+/// Canonical userns fallback OverlayFS data mount path shared with M3 `boot::overlay` (Seam C).
+pub const CANONICAL_DATA_MOUNT_USERNS_FALLBACK: &str = "/opt/x86sim/device/data";
+
+/// Simulator daemons whose in-memory caches must be flushed on per-class state reset (aligned with
+/// M3 `boot::overlay::LIVE_DAEMONS_NEEDING_FLUSH`).
+pub const LIVE_DAEMONS_NEEDING_FLUSH: &[&str] = &[
+    "cfprefsd",
+    "securityd",
+    "lsd",
+    "containermanagerd",
+];
+
+/// On-disk metadata persisted by M3 `boot::overlay` at `<dev>/overlay/meta.json` (Seam C).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OverlayMeta {
+    pub lowerdir: PathBuf,
+    pub upperdir: PathBuf,
+    pub workdir: PathBuf,
+    pub merged: PathBuf,
+    pub canonical_mount: PathBuf,
+    #[serde(default)]
+    pub userxattr: bool,
+    #[serde(default)]
+    pub created_at_epoch: u64,
+}
+
 /// System preference domains preserved during per-class resets so SpringBoard/UIKit/Accessibility
 /// remain healthy across test classes.
 const PRESERVED_SYSTEM_PREFS: [&str; 5] = [
@@ -541,41 +567,85 @@ const PRESERVED_SYSTEM_PREFS: [&str; 5] = [
     "com.apple.Preferences.plist",
 ];
 
-/// Configuration for per-class OverlayFS state reset and `cfprefsd`/Keychain flush (Seam C).
+/// Configuration for per-class OverlayFS state reset and daemon cache flush (Seam C).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClassResetConfig {
     /// Device mutable data directory on the host (`<dev>/data`) or canonical mount target.
     pub data_root: PathBuf,
-    /// Canonical in-namespace mount target (`/var/x86sim/device/data`).
+    /// Canonical in-namespace mount target (`/var/x86sim/device/data` or userns fallback `/opt/x86sim/device/data`).
     pub canonical_mount: PathBuf,
     /// Read-only M3 golden clone OverlayFS lowerdir (NEVER mutated by per-class reset!).
     pub overlay_lower: Option<PathBuf>,
-    /// Isolated writable per-class OverlayFS upperdir (cleared & recreated on reset).
+    /// Isolated writable per-class OverlayFS upperdir (cleared & recreated ONLY when unmounted).
     pub overlay_upper: Option<PathBuf>,
-    /// Isolated writable per-class OverlayFS workdir (cleared & recreated on reset).
+    /// Isolated writable per-class OverlayFS workdir (cleared & recreated ONLY when unmounted).
     pub overlay_work: Option<PathBuf>,
+    /// Active OverlayFS merged mountpoint (`meta.json` `merged` or `canonical_mount`).
+    pub overlay_merged: Option<PathBuf>,
+    /// Whether the OverlayFS mount uses `userxattr` (unprivileged userns mode).
+    pub overlay_userxattr: bool,
+    /// Whether `reset_between_classes` may attempt to unmount an active OverlayFS mount before
+    /// wiping `upperdir`/`workdir`. Defaults to `false` so live booted SpringBoard mounts are
+    /// scrubbed safely through `merged` instead of corrupting mounted OverlayFS inodes.
+    pub unmount_for_full_reset: bool,
     pub flush_cfprefsd: bool,
     pub flush_keychain: bool,
+    pub flush_lsd: bool,
+    pub flush_containermanagerd: bool,
     pub preserve_system_prefs: bool,
 }
 
 impl ClassResetConfig {
-    /// Derives a safe [`ClassResetConfig`] for a simulator device directory without colliding with
-    /// M3's read-only OverlayFS golden clone layer (`overlay/lower`).
+    /// Derives a safe [`ClassResetConfig`] for a simulator device directory aligned with M3
+    /// `boot::overlay`: reads `<dev>/overlay/meta.json` when present (supporting external golden
+    /// `lowerdir` and `/opt/x86sim/device/data` userns fallback) and falls back cleanly to legacy
+    /// `<dev>/overlay/{lower,class-upper,class-work}` layouts.
     pub fn for_device(dev: &Path) -> Self {
         let data_root = dev.join("data");
+        let meta_path = dev.join("overlay/meta.json");
+        if let Ok(raw) = std::fs::read_to_string(&meta_path) {
+            if let Ok(meta) = serde_json::from_str::<OverlayMeta>(&raw) {
+                return Self {
+                    data_root,
+                    canonical_mount: meta.canonical_mount,
+                    overlay_lower: Some(meta.lowerdir),
+                    overlay_upper: Some(meta.upperdir),
+                    overlay_work: Some(meta.workdir),
+                    overlay_merged: Some(meta.merged),
+                    overlay_userxattr: meta.userxattr,
+                    unmount_for_full_reset: false,
+                    flush_cfprefsd: true,
+                    flush_keychain: true,
+                    flush_lsd: true,
+                    flush_containermanagerd: true,
+                    preserve_system_prefs: true,
+                };
+            }
+        }
         let lower = dev.join("overlay/lower");
         let upper = dev.join("overlay/class-upper");
         let work = dev.join("overlay/class-work");
         let has_class_overlay = lower.is_dir() && upper.is_dir() && work.is_dir();
+        let canonical_mount = if Path::new(CANONICAL_DEVICE_DATA_MOUNT).is_dir() {
+            PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT)
+        } else if Path::new(CANONICAL_DATA_MOUNT_USERNS_FALLBACK).is_dir() {
+            PathBuf::from(CANONICAL_DATA_MOUNT_USERNS_FALLBACK)
+        } else {
+            PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT)
+        };
         Self {
             data_root,
-            canonical_mount: PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT),
+            canonical_mount,
             overlay_lower: has_class_overlay.then_some(lower),
             overlay_upper: has_class_overlay.then_some(upper),
             overlay_work: has_class_overlay.then_some(work),
+            overlay_merged: None,
+            overlay_userxattr: false,
+            unmount_for_full_reset: false,
             flush_cfprefsd: true,
             flush_keychain: true,
+            flush_lsd: true,
+            flush_containermanagerd: true,
             preserve_system_prefs: true,
         }
     }
@@ -585,61 +655,210 @@ impl ClassResetConfig {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClassResetReport {
     pub mode: String,
+    pub overlay_unmounted: bool,
     pub overlay_remounted: bool,
+    pub flushed_daemons: Vec<String>,
     pub cfprefsd_flushed: bool,
     pub keychain_flushed: bool,
+    pub lsd_flushed: bool,
+    pub containermanagerd_flushed: bool,
     pub removed_files: usize,
     pub removed_dirs: usize,
 }
 
-/// Platform hooks for daemon cache flushing (`cfprefsd`, `securityd`) and OverlayFS remounting.
+/// Platform hooks for daemon cache flushing (`cfprefsd`, `securityd`, `lsd`, `containermanagerd`)
+/// and safe OverlayFS unmount/remount checks (Seam C).
 pub trait ClassResetDriver {
     fn flush_daemon(&self, daemon: &str) -> Result<bool>;
-    fn remount_overlay(&self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<bool>;
+    fn is_mounted(&self, target: &Path) -> bool;
+    fn unmount_overlay(&self, target: &Path) -> Result<bool>;
+    fn remount_overlay(
+        &self,
+        lower: &Path,
+        upper: &Path,
+        work: &Path,
+        target: &Path,
+        userxattr: bool,
+    ) -> Result<bool>;
 }
 
-/// Live simulator driver that restarts `cfprefsd`/`securityd` in the device and remounts an
-/// isolated per-class OverlayFS layer when active.
+/// Checks `/proc/self/mountinfo` text to determine whether `target` is currently an active
+/// `overlay` mount (matching M3 `boot::overlay::is_mounted_in_mountinfo`).
+pub fn is_overlay_mounted_in_mountinfo(mountinfo: &str, target: &Path) -> bool {
+    let want = target.to_string_lossy();
+    let want = want.trim_end_matches('/');
+    let want = if want.is_empty() { "/" } else { want };
+    for line in mountinfo.lines() {
+        let Some((left, right)) = line.split_once(" - ") else { continue };
+        let Some(mp) = left.split(' ').nth(4) else { continue };
+        let unescaped = mp
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\134", "\\");
+        let norm = unescaped.trim_end_matches('/');
+        let norm = if norm.is_empty() { "/" } else { norm };
+        if norm != want {
+            continue;
+        }
+        if right.split(' ').next() == Some("overlay") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Maps short simulator daemon names from [`LIVE_DAEMONS_NEEDING_FLUSH`] to launchd `system/` job labels.
+fn launchd_labels_for_daemon(daemon: &str) -> &'static [&'static str] {
+    match daemon {
+        "cfprefsd" | "com.apple.cfprefsd.xpc.agent" => {
+            &["com.apple.cfprefsd.xpc.agent", "com.apple.cfprefsd.xpc.daemon"]
+        }
+        "securityd" | "com.apple.securityd" => &["com.apple.securityd"],
+        "lsd" | "com.apple.lsd" => &["com.apple.lsd"],
+        "containermanagerd" | "com.apple.containermanagerd" => {
+            &["com.apple.containermanagerd", "com.apple.containermanagerd_system"]
+        }
+        _ => &[],
+    }
+}
+
+/// Live simulator driver that kickstarts `cfprefsd`/`securityd`/`lsd`/`containermanagerd` via
+/// `launchctl kickstart -k system/<label>` and verifies mount state via `/proc/self/mountinfo`.
 struct LiveClassResetDriver<'a> {
     rtroot: &'a Path,
     d: &'a crate::simctl::Dev,
+    data: &'a Path,
+    work: &'a Path,
 }
 
 impl ClassResetDriver for LiveClassResetDriver<'_> {
     fn flush_daemon(&self, daemon: &str) -> Result<bool> {
-        // Evict in-memory daemon caches cleanly via simctl kill or launchctl kickstart.
-        let pid_match = crate::simctl::pidof(self.d, daemon, 0.5).ok().flatten();
-        if let Some(pid) = pid_match {
-            let _ = crate::simctl::request(self.d, "kill", json!({"pid": pid}), 15);
-            return Ok(true);
-        }
         let lc = self.rtroot.join("bin/launchctl");
-        if lc.is_file() {
-            let _ = crate::simctl::request(
+        if !lc.is_file() {
+            return Ok(false);
+        }
+        let labels = launchd_labels_for_daemon(daemon);
+        let fallback_owned;
+        let candidates: Vec<&str> = if !labels.is_empty() {
+            labels.to_vec()
+        } else {
+            fallback_owned = daemon.to_string();
+            vec![fallback_owned.as_str()]
+        };
+        let _ = std::fs::create_dir_all(self.work);
+        let mut flushed = false;
+        let mut last_err: Option<anyhow::Error> = None;
+        for (idx, label) in candidates.iter().enumerate() {
+            let out = self.work.join(format!(
+                "class-reset-flush-{}-{idx}-{}.txt",
+                safe_name(daemon),
+                crate::simctl::rand_hex(6)
+            ));
+            let resp = crate::simctl::request(
                 self.d,
                 "spawn",
-                json!({"path": dv(&lc), "args": ["kickstart", "-k", format!("system/{daemon}")], "env": {}}),
+                json!({
+                    "path": dv(&lc),
+                    "args": ["kickstart", "-k", format!("system/{label}")],
+                    "env": {},
+                    "stdout": rel(&out, self.data),
+                    "stderr": rel(&out, self.data),
+                }),
                 15,
             );
+            let checked = resp.and_then(|r| crate::simctl::check(r, &format!("launchctl kickstart system/{label}")));
+            match checked {
+                Ok(_) => {
+                    let exit_path = out.with_extension("txt.exit");
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !exit_path.exists() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    let code = std::fs::read_to_string(&exit_path)
+                        .ok()
+                        .and_then(|s| s.trim().parse::<i32>().ok());
+                    let _ = std::fs::remove_file(&out);
+                    let _ = std::fs::remove_file(&exit_path);
+                    if code == Some(0) {
+                        flushed = true;
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&out);
+                    last_err = Some(e);
+                }
+            }
+        }
+        if flushed {
             return Ok(true);
+        }
+        if let Some(e) = last_err {
+            return Err(e);
         }
         Ok(false)
     }
 
-    fn remount_overlay(&self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<bool> {
-        // Only invoke mount(8) when target is an active mountpoint and process has CAP_SYS_ADMIN.
+    fn is_mounted(&self, target: &Path) -> bool {
         let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        let target_str = target.display().to_string();
-        if !mountinfo.lines().any(|l| l.split_whitespace().nth(4) == Some(target_str.as_str())) {
+        is_overlay_mounted_in_mountinfo(&mountinfo, target)
+    }
+
+    fn unmount_overlay(&self, target: &Path) -> Result<bool> {
+        if !self.is_mounted(target) {
             return Ok(false);
         }
-        let _ = std::process::Command::new("umount").args(["-l"]).arg(target).status();
-        let opts = format!("lowerdir={},upperdir={},workdir={}", lower.display(), upper.display(), work.display());
-        let st = std::process::Command::new("mount")
+        // Never use lazy `umount -l` before wiping upperdir: a lazily detached overlay still holds
+        // live kernel references to upperdir inodes. Require a clean synchronous unmount.
+        let out = std::process::Command::new("umount").arg(target).output()?;
+        if !out.status.success() {
+            bail!(
+                "umount {} failed: {}",
+                target.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        if self.is_mounted(target) {
+            bail!("overlay target {} remained mounted after umount", target.display());
+        }
+        Ok(true)
+    }
+
+    fn remount_overlay(
+        &self,
+        lower: &Path,
+        upper: &Path,
+        work: &Path,
+        target: &Path,
+        userxattr: bool,
+    ) -> Result<bool> {
+        if self.is_mounted(target) {
+            bail!(
+                "refusing to remount overlay at {}: target is still mounted",
+                target.display()
+            );
+        }
+        let mut opts = format!(
+            "lowerdir={},upperdir={},workdir={}",
+            lower.display(),
+            upper.display(),
+            work.display()
+        );
+        if userxattr {
+            opts.push_str(",userxattr");
+        }
+        let out = std::process::Command::new("mount")
             .args(["-t", "overlay", "overlay", "-o", &opts])
             .arg(target)
-            .status();
-        Ok(st.is_ok_and(|s| s.success()))
+            .output()?;
+        if !out.status.success() {
+            bail!(
+                "mount -t overlay on {} failed: {}",
+                target.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(true)
     }
 }
 
@@ -665,62 +884,10 @@ fn clear_dir_contents(dir: &Path, report: &mut ClassResetReport) -> Result<()> {
     Ok(())
 }
 
-/// Resets per-class simulator state between XCTest classes (Seam C):
-/// 1. Flushes `cfprefsd` and Keychain (`securityd`) daemon caches so preferences/Keychain entries
-///    never leak between test classes.
-/// 2. When isolated per-class OverlayFS `upperdir`/`workdir` are configured, validates they NEVER
-///    alias or contain M3's read-only golden `lowerdir`, clears `upperdir`/`workdir`, and remounts.
-/// 3. Otherwise scrubs mutable app data containers (`Containers/Data/Application`,
-///    `Containers/Shared/AppGroup`), Keychain SQLite stores (`Library/Keychains/keychain-2*.db*`),
-///    and non-system `Library/Preferences/*.plist` while preserving installed `.app` bundles and
-///    critical simulator system preferences.
-pub fn reset_between_classes(cfg: &ClassResetConfig, driver: &dyn ClassResetDriver) -> Result<ClassResetReport> {
-    if path_has_parent_traversal(&cfg.data_root) || path_has_parent_traversal(&cfg.canonical_mount) {
-        bail!("class reset refuses path containing '..' traversal");
+fn scrub_mutable_device_root(root: &Path, cfg: &ClassResetConfig, report: &mut ClassResetReport) -> Result<()> {
+    if !root.is_dir() {
+        return Ok(());
     }
-    let mut report = ClassResetReport::default();
-
-    if cfg.flush_cfprefsd {
-        report.cfprefsd_flushed = driver.flush_daemon("com.apple.cfprefsd.xpc.agent").unwrap_or(false)
-            || driver.flush_daemon("cfprefsd").unwrap_or(false);
-    }
-    if cfg.flush_keychain {
-        report.keychain_flushed = driver.flush_daemon("com.apple.securityd").unwrap_or(false)
-            || driver.flush_daemon("securityd").unwrap_or(false);
-    }
-
-    if let (Some(lower), Some(upper), Some(work)) = (&cfg.overlay_lower, &cfg.overlay_upper, &cfg.overlay_work) {
-        if path_has_parent_traversal(lower) || path_has_parent_traversal(upper) || path_has_parent_traversal(work) {
-            bail!("class reset refuses overlay path with '..' traversal");
-        }
-        // Hard Seam C invariant: NEVER clear, alias, or nest M3's read-only OverlayFS golden lowerdir.
-        if upper == lower || work == lower || lower.starts_with(upper) || lower.starts_with(work) {
-            bail!(
-                "class reset refuses to touch golden lowerdir {} via upper={} work={}",
-                lower.display(),
-                upper.display(),
-                work.display()
-            );
-        }
-        let target = if cfg.canonical_mount.is_dir() { &cfg.canonical_mount } else { &cfg.data_root };
-        clear_dir_contents(upper, &mut report)?;
-        clear_dir_contents(work, &mut report)?;
-        std::fs::create_dir_all(upper)?;
-        std::fs::create_dir_all(work)?;
-        report.overlay_remounted = driver.remount_overlay(lower, upper, work, target)?;
-        report.mode = if report.overlay_remounted { "overlayfs-remount".into() } else { "overlayfs-upper-reset".into() };
-        return Ok(report);
-    }
-
-    report.mode = "container-and-daemon-flush".into();
-    let root = if cfg.data_root.is_dir() {
-        &cfg.data_root
-    } else if cfg.canonical_mount.is_dir() {
-        &cfg.canonical_mount
-    } else {
-        return Ok(report);
-    };
-
     // Scrub Keychain databases (preserving directory structure).
     if cfg.flush_keychain {
         let kc_dir = root.join("Library/Keychains");
@@ -767,12 +934,143 @@ pub fn reset_between_classes(cfg: &ClassResetConfig, driver: &dyn ClassResetDriv
             if !app_dir.is_dir() {
                 continue;
             }
-            for sub in ["Documents", "tmp", "Library/Caches", "Library/Preferences", "Library/Application Support"] {
-                clear_dir_contents(&app_dir.join(sub), &mut report)?;
+            for sub in [
+                "Documents",
+                "tmp",
+                "Library/Caches",
+                "Library/Preferences",
+                "Library/Application Support",
+            ] {
+                clear_dir_contents(&app_dir.join(sub), report)?;
             }
         }
     }
+    Ok(())
+}
 
+fn flush_configured_daemons(
+    cfg: &ClassResetConfig,
+    driver: &dyn ClassResetDriver,
+    report: &mut ClassResetReport,
+) -> Result<()> {
+    for &daemon in LIVE_DAEMONS_NEEDING_FLUSH {
+        let enabled = match daemon {
+            "cfprefsd" => cfg.flush_cfprefsd,
+            "securityd" => cfg.flush_keychain,
+            "lsd" => cfg.flush_lsd,
+            "containermanagerd" => cfg.flush_containermanagerd,
+            _ => false,
+        };
+        if !enabled {
+            continue;
+        }
+        let ok = driver.flush_daemon(daemon)?;
+        if ok {
+            report.flushed_daemons.push(daemon.to_string());
+        }
+        match daemon {
+            "cfprefsd" => report.cfprefsd_flushed = ok,
+            "securityd" => report.keychain_flushed = ok,
+            "lsd" => report.lsd_flushed = ok,
+            "containermanagerd" => report.containermanagerd_flushed = ok,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Resets per-class simulator state between XCTest classes (Seam C, aligned with M3 `boot::overlay`):
+/// 1. When OverlayFS layers are configured (`meta.json` or `overlay/{lower,class-upper,class-work}`),
+///    validates `upperdir`/`workdir` NEVER alias or overlap M3's read-only golden `lowerdir`.
+/// 2. **Hard OverlayFS safety invariant**: NEVER wipes a mounted `upperdir` before unmounting.
+///    If the overlay target is mounted and `cfg.unmount_for_full_reset` is enabled, unmounts cleanly
+///    first and re-verifies `!driver.is_mounted(target)`; if still mounted (live booted SpringBoard),
+///    scrubs container/Preferences/Keychain paths inside the live `merged` view instead.
+/// 3. When unmounted, clears `upperdir` & `workdir`, recreates `var/log`, `var/run`, `tmp` matching
+///    M3's `reset_upperdir`, and remounts cleanly.
+/// 4. Flushes all configured daemons in [`LIVE_DAEMONS_NEEDING_FLUSH`] (`cfprefsd`, `securityd`,
+///    `lsd`, `containermanagerd`) and propagates any driver errors.
+pub fn reset_between_classes(cfg: &ClassResetConfig, driver: &dyn ClassResetDriver) -> Result<ClassResetReport> {
+    if path_has_parent_traversal(&cfg.data_root) || path_has_parent_traversal(&cfg.canonical_mount) {
+        bail!("class reset refuses path containing '..' traversal");
+    }
+    if let Some(m) = &cfg.overlay_merged {
+        if path_has_parent_traversal(m) {
+            bail!("class reset refuses overlay merged path containing '..' traversal");
+        }
+    }
+    let mut report = ClassResetReport::default();
+
+    if let (Some(lower), Some(upper), Some(work)) = (&cfg.overlay_lower, &cfg.overlay_upper, &cfg.overlay_work) {
+        if path_has_parent_traversal(lower) || path_has_parent_traversal(upper) || path_has_parent_traversal(work) {
+            bail!("class reset refuses overlay path with '..' traversal");
+        }
+        // Hard Seam C invariant: NEVER clear, alias, or nest M3's read-only OverlayFS golden lowerdir.
+        if upper == lower
+            || work == lower
+            || lower.starts_with(upper)
+            || lower.starts_with(work)
+            || upper.starts_with(lower)
+            || work.starts_with(lower)
+        {
+            bail!(
+                "class reset refuses to touch golden lowerdir {} via upper={} work={}",
+                lower.display(),
+                upper.display(),
+                work.display()
+            );
+        }
+        let target = cfg
+            .overlay_merged
+            .as_deref()
+            .unwrap_or_else(|| if cfg.canonical_mount.is_dir() { &cfg.canonical_mount } else { &cfg.data_root });
+
+        let mut mounted = driver.is_mounted(target);
+        if mounted && cfg.unmount_for_full_reset {
+            if driver.unmount_overlay(target)? {
+                report.overlay_unmounted = true;
+            }
+            mounted = driver.is_mounted(target);
+        }
+
+        if mounted {
+            // Live booted overlay mount: NEVER mutate upperdir directly underneath the kernel overlayfs;
+            // scrub only mutable app container / preference / keychain paths inside the live merged view.
+            let live_root = if target.is_dir() { target } else { &cfg.data_root };
+            scrub_mutable_device_root(live_root, cfg, &mut report)?;
+            report.mode = "overlayfs-live-merged-scrub".into();
+        } else {
+            clear_dir_contents(upper, &mut report)?;
+            clear_dir_contents(work, &mut report)?;
+            std::fs::create_dir_all(upper)?;
+            std::fs::create_dir_all(work)?;
+            for sub in ["var/log", "var/run", "tmp"] {
+                std::fs::create_dir_all(upper.join(sub))?;
+            }
+            report.overlay_remounted = driver.remount_overlay(lower, upper, work, target, cfg.overlay_userxattr)?;
+            report.mode = if report.overlay_remounted {
+                "overlayfs-remount".into()
+            } else {
+                "overlayfs-upper-reset".into()
+            };
+        }
+
+        flush_configured_daemons(cfg, driver, &mut report)?;
+        return Ok(report);
+    }
+
+    report.mode = "container-and-daemon-flush".into();
+    let root = if cfg.data_root.is_dir() {
+        &cfg.data_root
+    } else if cfg.canonical_mount.is_dir() {
+        &cfg.canonical_mount
+    } else {
+        flush_configured_daemons(cfg, driver, &mut report)?;
+        return Ok(report);
+    };
+
+    scrub_mutable_device_root(root, cfg, &mut report)?;
+    flush_configured_daemons(cfg, driver, &mut report)?;
     Ok(report)
 }
 
@@ -2239,11 +2537,20 @@ impl<'c> Runner<'c> {
 
     fn perform_class_reset(&self, label: &str) {
         let cfg = ClassResetConfig::for_device(&self.dev);
-        let driver = LiveClassResetDriver { rtroot: &self.rtroot, d: &self.d };
+        let driver = LiveClassResetDriver {
+            rtroot: &self.rtroot,
+            d: &self.d,
+            data: &self.data,
+            work: &self.work,
+        };
         match reset_between_classes(&cfg, &driver) {
             Ok(rep) => self.say(&format!(
-                "class-reset before {label}: mode={} overlay={} cfprefsd={} keychain={} removed={}f/{}d",
-                rep.mode, rep.overlay_remounted, rep.cfprefsd_flushed, rep.keychain_flushed, rep.removed_files, rep.removed_dirs
+                "class-reset before {label}: mode={} overlay={} daemons=[{}] removed={}f/{}d",
+                rep.mode,
+                rep.overlay_remounted,
+                rep.flushed_daemons.join(","),
+                rep.removed_files,
+                rep.removed_dirs
             )),
             Err(e) => eprintln!("x86sim test: class-reset warning before {label}: {e:#}"),
         }
@@ -2954,8 +3261,21 @@ mod tests {
     }
 
     struct MockResetDriver {
+        mounted: AtomicBool,
         flushed: Mutex<Vec<String>>,
-        remounts: Mutex<Vec<(PathBuf, PathBuf, PathBuf, PathBuf)>>,
+        unmounts: Mutex<Vec<PathBuf>>,
+        remounts: Mutex<Vec<(PathBuf, PathBuf, PathBuf, PathBuf, bool)>>,
+    }
+
+    impl MockResetDriver {
+        fn new(mounted: bool) -> Self {
+            Self {
+                mounted: AtomicBool::new(mounted),
+                flushed: Mutex::new(vec![]),
+                unmounts: Mutex::new(vec![]),
+                remounts: Mutex::new(vec![]),
+            }
+        }
     }
 
     impl ClassResetDriver for MockResetDriver {
@@ -2963,17 +3283,36 @@ mod tests {
             self.flushed.lock().unwrap().push(daemon.to_string());
             Ok(true)
         }
-        fn remount_overlay(&self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<bool> {
-            self.remounts
-                .lock()
-                .unwrap()
-                .push((lower.to_path_buf(), upper.to_path_buf(), work.to_path_buf(), target.to_path_buf()));
+        fn is_mounted(&self, _target: &Path) -> bool {
+            self.mounted.load(Relaxed)
+        }
+        fn unmount_overlay(&self, target: &Path) -> Result<bool> {
+            self.unmounts.lock().unwrap().push(target.to_path_buf());
+            self.mounted.store(false, Relaxed);
+            Ok(true)
+        }
+        fn remount_overlay(
+            &self,
+            lower: &Path,
+            upper: &Path,
+            work: &Path,
+            target: &Path,
+            userxattr: bool,
+        ) -> Result<bool> {
+            self.mounted.store(true, Relaxed);
+            self.remounts.lock().unwrap().push((
+                lower.to_path_buf(),
+                upper.to_path_buf(),
+                work.to_path_buf(),
+                target.to_path_buf(),
+                userxattr,
+            ));
             Ok(true)
         }
     }
 
     #[test]
-    fn class_reset_flushes_cfprefsd_keychain_and_app_data_while_preserving_system_prefs() {
+    fn class_reset_flushes_all_four_daemons_and_app_data_while_preserving_system_prefs() {
         let dir = std::env::temp_dir().join(format!("x86sim-class-reset-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let data = dir.join("data");
@@ -2992,13 +3331,19 @@ mod tests {
         std::fs::write(data.join("Containers/Bundle/Application/APP1/Demo.app/Info.plist"), "bundle").unwrap();
 
         let cfg = ClassResetConfig::for_device(&dir);
-        assert_eq!(cfg.canonical_mount, PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT));
-        let drv = MockResetDriver { flushed: Mutex::new(vec![]), remounts: Mutex::new(vec![]) };
+        assert!(
+            cfg.canonical_mount == PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT)
+                || cfg.canonical_mount == PathBuf::from(CANONICAL_DATA_MOUNT_USERNS_FALLBACK)
+        );
+        let drv = MockResetDriver::new(false);
         let rep = reset_between_classes(&cfg, &drv).unwrap();
 
         assert_eq!(rep.mode, "container-and-daemon-flush");
         assert!(rep.cfprefsd_flushed);
         assert!(rep.keychain_flushed);
+        assert!(rep.lsd_flushed);
+        assert!(rep.containermanagerd_flushed);
+        assert_eq!(rep.flushed_daemons, vec!["cfprefsd", "securityd", "lsd", "containermanagerd"]);
         assert!(!rep.overlay_remounted);
         assert_eq!(rep.removed_files, 5);
         // Dirty app state & keychain DBs removed
@@ -3010,48 +3355,87 @@ mod tests {
         // System preferences and installed .app bundle strictly preserved
         assert!(data.join("Library/Preferences/com.apple.SpringBoard.plist").exists());
         assert!(data.join("Containers/Bundle/Application/APP1/Demo.app/Info.plist").exists());
-        let flushed = drv.flushed.lock().unwrap();
-        assert!(flushed.iter().any(|d| d.contains("cfprefsd")));
-        assert!(flushed.iter().any(|d| d.contains("securityd")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn class_reset_overlay_clears_upper_and_never_touches_golden_lower() {
+    fn class_reset_reads_m3_meta_json_never_wipes_mounted_upperdir_and_unmounts_before_full_reset() {
         let dir = std::env::temp_dir().join(format!("x86sim-class-ovl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let lower = dir.join("overlay/lower");
-        let upper = dir.join("overlay/class-upper");
-        let work = dir.join("overlay/class-work");
-        let data = dir.join("data");
-        std::fs::create_dir_all(&lower).unwrap();
+        let external_lower = dir.join("golden-external-lower");
+        let upper = dir.join("overlay/upper");
+        let work = dir.join("overlay/work");
+        let merged = dir.join("overlay/merged");
+        std::fs::create_dir_all(&external_lower).unwrap();
         std::fs::create_dir_all(&upper).unwrap();
         std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(lower.join("golden.txt"), "immutable-m3-clone").unwrap();
-        std::fs::write(upper.join("dirty.txt"), "class1-state").unwrap();
-        std::fs::write(work.join("tmp"), "work").unwrap();
+        std::fs::create_dir_all(merged.join("Library/Preferences")).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+
+        std::fs::write(external_lower.join("golden.txt"), "immutable-m3-clone").unwrap();
+        std::fs::write(upper.join("live-upper.txt"), "must-not-be-wiped-while-mounted").unwrap();
+        std::fs::write(merged.join("Library/Preferences/com.example.Dirty.plist"), "dirty").unwrap();
+        std::fs::write(merged.join("Library/Preferences/com.apple.SpringBoard.plist"), "keep").unwrap();
+
+        let meta = OverlayMeta {
+            lowerdir: external_lower.clone(),
+            upperdir: upper.clone(),
+            workdir: work.clone(),
+            merged: merged.clone(),
+            canonical_mount: PathBuf::from(CANONICAL_DATA_MOUNT_USERNS_FALLBACK),
+            userxattr: true,
+            created_at_epoch: 1_700_000_000,
+        };
+        std::fs::write(dir.join("overlay/meta.json"), serde_json::to_string(&meta).unwrap()).unwrap();
 
         let cfg = ClassResetConfig::for_device(&dir);
-        assert_eq!(cfg.overlay_lower.as_deref(), Some(lower.as_path()));
+        assert_eq!(cfg.overlay_lower.as_deref(), Some(external_lower.as_path()));
         assert_eq!(cfg.overlay_upper.as_deref(), Some(upper.as_path()));
         assert_eq!(cfg.overlay_work.as_deref(), Some(work.as_path()));
+        assert_eq!(cfg.overlay_merged.as_deref(), Some(merged.as_path()));
+        assert_eq!(cfg.canonical_mount, PathBuf::from(CANONICAL_DATA_MOUNT_USERNS_FALLBACK));
+        assert!(cfg.overlay_userxattr);
 
-        let drv = MockResetDriver { flushed: Mutex::new(vec![]), remounts: Mutex::new(vec![]) };
-        let rep = reset_between_classes(&cfg, &drv).unwrap();
-        assert_eq!(rep.mode, "overlayfs-remount");
-        assert!(rep.overlay_remounted);
-        // M3 golden lowerdir is untouched; per-class upper/work are cleared.
-        assert_eq!(std::fs::read_to_string(lower.join("golden.txt")).unwrap(), "immutable-m3-clone");
-        assert!(!upper.join("dirty.txt").exists());
-        assert!(!work.join("tmp").exists());
-        assert_eq!(drv.remounts.lock().unwrap().len(), 1);
+        // Case 1: Live mounted overlay (unmount_for_full_reset=false) MUST NOT wipe upperdir!
+        let live_drv = MockResetDriver::new(true);
+        let live_rep = reset_between_classes(&cfg, &live_drv).unwrap();
+        assert_eq!(live_rep.mode, "overlayfs-live-merged-scrub");
+        assert!(!live_rep.overlay_unmounted);
+        assert!(!live_rep.overlay_remounted);
+        assert!(upper.join("live-upper.txt").exists(), "mounted upperdir must never be wiped");
+        assert!(!merged.join("Library/Preferences/com.example.Dirty.plist").exists());
+        assert!(merged.join("Library/Preferences/com.apple.SpringBoard.plist").exists());
 
-        // Safety gate: aliasing upperdir onto golden lowerdir MUST error and NOT delete anything.
-        let mut bad = cfg.clone();
-        bad.overlay_upper = Some(lower.clone());
-        assert!(reset_between_classes(&bad, &drv).is_err());
-        assert!(lower.join("golden.txt").exists());
+        // Case 2: Explicit full reset unmounts FIRST, then wipes upper/work, recreates var/log/run/tmp, and remounts.
+        let mut full_cfg = cfg.clone();
+        full_cfg.unmount_for_full_reset = true;
+        let full_drv = MockResetDriver::new(true);
+        let full_rep = reset_between_classes(&full_cfg, &full_drv).unwrap();
+        assert_eq!(full_rep.mode, "overlayfs-remount");
+        assert!(full_rep.overlay_unmounted);
+        assert!(full_rep.overlay_remounted);
+        assert_eq!(full_drv.unmounts.lock().unwrap().len(), 1);
+        assert_eq!(full_drv.remounts.lock().unwrap().len(), 1);
+        assert!(full_drv.remounts.lock().unwrap()[0].4, "userxattr must be forwarded");
+        assert!(!upper.join("live-upper.txt").exists());
+        assert!(upper.join("var/log").is_dir());
+        assert!(upper.join("var/run").is_dir());
+        assert!(upper.join("tmp").is_dir());
+        assert_eq!(std::fs::read_to_string(external_lower.join("golden.txt")).unwrap(), "immutable-m3-clone");
+
+        // Case 3: mountinfo parser handles octal escapes and overlay fstype accurately.
+        let sample_mi = "42 29 0:38 / /opt/x86sim/device/data rw - overlay overlay rw,lowerdir=/a\n\
+                         43 29 0:39 / /tmp/my\\040dir rw - overlay overlay rw\n\
+                         44 29 0:40 / /var/x86sim/device/data rw - ext4 /dev/sda1 rw\n";
+        assert!(is_overlay_mounted_in_mountinfo(sample_mi, Path::new(CANONICAL_DATA_MOUNT_USERNS_FALLBACK)));
+        assert!(is_overlay_mounted_in_mountinfo(sample_mi, Path::new("/tmp/my dir")));
+        assert!(!is_overlay_mounted_in_mountinfo(sample_mi, Path::new(CANONICAL_DEVICE_DATA_MOUNT)));
+
+        // Case 4: Safety gate: aliasing upperdir onto golden lowerdir MUST error and NOT delete anything.
+        let mut bad = full_cfg.clone();
+        bad.overlay_upper = Some(external_lower.clone());
+        assert!(reset_between_classes(&bad, &full_drv).is_err());
+        assert!(external_lower.join("golden.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

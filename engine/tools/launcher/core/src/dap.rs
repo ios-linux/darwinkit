@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path};
+use std::sync::{mpsc, Arc, Mutex};
 
 /// Maximum DAP message body bytes (16 MiB, prevents untrusted Content-Length OOM).
 pub const MAX_DAP_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -310,17 +311,32 @@ pub fn write_dap_frame(w: &mut impl Write, msg: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Callback for out-of-band asynchronous DAP messages (e.g. `stopped`, `output`, `terminated`
+/// events emitted by `lldb-dap` after `continue` while the adapter awaits the next client request).
+pub type EventSink = Arc<dyn Fn(Value) -> Result<()> + Send + Sync>;
+
 /// Pluggable debugger backend behind [`DapAdapter`] (host `lldb-dap` in production, mock in tests).
 pub trait DapBackend: Send {
-    /// Forwards a rewritten DAP request to the debugger backend and returns its response + any events.
+    /// Forwards a rewritten DAP request to the debugger backend and returns its response + any
+    /// synchronous events. Streaming backends (such as [`unix_socket::LldbDapBackend`]) that
+    /// forward frames directly through the attached [`EventSink`] may return `(Value::Null, vec![])`
+    /// once the matching response has been delivered to the sink.
     fn handle(&mut self, request: &Value) -> Result<(Value, Vec<Value>)>;
+
+    /// Attaches an asynchronous out-of-band frame sink used during full-duplex [`DapAdapter::serve_io`].
+    fn attach_async_sink(&mut self, _sink: EventSink) -> Result<()> {
+        Ok(())
+    }
+
+    /// Detaches any previously attached asynchronous frame sink before the session writer closes.
+    fn detach_async_sink(&mut self) {}
 }
 
-/// Stateful native DAP adapter wrapping a [`DapBackend`] with `sourceMap` translation and
-/// capabilities negotiation.
+/// Stateful native DAP adapter wrapping a [`DapBackend`] with bidirectional `sourceMap` translation,
+/// capabilities negotiation, and full-duplex asynchronous event delivery.
 pub struct DapAdapter<B: DapBackend> {
     backend: B,
-    source_map: SourceMap,
+    source_map: Arc<Mutex<SourceMap>>,
     seq: i64,
     initialized: bool,
     disconnected: bool,
@@ -330,15 +346,15 @@ impl<B: DapBackend> DapAdapter<B> {
     pub fn new(backend: B, source_map: SourceMap) -> Self {
         Self {
             backend,
-            source_map,
+            source_map: Arc::new(Mutex::new(source_map)),
             seq: 0,
             initialized: false,
             disconnected: false,
         }
     }
 
-    pub fn source_map(&self) -> &SourceMap {
-        &self.source_map
+    pub fn source_map(&self) -> SourceMap {
+        self.source_map.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn is_initialized(&self) -> bool {
@@ -361,21 +377,30 @@ impl<B: DapBackend> DapAdapter<B> {
         })
     }
 
-    /// Processes a single incoming DAP request and returns outbound messages (response + events).
-    pub fn dispatch(&mut self, mut req: Value) -> Vec<Value> {
-        let cmd = req["command"].as_str().unwrap_or("").to_string();
-        if matches!(cmd.as_str(), "attach" | "launch") {
+    fn merge_request_source_map(&self, req: &Value) {
+        let cmd = req["command"].as_str().unwrap_or("");
+        if matches!(cmd, "attach" | "launch") {
             if let Some(sm_val) = req["arguments"].get("sourceMap") {
                 if let Ok(extra) = SourceMap::from_dap_value(sm_val) {
+                    let mut sm = self.source_map.lock().unwrap_or_else(|e| e.into_inner());
                     let mut merged = extra.rules;
-                    merged.extend(self.source_map.rules.clone());
-                    self.source_map = SourceMap::new(merged)
-                        .with_wsl_mount_root(self.source_map.win_cfg.wsl_mount_root.clone());
+                    merged.extend(sm.rules.clone());
+                    let root = sm.win_cfg.wsl_mount_root.clone();
+                    *sm = SourceMap::new(merged).with_wsl_mount_root(root);
                 }
             }
         }
-        if let Err(e) = self.source_map.rewrite_inbound_request(&mut req) {
-            return vec![self.error_response(&req, &format!("{e:#}"))];
+    }
+
+    /// Processes a single incoming DAP request synchronously and returns outbound messages.
+    pub fn dispatch(&mut self, mut req: Value) -> Vec<Value> {
+        let cmd = req["command"].as_str().unwrap_or("").to_string();
+        self.merge_request_source_map(&req);
+        {
+            let sm = self.source_map.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = sm.rewrite_inbound_request(&mut req) {
+                return vec![self.error_response(&req, &format!("{e:#}"))];
+            }
         }
         if cmd == "initialize" {
             self.initialized = true;
@@ -385,12 +410,17 @@ impl<B: DapBackend> DapAdapter<B> {
         }
         match self.backend.handle(&req) {
             Ok((mut resp, mut events)) => {
-                self.source_map.rewrite_outbound_message(&mut resp);
+                let sm = self.source_map.lock().unwrap_or_else(|e| e.into_inner());
                 let mut out = Vec::with_capacity(1 + events.len());
-                out.push(resp);
+                if !resp.is_null() {
+                    sm.rewrite_outbound_message(&mut resp);
+                    out.push(resp);
+                }
                 for mut ev in events.drain(..) {
-                    self.source_map.rewrite_outbound_message(&mut ev);
-                    out.push(ev);
+                    if !ev.is_null() {
+                        sm.rewrite_outbound_message(&mut ev);
+                        out.push(ev);
+                    }
                 }
                 out
             }
@@ -398,18 +428,102 @@ impl<B: DapBackend> DapAdapter<B> {
         }
     }
 
-    /// Runs a framed DAP session over any `Read`/`Write` pair (Unix socket stream or stdio).
-    pub fn serve_io(&mut self, reader: impl Read, mut writer: impl Write) -> Result<()> {
-        let mut br = BufReader::new(reader);
-        while let Some(req) = read_dap_frame(&mut br)? {
-            for msg in self.dispatch(req) {
-                write_dap_frame(&mut writer, &msg)?;
+    /// Runs a full-duplex framed DAP session over any `Read`/`Write + Send` pair (Unix socket
+    /// stream, stdio, or in-memory pipe). Uses a dedicated scoped writer thread so asynchronous
+    /// backend events (`stopped`, `output`, `terminated`) arriving after `continue` are rewritten
+    /// through `SourceMap::rewrite_outbound_message` and delivered immediately without waiting for
+    /// the next inbound client request.
+    pub fn serve_io<R: Read, W: Write + Send>(&mut self, reader: R, mut writer: W) -> Result<()> {
+        let (tx, rx) = mpsc::channel::<Value>();
+        let sm_writer = Arc::clone(&self.source_map);
+
+        let async_tx = tx.clone();
+        let sink: EventSink = Arc::new(move |msg: Value| {
+            async_tx
+                .send(msg)
+                .map_err(|_| anyhow!("DAP client writer channel closed"))
+        });
+        self.backend.attach_async_sink(sink)?;
+
+        let session_result: Result<()> = std::thread::scope(|scope| {
+            let writer_handle = scope.spawn(move || -> Result<()> {
+                while let Ok(mut msg) = rx.recv() {
+                    if msg.is_null() {
+                        continue;
+                    }
+                    sm_writer
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .rewrite_outbound_message(&mut msg);
+                    write_dap_frame(&mut writer, &msg)?;
+                }
+                Ok(())
+            });
+
+            let mut br = BufReader::new(reader);
+            let mut loop_res: Result<()> = Ok(());
+            loop {
+                match read_dap_frame(&mut br) {
+                    Ok(Some(mut req)) => {
+                        let cmd = req["command"].as_str().unwrap_or("").to_string();
+                        self.merge_request_source_map(&req);
+                        let rewrite_res = self
+                            .source_map
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .rewrite_inbound_request(&mut req);
+                        if let Err(e) = rewrite_res {
+                            let err_msg = self.error_response(&req, &format!("{e:#}"));
+                            if tx.send(err_msg).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        if cmd == "initialize" {
+                            self.initialized = true;
+                        }
+                        if cmd == "disconnect" || cmd == "terminate" {
+                            self.disconnected = true;
+                        }
+                        match self.backend.handle(&req) {
+                            Ok((resp, events)) => {
+                                if !resp.is_null() && tx.send(resp).is_err() {
+                                    break;
+                                }
+                                for ev in events {
+                                    if !ev.is_null() && tx.send(ev).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let err_msg = self.error_response(&req, &format!("{e:#}"));
+                                if tx.send(err_msg).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        if self.disconnected {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        loop_res = Err(e);
+                        break;
+                    }
+                }
             }
-            if self.disconnected {
-                break;
-            }
-        }
-        Ok(())
+
+            self.backend.detach_async_sink();
+            drop(tx);
+            let writer_res = writer_handle
+                .join()
+                .map_err(|_| anyhow!("DAP outbound writer thread panicked"))?;
+            loop_res.and(writer_res)
+        });
+
+        session_result
     }
 }
 
@@ -417,11 +531,14 @@ impl<B: DapBackend> DapAdapter<B> {
 #[cfg(unix)]
 pub mod unix_socket {
     use super::*;
+    use std::collections::HashSet;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
-    use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+    use std::process::{Child, ChildStdin, Stdio};
+    use std::sync::Condvar;
+    use std::thread::JoinHandle;
 
     /// Returns the host-only `0o700` directory where native DAP sockets live
     /// (`$XDG_RUNTIME_DIR/darwinkit-dap` — never inside `<device>/data/tmp`).
@@ -483,8 +600,10 @@ pub mod unix_socket {
         Ok(ls)
     }
 
-    /// Verifies that the connected Unix peer matches our host UID and host pid/mnt/user namespaces
-    /// (blocking any Darling guest container process from reaching the host debugger).
+    /// Verifies that the connected Unix peer matches our host UID (and on Linux, our host
+    /// `pid`/`mnt`/`user` namespaces via `SO_PEERCRED` + `/proc/<pid>/ns/*`, blocking any
+    /// Darling guest container process from reaching the host debugger).
+    #[cfg(target_os = "linux")]
     pub fn peer_allowed(stream: &UnixStream) -> bool {
         let mut cred = libc::ucred {
             pid: 0,
@@ -522,10 +641,32 @@ pub mod unix_socket {
         true
     }
 
-    /// Production [`DapBackend`] backed by host `lldb-dap` with strict request/response framing.
+    /// Non-Linux Unix fallback verifying the connected peer UID matches our effective UID.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    pub fn peer_allowed(stream: &UnixStream) -> bool {
+        let mut euid: libc::uid_t = libc::uid_t::MAX;
+        let mut egid: libc::gid_t = libc::gid_t::MAX;
+        // SAFETY: `euid` and `egid` are valid out-parameters for `getpeereid`.
+        let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) };
+        rc == 0 && euid == unsafe { libc::geteuid() }
+    }
+
+    #[derive(Default)]
+    struct LldbReaderInner {
+        sink: Option<EventSink>,
+        answered_seqs: HashSet<i64>,
+        pending_responses: HashMap<i64, Value>,
+        pending_events: Vec<Value>,
+        eof: bool,
+    }
+
+    /// Production [`DapBackend`] backed by host `lldb-dap` with a dedicated background stdout
+    /// reader thread so asynchronous `stopped`/`output`/`terminated` events arriving after
+    /// `continue` are forwarded immediately without blocking on the next client request.
     pub struct LldbDapBackend {
-        stdin: ChildStdin,
-        stdout: BufReader<ChildStdout>,
+        stdin: Option<ChildStdin>,
+        reader_state: Arc<(Mutex<LldbReaderInner>, Condvar)>,
+        reader_thread: Option<JoinHandle<()>>,
         child: Child,
         setup_commands: Vec<String>,
     }
@@ -544,15 +685,54 @@ pub mod unix_socket {
                 .spawn()
                 .with_context(|| format!("spawning {}", dap_bin.display()))?;
             let stdin = child.stdin.take().ok_or_else(|| anyhow!("lldb-dap missing stdin"))?;
-            let stdout = BufReader::new(
-                child
-                    .stdout
-                    .take()
-                    .ok_or_else(|| anyhow!("lldb-dap missing stdout"))?,
-            );
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| anyhow!("lldb-dap missing stdout"))?;
+
+            let reader_state = Arc::new((Mutex::new(LldbReaderInner::default()), Condvar::new()));
+            let st_bg = Arc::clone(&reader_state);
+            let reader_thread = std::thread::spawn(move || {
+                let mut br = BufReader::new(stdout);
+                while let Ok(Some(msg)) = read_dap_frame(&mut br) {
+                    let is_resp = msg["type"] == "response";
+                    let req_seq = msg["request_seq"].as_i64();
+                    let sink_opt = {
+                        let inner = st_bg.0.lock().unwrap_or_else(|e| e.into_inner());
+                        inner.sink.clone()
+                    };
+                    if let Some(sink) = sink_opt {
+                        // Forward EVERY frame (response + async events) in exact lldb-dap wire
+                        // order directly to the duplex writer channel.
+                        let _ = sink(msg);
+                        if is_resp {
+                            if let Some(s) = req_seq {
+                                let mut inner = st_bg.0.lock().unwrap_or_else(|e| e.into_inner());
+                                inner.answered_seqs.insert(s);
+                                st_bg.1.notify_all();
+                            }
+                        }
+                    } else {
+                        let mut inner = st_bg.0.lock().unwrap_or_else(|e| e.into_inner());
+                        if is_resp {
+                            if let Some(s) = req_seq {
+                                inner.pending_responses.insert(s, msg);
+                            }
+                        } else {
+                            inner.pending_events.push(msg);
+                        }
+                        st_bg.1.notify_all();
+                    }
+                }
+                let mut inner = st_bg.0.lock().unwrap_or_else(|e| e.into_inner());
+                inner.eof = true;
+                st_bg.1.notify_all();
+            });
+
             Ok(Self {
-                stdin,
-                stdout,
+                stdin: Some(stdin),
+                reader_state,
+                reader_thread: Some(reader_thread),
                 child,
                 setup_commands,
             })
@@ -561,12 +741,31 @@ pub mod unix_socket {
 
     impl Drop for LldbDapBackend {
         fn drop(&mut self) {
+            self.stdin.take();
             let _ = self.child.kill();
             let _ = self.child.wait();
+            if let Some(h) = self.reader_thread.take() {
+                let _ = h.join();
+            }
         }
     }
 
     impl DapBackend for LldbDapBackend {
+        fn attach_async_sink(&mut self, sink: EventSink) -> Result<()> {
+            let mut inner = self.reader_state.0.lock().unwrap_or_else(|e| e.into_inner());
+            // Flush any events buffered before attach_async_sink in order.
+            for ev in inner.pending_events.drain(..) {
+                let _ = sink(ev);
+            }
+            inner.sink = Some(sink);
+            Ok(())
+        }
+
+        fn detach_async_sink(&mut self) {
+            let mut inner = self.reader_state.0.lock().unwrap_or_else(|e| e.into_inner());
+            inner.sink = None;
+        }
+
         fn handle(&mut self, request: &Value) -> Result<(Value, Vec<Value>)> {
             let mut fwd = request.clone();
             if fwd["command"] == "attach" && !self.setup_commands.is_empty() {
@@ -578,15 +777,28 @@ pub mod unix_socket {
                 }
             }
             let want_seq = fwd["seq"].as_i64().unwrap_or(0);
-            write_dap_frame(&mut self.stdin, &fwd)?;
-            let mut events = Vec::new();
-            while let Some(msg) = read_dap_frame(&mut self.stdout)? {
-                if msg["type"] == "response" && msg["request_seq"].as_i64() == Some(want_seq) {
-                    return Ok((msg, events));
+            let stdin = self
+                .stdin
+                .as_mut()
+                .ok_or_else(|| anyhow!("lldb-dap stdin already closed"))?;
+            write_dap_frame(stdin, &fwd)?;
+
+            let mut inner = self.reader_state.0.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if inner.sink.is_some() {
+                    if inner.answered_seqs.remove(&want_seq) {
+                        // Response already forwarded in exact wire order by the stdout reader thread.
+                        return Ok((Value::Null, vec![]));
+                    }
+                } else if let Some(resp) = inner.pending_responses.remove(&want_seq) {
+                    let evs = std::mem::take(&mut inner.pending_events);
+                    return Ok((resp, evs));
                 }
-                events.push(msg);
+                if inner.eof {
+                    bail!("lldb-dap exited before answering request seq {want_seq}");
+                }
+                inner = self.reader_state.1.wait(inner).unwrap_or_else(|e| e.into_inner());
             }
-            bail!("lldb-dap exited before answering request seq {want_seq}")
         }
     }
 
@@ -861,5 +1073,135 @@ mod tests {
         let (a, _b) = UnixStream::pair().unwrap();
         assert!(unix_socket::peer_allowed(&a));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dap_async_stopped_event_delivered_after_continue_with_windows_sourcemap() {
+        // Cross-platform duplex byte pipe over mpsc so this test runs on both Linux and Windows.
+        struct ChanWriter(mpsc::Sender<Vec<u8>>);
+        impl Write for ChanWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .send(buf.to_vec())
+                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))?;
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct ChanReader {
+            rx: mpsc::Receiver<Vec<u8>>,
+            buf: Vec<u8>,
+            pos: usize,
+        }
+        impl Read for ChanReader {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos >= self.buf.len() {
+                    match self.rx.recv() {
+                        Ok(chunk) => {
+                            self.buf = chunk;
+                            self.pos = 0;
+                        }
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let avail = &self.buf[self.pos..];
+                let n = avail.len().min(out.len());
+                out[..n].copy_from_slice(&avail[..n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+        fn duplex_pipe() -> (ChanWriter, ChanReader) {
+            let (tx, rx) = mpsc::channel();
+            (ChanWriter(tx), ChanReader { rx, buf: Vec::new(), pos: 0 })
+        }
+
+        struct AsyncContinueBackend {
+            sink: Option<EventSink>,
+            seq: i64,
+        }
+        impl DapBackend for AsyncContinueBackend {
+            fn attach_async_sink(&mut self, sink: EventSink) -> Result<()> {
+                self.sink = Some(sink);
+                Ok(())
+            }
+            fn detach_async_sink(&mut self) {
+                self.sink = None;
+            }
+            fn handle(&mut self, req: &Value) -> Result<(Value, Vec<Value>)> {
+                self.seq += 1;
+                let cmd = req["command"].as_str().unwrap_or("");
+                let req_seq = req["seq"].as_i64().unwrap_or(0);
+                if cmd == "continue" {
+                    let sink = self.sink.clone().expect("async sink must be attached");
+                    // Emit an out-of-band `stopped` event asynchronously AFTER `continue` returns
+                    // (while the adapter's reader thread is blocked waiting for the next client frame).
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        let _ = sink(json!({
+                            "seq": 9001,
+                            "type": "event",
+                            "event": "stopped",
+                            "body": {
+                                "reason": "breakpoint",
+                                "threadId": 1,
+                                "source": {"path": "/workspace/Sources/App.swift"}
+                            }
+                        }));
+                    });
+                }
+                Ok((
+                    json!({
+                        "seq": self.seq,
+                        "type": "response",
+                        "request_seq": req_seq,
+                        "success": true,
+                        "command": cmd,
+                        "body": {}
+                    }),
+                    vec![],
+                ))
+            }
+        }
+
+        let (mut c2s_w, c2s_r) = duplex_pipe();
+        let (s2c_w, s2c_r) = duplex_pipe();
+        let sm = SourceMap::parse_cli_specs(&[r"/workspace=C:\Users\dev\Proj".into()]).unwrap();
+        let mut adapter = DapAdapter::new(AsyncContinueBackend { sink: None, seq: 0 }, sm);
+
+        let srv = std::thread::spawn(move || adapter.serve_io(c2s_r, s2c_w));
+
+        let mut client_r = BufReader::new(s2c_r);
+        write_dap_frame(
+            &mut c2s_w,
+            &json!({"seq": 1, "type": "request", "command": "continue", "arguments": {"threadId": 1}}),
+        )
+        .unwrap();
+
+        let cont_resp = read_dap_frame(&mut client_r).unwrap().unwrap();
+        assert_eq!(cont_resp["type"], "response");
+        assert_eq!(cont_resp["command"], "continue");
+
+        // MUST receive out-of-band async `stopped` event WITHOUT sending another client request!
+        let stopped_ev = read_dap_frame(&mut client_r).unwrap().unwrap();
+        assert_eq!(stopped_ev["type"], "event");
+        assert_eq!(stopped_ev["event"], "stopped");
+        assert_eq!(
+            stopped_ev["body"]["source"]["path"],
+            r"C:\Users\dev\Proj\Sources\App.swift"
+        );
+
+        // Clean disconnect closes session
+        write_dap_frame(
+            &mut c2s_w,
+            &json!({"seq": 2, "type": "request", "command": "disconnect", "arguments": {}}),
+        )
+        .unwrap();
+        let disc_resp = read_dap_frame(&mut client_r).unwrap().unwrap();
+        assert_eq!(disc_resp["command"], "disconnect");
+        drop(c2s_w);
+        srv.join().unwrap().unwrap();
     }
 }

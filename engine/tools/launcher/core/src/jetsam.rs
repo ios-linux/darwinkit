@@ -10,9 +10,9 @@
 
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Kernel PSI trigger window limits (Linux `kernel/sched/psi.c`: 500 ms .. 10 s).
 pub const PSI_MIN_WINDOW_US: u64 = 500_000;
@@ -229,34 +229,50 @@ pub enum SupervisorMode {
     PollingFallback,
 }
 
-/// Detects whether event-driven cgroup v2 PSI (`EPOLLPRI`) is writable on this host.
+/// Probes whether writing an actual Linux PSI trigger string succeeds on `pressure_path`.
+/// Opening `memory.pressure` with `O_RDWR` alone can succeed inside unprivileged containers even
+/// when writing a trigger fails with `EPERM`; testing a real `write()` prevents false positives.
+#[cfg(target_os = "linux")]
+fn probe_psi_trigger_writable(pressure_path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    if !pressure_path.is_file() {
+        return false;
+    }
+    let Ok(cpath) = CString::new(pressure_path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `cpath` is NUL-terminated; fd is always closed before returning.
+    let fd = unsafe {
+        libc::open(
+            cpath.as_ptr(),
+            libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return false;
+    }
+    let trig = b"some 150000 1000000\0";
+    // SAFETY: `fd` is open and `trig` is a valid byte slice.
+    let written = unsafe {
+        libc::write(fd, trig.as_ptr() as *const libc::c_void, trig.len())
+    };
+    unsafe { libc::close(fd) };
+    written > 0
+}
+
+/// Detects whether event-driven cgroup v2 PSI (`EPOLLPRI`) trigger registration actually succeeds
+/// on this host (returns `PollingFallback` on `EPERM`/`ENOENT`/WSL2/Docker/non-Linux).
 pub fn detect_mode(cgroup_dir: Option<&Path>) -> SupervisorMode {
     #[cfg(target_os = "linux")]
     {
         if let Some(dir) = cgroup_dir {
-            let pressure = dir.join("memory.pressure");
-            if pressure.is_file() {
-                if let Ok(f) = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&pressure)
-                {
-                    drop(f);
-                    return SupervisorMode::PsiEpoll;
-                }
-            }
-        }
-        // Fallback probe of global `/proc/pressure/memory` (readable + writable on Linux >= 5.2 with PSI).
-        let proc_psi = Path::new("/proc/pressure/memory");
-        if proc_psi.is_file() {
-            if let Ok(f) = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(proc_psi)
-            {
-                drop(f);
+            if probe_psi_trigger_writable(&dir.join("memory.pressure")) {
                 return SupervisorMode::PsiEpoll;
             }
+        }
+        if probe_psi_trigger_writable(Path::new("/proc/pressure/memory")) {
+            return SupervisorMode::PsiEpoll;
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -270,13 +286,15 @@ pub fn detect_mode(cgroup_dir: Option<&Path>) -> SupervisorMode {
 /// stranded frozen if the supervisor exits or panics.
 #[derive(Debug)]
 pub struct CgroupFreezeController {
+    root_dir: PathBuf,
     bg_dir: PathBuf,
     frozen: bool,
     tracked_pids: HashSet<u32>,
 }
 
 impl CgroupFreezeController {
-    /// Attaches to `<scope_cgroup>/bg` (creating the child directory when permitted).
+    /// Attaches to `<scope_cgroup>/bg` (creating the child directory when permitted) and verifies
+    /// `bg/cgroup.freeze` is actually writable.
     pub fn open(scope_cgroup: &Path) -> Result<Self> {
         let bg_dir = scope_cgroup.join("bg");
         if !bg_dir.is_dir() {
@@ -285,11 +303,12 @@ impl CgroupFreezeController {
         }
         let freeze_file = bg_dir.join("cgroup.freeze");
         ensure!(
-            freeze_file.is_file(),
-            "cgroup v2 freeze file missing at {}",
+            is_writable_file(&freeze_file),
+            "cgroup v2 freeze file missing or not writable at {}",
             freeze_file.display()
         );
         Ok(Self {
+            root_dir: scope_cgroup.to_path_buf(),
             bg_dir,
             frozen: false,
             tracked_pids: HashSet::new(),
@@ -325,8 +344,53 @@ impl CgroupFreezeController {
         Ok(moved)
     }
 
-    /// Reversibly thaws `bg/cgroup.freeze` (`"0"`) and clears tracked frozen PIDs.
+    /// Moves foregrounded/unfrozen `pids` back out of `bg/cgroup.procs` into the parent scope
+    /// `<scope_cgroup>/cgroup.procs` so they resume immediately even while other background daemons
+    /// remain frozen; automatically thaws `bg/cgroup.freeze` when no tracked PIDs remain frozen.
+    pub fn move_to_root(&mut self, pids: &[u32]) -> Result<usize> {
+        let root_procs = self.root_dir.join("cgroup.procs");
+        let mut moved = 0usize;
+        for &pid in pids {
+            if pid == 0 {
+                continue;
+            }
+            if root_procs.is_file() {
+                if std::fs::write(&root_procs, format!("{pid}\n")).is_ok() {
+                    moved += 1;
+                }
+            } else {
+                moved += 1;
+            }
+            self.tracked_pids.remove(&pid);
+        }
+        if self.tracked_pids.is_empty() && self.frozen {
+            std::fs::write(self.bg_dir.join("cgroup.freeze"), b"0\n")
+                .with_context(|| format!("thawing {}", self.bg_dir.display()))?;
+            self.frozen = false;
+        }
+        Ok(moved)
+    }
+
+    /// Removes an exited PID from tracking and thaws `bg/cgroup.freeze` if it was the last PID.
+    pub fn remove_exited_pid(&mut self, pid: u32) -> Result<()> {
+        self.tracked_pids.remove(&pid);
+        if self.tracked_pids.is_empty() && self.frozen {
+            std::fs::write(self.bg_dir.join("cgroup.freeze"), b"0\n")
+                .with_context(|| format!("thawing {}", self.bg_dir.display()))?;
+            self.frozen = false;
+        }
+        Ok(())
+    }
+
+    /// Reversibly thaws `bg/cgroup.freeze` (`"0"`) and moves any tracked PIDs back to root.
     pub fn thaw_all(&mut self) -> Result<()> {
+        let remaining: Vec<u32> = self.tracked_pids.iter().copied().collect();
+        let root_procs = self.root_dir.join("cgroup.procs");
+        if root_procs.is_file() {
+            for pid in remaining {
+                let _ = std::fs::write(&root_procs, format!("{pid}\n"));
+            }
+        }
         if self.frozen {
             std::fs::write(self.bg_dir.join("cgroup.freeze"), b"0\n")
                 .with_context(|| format!("thawing {}", self.bg_dir.display()))?;
@@ -735,6 +799,10 @@ pub struct SupervisorStatus {
     pub pressure_level: PressureLevel,
 }
 
+fn is_writable_file(p: &Path) -> bool {
+    p.is_file() && std::fs::OpenOptions::new().write(true).open(p).is_ok()
+}
+
 /// Probes host PSI/cgroups v2 capabilities and current memory pressure (works cleanly on
 /// cgroups v2 Linux, non-systemd WSL2/Docker, and Windows).
 pub fn probe_status(cgroup_dir: Option<&Path>, thresholds: &PressureThresholds) -> SupervisorStatus {
@@ -757,7 +825,9 @@ pub fn probe_status(cgroup_dir: Option<&Path>, thresholds: &PressureThresholds) 
         Some((a, t)) => (Some(a), Some(t)),
         None => (None, None),
     };
-    let freeze_available = cgroup_dir.is_some_and(|d| d.join("bg/cgroup.freeze").is_file() || d.join("cgroup.freeze").is_file());
+    let freeze_available = cgroup_dir.is_some_and(|d| {
+        is_writable_file(&d.join("bg/cgroup.freeze")) || is_writable_file(&d.join("cgroup.freeze"))
+    });
     let pressure_level = classify_pressure(psi.as_ref(), avail_mb, thresholds);
     SupervisorStatus {
         mode,
@@ -767,6 +837,305 @@ pub fn probe_status(cgroup_dir: Option<&Path>, thresholds: &PressureThresholds) 
         mem_available_mb: avail_mb,
         mem_total_mb: total_mb,
         pressure_level,
+    }
+}
+
+/// Data source supplying live process snapshots and pressure metrics to [`PsiJetsamSupervisor`].
+pub trait ProcSnapshotSource {
+    fn snapshot_procs(&mut self, frozen_pids: &HashSet<u32>) -> Vec<ManagedProc>;
+    fn read_pressure(&mut self) -> (Option<PsiMetrics>, Option<u64>);
+}
+
+/// Executor applying [`SupervisorAction`] decisions emitted by [`JetsamPolicy`].
+pub trait ActionExecutor {
+    fn execute(&mut self, action: &SupervisorAction) -> Result<()>;
+    fn on_process_exited(&mut self, _pid: u32) {}
+    fn frozen_pids(&self) -> HashSet<u32> {
+        HashSet::new()
+    }
+}
+
+/// Live host pressure & cgroup process snapshot source (Linux `/proc` + cgroup v2).
+pub struct LiveProcSource {
+    cgroup_dir: Option<PathBuf>,
+    first_seen: HashMap<u32, Instant>,
+}
+
+impl LiveProcSource {
+    pub fn new(cgroup_dir: Option<PathBuf>) -> Self {
+        Self {
+            cgroup_dir,
+            first_seen: HashMap::new(),
+        }
+    }
+}
+
+impl ProcSnapshotSource for LiveProcSource {
+    fn read_pressure(&mut self) -> (Option<PsiMetrics>, Option<u64>) {
+        let psi_path = self
+            .cgroup_dir
+            .as_deref()
+            .map(|d| d.join("memory.pressure"))
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                let p = PathBuf::from("/proc/pressure/memory");
+                p.is_file().then_some(p)
+            });
+        let psi = psi_path
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| parse_psi(&s).ok());
+        let avail_mb = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|s| parse_meminfo_mb(&s))
+            .map(|(a, _)| a);
+        (psi, avail_mb)
+    }
+
+    fn snapshot_procs(&mut self, frozen_pids: &HashSet<u32>) -> Vec<ManagedProc> {
+        #[cfg(target_os = "linux")]
+        {
+            let now = Instant::now();
+            let mut pids: Vec<u32> = Vec::new();
+            if let Some(dir) = &self.cgroup_dir {
+                for rel in ["cgroup.procs", "bg/cgroup.procs"] {
+                    if let Ok(txt) = std::fs::read_to_string(dir.join(rel)) {
+                        for line in txt.lines() {
+                            if let Ok(pid) = line.trim().parse::<u32>() {
+                                if pid > 0 && pid != std::process::id() {
+                                    pids.push(pid);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pids.sort_unstable();
+            pids.dedup();
+            let active: HashSet<u32> = pids.iter().copied().collect();
+            self.first_seen.retain(|pid, _| active.contains(pid));
+            let mut out = Vec::with_capacity(pids.len());
+            for pid in pids {
+                let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if comm.is_empty() {
+                    continue;
+                }
+                let cmdline = std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
+                    .unwrap_or_default()
+                    .replace('\0', " ");
+                let rss_mb = std::fs::read_to_string(format!("/proc/{pid}/statm"))
+                    .ok()
+                    .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+                    .map(|pages| (pages * 4096) / (1024 * 1024))
+                    .unwrap_or(0);
+                let role = if is_interactive_critical(&comm) {
+                    ProcRole::InteractiveCritical
+                } else if cmdline.contains(".appex/") {
+                    ProcRole::Extension
+                } else if cmdline.contains(".app/") {
+                    ProcRole::BackgroundApp
+                } else {
+                    ProcRole::BackgroundDaemon
+                };
+                let seen_at = *self.first_seen.entry(pid).or_insert(now);
+                out.push(ManagedProc {
+                    pid,
+                    name: comm,
+                    role,
+                    rss_mb,
+                    idle_secs: seen_at.elapsed().as_secs_f64(),
+                    frozen: frozen_pids.contains(&pid),
+                });
+            }
+            out
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (&self.first_seen, frozen_pids);
+            Vec::new()
+        }
+    }
+}
+
+/// Live supervisor executor wiring [`CgroupFreezeController`] (`freeze_pids` + `move_to_root`)
+/// and Unix `SIGTERM` reclaim for [`PsiJetsamSupervisor`].
+pub struct LiveActionExecutor {
+    freeze_ctl: Option<CgroupFreezeController>,
+}
+
+impl LiveActionExecutor {
+    pub fn new(cgroup_dir: Option<&Path>) -> Self {
+        let freeze_ctl = cgroup_dir.and_then(|d| CgroupFreezeController::open(d).ok());
+        Self { freeze_ctl }
+    }
+}
+
+impl ActionExecutor for LiveActionExecutor {
+    fn execute(&mut self, action: &SupervisorAction) -> Result<()> {
+        match action {
+            SupervisorAction::FreezeBg(pids) => {
+                if let Some(ctl) = self.freeze_ctl.as_mut() {
+                    let _ = ctl.freeze_pids(pids)?;
+                }
+            }
+            SupervisorAction::ThawBg(pids) => {
+                if let Some(ctl) = self.freeze_ctl.as_mut() {
+                    let _ = ctl.move_to_root(pids)?;
+                }
+            }
+            SupervisorAction::MemoryWarning(_pids) => {}
+            SupervisorAction::Reclaim(pids) => {
+                if let Some(ctl) = self.freeze_ctl.as_mut() {
+                    let _ = ctl.move_to_root(pids);
+                }
+                #[cfg(unix)]
+                for &pid in pids {
+                    if pid > 0 && pid <= i32::MAX as u32 {
+                        // SAFETY: sending SIGTERM to an identified victim PID.
+                        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = pids;
+            }
+        }
+        Ok(())
+    }
+
+    fn on_process_exited(&mut self, pid: u32) {
+        if let Some(ctl) = self.freeze_ctl.as_mut() {
+            let _ = ctl.remove_exited_pid(pid);
+        }
+    }
+
+    fn frozen_pids(&self) -> HashSet<u32> {
+        self.freeze_ctl
+            .as_ref()
+            .map(|c| c.tracked_pids().clone())
+            .unwrap_or_default()
+    }
+}
+
+/// Summary of one [`PsiJetsamSupervisor`] wakeup tick.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SupervisorTickReport {
+    pub mode: SupervisorMode,
+    pub pressure: PressureLevel,
+    pub wake_events: usize,
+    pub tracked_procs: usize,
+    pub actions: Vec<SupervisorAction>,
+}
+
+/// Continuous event-driven cgroups v2 PSI (`EPOLLPRI`) + `pidfd_open` + `bg/cgroup.freeze` Jetsam
+/// supervisor with automatic [`SupervisorMode::PollingFallback`] on `EPERM`/`ENOENT`/WSL2/Docker.
+pub struct PsiJetsamSupervisor<S: ProcSnapshotSource, E: ActionExecutor> {
+    source: S,
+    executor: E,
+    thresholds: PressureThresholds,
+    policy: JetsamPolicy,
+    mode: SupervisorMode,
+}
+
+impl<S: ProcSnapshotSource, E: ActionExecutor> PsiJetsamSupervisor<S, E> {
+    pub fn new(
+        source: S,
+        executor: E,
+        thresholds: PressureThresholds,
+        policy: JetsamPolicy,
+    ) -> Self {
+        Self {
+            source,
+            executor,
+            thresholds,
+            policy,
+            mode: SupervisorMode::PollingFallback,
+        }
+    }
+
+    pub fn mode(&self) -> SupervisorMode {
+        self.mode
+    }
+
+    pub fn executor(&self) -> &E {
+        &self.executor
+    }
+
+    /// Executes one full policy evaluation + action execution cycle for `events`.
+    pub fn step(&mut self, events: &[WakeEvent]) -> Result<SupervisorTickReport> {
+        for ev in events {
+            if let WakeEvent::ProcessExited(pid) = *ev {
+                self.executor.on_process_exited(pid);
+            }
+        }
+        let frozen = self.executor.frozen_pids();
+        let procs = self.source.snapshot_procs(&frozen);
+        let (psi, avail_mb) = self.source.read_pressure();
+        let pressure = classify_pressure(psi.as_ref(), avail_mb, &self.thresholds);
+        let actions = self.policy.evaluate(pressure, &procs);
+        for act in &actions {
+            self.executor.execute(act)?;
+        }
+        Ok(SupervisorTickReport {
+            mode: self.mode,
+            pressure,
+            wake_events: events.len(),
+            tracked_procs: procs.len(),
+            actions,
+        })
+    }
+
+    /// Runs the continuous supervisor loop: registers a persistent `EPOLLPRI` PSI trigger +
+    /// `pidfd_open` watcher on Linux when permitted, falling back automatically to
+    /// [`SupervisorMode::PollingFallback`] ONLY when PSI registration returns `EPERM`/`ENOENT`
+    /// (or on non-Linux hosts).
+    pub fn run_loop<F>(
+        &mut self,
+        cgroup_dir: Option<&Path>,
+        trigger: PsiTrigger,
+        poll_interval: Duration,
+        once: bool,
+        stop: &dyn Fn() -> bool,
+        mut on_tick: F,
+    ) -> Result<SupervisorMode>
+    where
+        F: FnMut(&SupervisorTickReport),
+    {
+        #[cfg(target_os = "linux")]
+        {
+            let psi_path = cgroup_dir
+                .map(|d| d.join("memory.pressure"))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| PathBuf::from("/proc/pressure/memory"));
+            if let Ok(mut waiter) = linux_psi::PsiEpollWaiter::new(Some(&psi_path), trigger) {
+                self.mode = SupervisorMode::PsiEpoll;
+                loop {
+                    let frozen = self.executor.frozen_pids();
+                    for p in self.source.snapshot_procs(&frozen) {
+                        let _ = waiter.watch_pid(p.pid);
+                    }
+                    let events = waiter.wait(poll_interval)?;
+                    let rep = self.step(&events)?;
+                    on_tick(&rep);
+                    if once || stop() {
+                        return Ok(self.mode);
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (cgroup_dir, trigger);
+
+        self.mode = SupervisorMode::PollingFallback;
+        loop {
+            let rep = self.step(&[WakeEvent::Timeout])?;
+            on_tick(&rep);
+            if once || stop() {
+                return Ok(self.mode);
+            }
+            std::thread::sleep(poll_interval.min(Duration::from_secs(2)));
+        }
     }
 }
 
@@ -855,11 +1224,12 @@ mod tests {
     }
 
     #[test]
-    fn cgroup_freeze_controller_freezes_and_reversibly_thaws_on_drop() {
+    fn cgroup_freeze_controller_freezes_moves_foreground_to_root_and_thaws_on_drop() {
         let dir = std::env::temp_dir().join(format!("dk-jetsam-cg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bg = dir.join("bg");
         std::fs::create_dir_all(&bg).unwrap();
+        std::fs::write(dir.join("cgroup.procs"), b"").unwrap();
         std::fs::write(bg.join("cgroup.freeze"), b"0\n").unwrap();
         std::fs::write(bg.join("cgroup.procs"), b"").unwrap();
 
@@ -869,9 +1239,87 @@ mod tests {
             assert_eq!(ctl.freeze_pids(&[1234, 5678]).unwrap(), 2);
             assert!(ctl.is_frozen());
             assert_eq!(std::fs::read_to_string(bg.join("cgroup.freeze")).unwrap().trim(), "1");
+
+            // Moving foregrounded PID 1234 back to root leaves 5678 frozen in bg
+            assert_eq!(ctl.move_to_root(&[1234]).unwrap(), 1);
+            assert_eq!(std::fs::read_to_string(dir.join("cgroup.procs")).unwrap().trim(), "1234");
+            assert!(ctl.is_frozen());
+            assert!(!ctl.tracked_pids().contains(&1234));
+            assert!(ctl.tracked_pids().contains(&5678));
+
             // Drop without explicit thaw_all must still thaw bg/cgroup.freeze -> "0"!
         }
         assert_eq!(std::fs::read_to_string(bg.join("cgroup.freeze")).unwrap().trim(), "0");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn supervisor_loop_executes_freeze_foreground_move_to_root_and_reclaim() {
+        let dir = std::env::temp_dir().join(format!("dk-jetsam-sup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bg = dir.join("bg");
+        std::fs::create_dir_all(&bg).unwrap();
+        std::fs::write(dir.join("cgroup.procs"), b"").unwrap();
+        std::fs::write(bg.join("cgroup.freeze"), b"0\n").unwrap();
+        std::fs::write(bg.join("cgroup.procs"), b"").unwrap();
+
+        struct MockSource {
+            tick: usize,
+        }
+        impl ProcSnapshotSource for MockSource {
+            fn snapshot_procs(&mut self, frozen: &HashSet<u32>) -> Vec<ManagedProc> {
+                self.tick += 1;
+                match self.tick {
+                    1 => vec![
+                        ManagedProc { pid: 100, name: "AppA".into(), role: ProcRole::BackgroundApp, rss_mb: 350, idle_secs: 20.0, frozen: frozen.contains(&100) },
+                        ManagedProc { pid: 200, name: "BgDaemon".into(), role: ProcRole::BackgroundDaemon, rss_mb: 120, idle_secs: 20.0, frozen: frozen.contains(&200) },
+                    ],
+                    _ => vec![
+                        // AppA returned to foreground -> must be moved out of bg/cgroup.procs to root!
+                        ManagedProc { pid: 100, name: "AppA".into(), role: ProcRole::ForegroundApp, rss_mb: 350, idle_secs: 0.0, frozen: frozen.contains(&100) },
+                        ManagedProc { pid: 200, name: "BgDaemon".into(), role: ProcRole::BackgroundDaemon, rss_mb: 120, idle_secs: 30.0, frozen: frozen.contains(&200) },
+                    ],
+                }
+            }
+            fn read_pressure(&mut self) -> (Option<PsiMetrics>, Option<u64>) {
+                (Some(PsiMetrics { some_avg10: 15.0, ..Default::default() }), Some(1200))
+            }
+        }
+        struct RecordingExec {
+            ctl: CgroupFreezeController,
+            seen: Vec<SupervisorAction>,
+        }
+        impl ActionExecutor for RecordingExec {
+            fn execute(&mut self, action: &SupervisorAction) -> Result<()> {
+                self.seen.push(action.clone());
+                match action {
+                    SupervisorAction::FreezeBg(p) => { let _ = self.ctl.freeze_pids(p)?; }
+                    SupervisorAction::ThawBg(p) => { let _ = self.ctl.move_to_root(p)?; }
+                    _ => {}
+                }
+                Ok(())
+            }
+            fn frozen_pids(&self) -> HashSet<u32> {
+                self.ctl.tracked_pids().clone()
+            }
+        }
+
+        let ctl = CgroupFreezeController::open(&dir).unwrap();
+        let mut sup = PsiJetsamSupervisor::new(
+            MockSource { tick: 0 },
+            RecordingExec { ctl, seen: Vec::new() },
+            PressureThresholds::default(),
+            JetsamPolicy::default(),
+        );
+        let t1 = sup.step(&[WakeEvent::MemoryPressure]).unwrap();
+        assert_eq!(t1.pressure, PressureLevel::Elevated);
+        assert!(t1.actions.contains(&SupervisorAction::FreezeBg(vec![100, 200])));
+        assert!(sup.executor().ctl.is_frozen());
+
+        let t2 = sup.step(&[WakeEvent::MemoryPressure]).unwrap();
+        assert!(t2.actions.contains(&SupervisorAction::ThawBg(vec![100])));
+        assert_eq!(std::fs::read_to_string(dir.join("cgroup.procs")).unwrap().trim(), "100");
+        assert!(sup.executor().ctl.is_frozen(), "pid 200 remains frozen in bg");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -64,7 +64,9 @@ mod mcp_resources;
 /// Decodes a PNG buffer into RGB pixels and encodes a JPEG at `quality` (`1..=100`) using the
 /// workspace's existing `png` and `jpeg-encoder` crates.
 pub(crate) fn encode_png_to_jpeg(png_bytes: &[u8], quality: u8) -> anyhow::Result<Vec<u8>> {
-    let mut dec = png::Decoder::new(std::io::Cursor::new(png_bytes))
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut dec = decoder
         .read_info()
         .map_err(|e| anyhow::anyhow!("decoding PNG for JPEG conversion: {e}"))?;
     let buf_size = dec
@@ -330,7 +332,7 @@ fn launch_env(v: &Value) -> anyhow::Result<Vec<(String, String)>> {
         .collect()
 }
 
-fn call(name: &str, a: &Value) -> anyhow::Result<Answer> {
+fn call(name: &str, a: &Value, compact: bool) -> anyhow::Result<Answer> {
     // tests/mcp/panic.sh: a tool that panics, to prove the server survives one (only with this variable set)
     if name == "__test_panic" && std::env::var_os("X86SIM_MCP_TEST_PANIC").is_some() {
         panic!("test panic");
@@ -356,7 +358,7 @@ fn call(name: &str, a: &Value) -> anyhow::Result<Answer> {
             anyhow::bail!("{name}: {off}");
         }
     }
-    let r = call_json(name, a);
+    let r = call_json(name, a, compact);
     note_use(name, a);
     r
 }
@@ -384,7 +386,7 @@ fn note_use(name: &str, a: &Value) {
 
 const NEEDS_RUNNING: &[&str] = &["app_launch", "app_list", "app_state", "app_terminate", "app_install", "app_uninstall", "open_url"];
 
-fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
+fn call_json(name: &str, a: &Value, compact: bool) -> anyhow::Result<Answer> {
     if name.starts_with("dev_") {
         return x86sim_core::dev::mcp_call(name, a).map(Answer::Json);
     }
@@ -441,7 +443,7 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
         return r.map(Answer::Json);
     }
     if name == "batch" {
-        return mcp_actions::batch(a, &|n, args| call(n, args).map(|ans| parts_of(ans, false)), &phone).map(Answer::Parts);
+        return mcp_actions::batch(a, &|n, args| call(n, args, compact).map(|ans| parts_of(ans, compact)), &phone).map(Answer::Parts);
     }
     if let Some(r) = mcp_actions::call(name, a, &phone) {
         return r.map(|t| Answer::Text(t, None));
@@ -831,7 +833,7 @@ fn call_result(name: &str, args: &Value, compact: bool) -> Value {
     }
     // a panic in a tool (a bug, a malformed input that slipped through) is that call's error: the server goes on, with
     // the pool leases its process holds
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(name, args))).unwrap_or_else(|p| {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(name, args, compact))).unwrap_or_else(|p| {
         let m = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
         tracing::error!("{name}: panic: {m}");
         Err(anyhow::anyhow!("{name}: internal error (panic: {m})"))
@@ -1235,6 +1237,19 @@ mod tests {
         assert!(jpg.len() >= 4 && jpg[0] == 0xff && jpg[1] == 0xd8, "valid JPEG SOI header expected");
         assert_eq!(&jpg[jpg.len() - 2..], &[0xff, 0xd9], "valid JPEG EOI trailer expected");
 
+        // Indexed palette PNG also expands cleanly via Transformations::EXPAND | STRIP_16
+        let mut pal_png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut pal_png, 8, 8);
+            enc.set_color(png::ColorType::Indexed);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.set_palette(vec![255, 0, 0, 0, 255, 0]);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&vec![0u8; 8 * 8]).unwrap();
+        }
+        let pal_jpg = encode_png_to_jpeg(&pal_png, 75).unwrap();
+        assert!(pal_jpg.len() >= 4 && pal_jpg[0] == 0xff && pal_jpg[1] == 0xd8);
+
         // Schema validation accepts new format/quality, compound wait_for, and ax_audit matrix flags
         assert!(unknown_args("screenshot", &json!({"format": "jpeg", "quality": 75})).is_none());
         assert!(unknown_args(
@@ -1283,10 +1298,15 @@ mod tests {
             assert!(mcp_resources::parse_resource_uri(bad).is_err(), "expected error for {bad}");
         }
 
-        // Compound wait_for evaluation (any_of, network_idle_ms, bounded timeout)
+        // Compound wait_for evaluation (any_of, network_idle_ms strict validation, bounded timeout)
         assert!(mcp_actions::bounded_wait_timeout(Some(f64::NAN)).is_err());
         assert!(mcp_actions::bounded_wait_timeout(Some(-1.0)).is_err());
         assert_eq!(mcp_actions::bounded_wait_timeout(Some(9999.0)).unwrap().as_secs(), 600);
+        assert_eq!(mcp_actions::parse_network_idle_ms(&Value::Null).unwrap(), None);
+        assert_eq!(mcp_actions::parse_network_idle_ms(&json!(500)).unwrap(), Some(500));
+        assert!(mcp_actions::parse_network_idle_ms(&json!(-5)).is_err());
+        assert!(mcp_actions::parse_network_idle_ms(&json!(12.5)).is_err());
+        assert!(mcp_actions::parse_network_idle_ms(&json!("500")).is_err());
 
         let snap = ax::Snapshot {
             screen: (390.0, 844.0),

@@ -12,6 +12,7 @@
     {
       "id": "icecubes-swiftui",
       "name": "Ice Cubes (Mastodon Client)",
+      "tier": "smoke",
       "repo": "https://github.com/Dimillian/IceCubesApp",
       "ref": "main",
       "license": "GPL-3.0",
@@ -25,6 +26,7 @@
     {
       "id": "netnewswire-ios",
       "name": "NetNewsWire for iOS",
+      "tier": "phase1",
       "repo": "https://github.com/Ranchero-Software/NetNewsWire",
       "ref": "main",
       "license": "MIT",
@@ -38,6 +40,7 @@
     {
       "id": "tca-syncups-swiftui",
       "name": "The Composable Architecture (SyncUps)",
+      "tier": "smoke",
       "repo": "https://github.com/pointfreeco/swift-composable-architecture",
       "ref": "main",
       "license": "MIT",
@@ -51,6 +54,7 @@
     {
       "id": "jellyfin-swiftfin",
       "name": "Jellyfin Swiftfin",
+      "tier": "full",
       "repo": "https://github.com/jellyfin/Swiftfin",
       "ref": "main",
       "license": "MPL-2.0",
@@ -64,6 +68,7 @@
     {
       "id": "firefox-ios",
       "name": "Firefox for iOS",
+      "tier": "phase1",
       "repo": "https://github.com/mozilla-mobile/firefox-ios",
       "ref": "main",
       "license": "MPL-2.0",
@@ -77,6 +82,7 @@
     {
       "id": "wikipedia-ios",
       "name": "Wikipedia for iOS",
+      "tier": "full",
       "repo": "https://github.com/wikimedia/wikipedia-ios",
       "ref": "main",
       "license": "MIT",
@@ -90,6 +96,7 @@
     {
       "id": "signal-ios",
       "name": "Signal iOS",
+      "tier": "full",
       "repo": "https://github.com/signalapp/Signal-iOS",
       "ref": "main",
       "license": "AGPL-3.0",
@@ -103,6 +110,7 @@
     {
       "id": "vlc-ios",
       "name": "VLC for iOS",
+      "tier": "full",
       "repo": "https://github.com/videolan/vlc-ios",
       "ref": "master",
       "license": "MPL-2.0",
@@ -116,6 +124,7 @@
     {
       "id": "kampkit-kmp",
       "name": "Touchlab KaMPKit (KMP + SwiftUI)",
+      "tier": "smoke",
       "repo": "https://github.com/touchlab/KaMPKit",
       "ref": "main",
       "license": "Apache-2.0",
@@ -129,6 +138,7 @@
     {
       "id": "peopleinspace-kmp",
       "name": "PeopleInSpace (KMP + SwiftUI)",
+      "tier": "full",
       "repo": "https://github.com/joreilly/PeopleInSpace",
       "ref": "main",
       "license": "MIT",
@@ -142,6 +152,7 @@
     {
       "id": "kotlinconf-compose-kmp",
       "name": "JetBrains KotlinConf App (Compose Multiplatform)",
+      "tier": "full",
       "repo": "https://github.com/JetBrains/kotlinconf-app",
       "ref": "main",
       "license": "Apache-2.0",
@@ -155,6 +166,7 @@
     {
       "id": "flutter-wonderous",
       "name": "Flutter Wonderous (Impeller/Metal Showcase)",
+      "tier": "full",
       "repo": "https://github.com/gskinnerTeam/flutter-wonderous-app",
       "ref": "main",
       "license": "MIT",
@@ -168,6 +180,7 @@
     {
       "id": "flutter-samples-ios",
       "name": "Flutter Official Samples (Material 3 Demo)",
+      "tier": "phase1",
       "repo": "https://github.com/flutter/samples",
       "ref": "main",
       "license": "BSD-3-Clause",
@@ -181,6 +194,7 @@
     {
       "id": "immich-mobile-flutter",
       "name": "Immich Mobile (Flutter iOS)",
+      "tier": "full",
       "repo": "https://github.com/immich-app/immich",
       "ref": "main",
       "license": "AGPL-3.0",
@@ -194,6 +208,7 @@
     {
       "id": "bluesky-react-native",
       "name": "Bluesky Social App (React Native / Expo)",
+      "tier": "phase1",
       "repo": "https://github.com/bluesky-social/social-app",
       "ref": "main",
       "license": "MIT",
@@ -207,6 +222,7 @@
     {
       "id": "darwinkit-xtool-smoke",
       "name": "DarwinKit Native xtool / SwiftPM iOS Qualification App",
+      "tier": "smoke",
       "repo": "https://github.com/ios-linux/darwinkit",
       "ref": "main",
       "license": "Apache-2.0",

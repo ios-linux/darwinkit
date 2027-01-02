@@ -84,7 +84,13 @@ fn validate_clean_segments(segments: &[&str], raw: &str) -> Result<Vec<String>> 
         if seg.contains('\0') || seg.chars().any(char::is_control) {
             bail!("control character is forbidden in MCP path {raw:?}");
         }
-        let stem = seg.split('.').next().unwrap_or(seg);
+        // Win32 strips trailing spaces and dots from both the full segment and the base stem before
+        // checking reserved DOS device names (e.g. `CON .txt`, `NUL.`, `COM1  .ipa`).
+        let trimmed = seg.trim_end_matches([' ', '.']);
+        if trimmed.is_empty() {
+            bail!("invalid whitespace/dot path segment {seg:?} in MCP path {raw:?}");
+        }
+        let stem = trimmed.split('.').next().unwrap_or(trimmed).trim_end_matches(' ');
         if WINDOWS_RESERVED_NAMES
             .iter()
             .any(|r| stem.eq_ignore_ascii_case(r))
@@ -124,24 +130,25 @@ pub fn translate_win_path_with(raw: &str, cfg: &WinPathProxyConfig) -> Result<St
         bail!("Windows device namespace path is forbidden: {raw:?}");
     }
 
-    // Handle verbatim prefix \\?\ or //?/.
+    // Handle verbatim prefix \\?\ or //?/ with a strict allowlist: ONLY case-insensitive
+    // `UNC\`/`UNC/` or `<ASCII_ALPHA>:\`/`<ASCII_ALPHA>:/` are permitted. Every other NT object
+    // namespace path (`//?/Device/Harddisk0`, `//?/PhysicalDrive0`, `//?/HarddiskVolume1/x`,
+    // `\\?\GLOBALROOT\...`, `\\?\Volume{...}`, `\\?\Pipe\...`) is strictly rejected.
     let mut s = raw;
     if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")) {
-        let upper = rest.to_ascii_uppercase();
-        if upper.starts_with("GLOBALROOT")
-            || upper.starts_with("VOLUME{")
-            || upper.starts_with("PIPE\\")
-            || upper.starts_with("PIPE/")
+        let rb = rest.as_bytes();
+        if rest.len() >= 4
+            && rest[..3].eq_ignore_ascii_case("unc")
+            && matches!(rb[3], b'\\' | b'/')
         {
-            bail!("Windows verbatim kernel/device path is forbidden: {raw:?}");
+            return translate_unc(&rest[4..], raw, cfg);
         }
-        if let Some(unc) = rest
-            .strip_prefix(r"UNC\")
-            .or_else(|| rest.strip_prefix(r"unc\"))
-            .or_else(|| rest.strip_prefix("UNC/"))
-            .or_else(|| rest.strip_prefix("unc/"))
-        {
-            return translate_unc(unc, raw, cfg);
+        let is_verbatim_drive = rb.len() >= 3
+            && rb[0].is_ascii_alphabetic()
+            && rb[1] == b':'
+            && matches!(rb[2], b'\\' | b'/');
+        if !is_verbatim_drive {
+            bail!("Windows verbatim kernel/device path is forbidden: {raw:?}");
         }
         s = rest;
     }
@@ -213,14 +220,32 @@ fn translate_unc(unc_body: &str, raw: &str, cfg: &WinPathProxyConfig) -> Result<
     Ok(translated)
 }
 
+fn path_under_root_ci(path: &str, root: &str) -> bool {
+    let p = path.trim_end_matches('/');
+    let r = root.trim_end_matches('/');
+    if r.is_empty() {
+        return path.starts_with('/');
+    }
+    if p.len() < r.len() || !p[..r.len()].eq_ignore_ascii_case(r) {
+        return false;
+    }
+    p.len() == r.len() || p.as_bytes()[r.len()] == b'/'
+}
+
 fn enforce_allowed_roots(translated: &str, cfg: &WinPathProxyConfig) -> Result<()> {
     if cfg.allowed_roots.is_empty() {
         return Ok(());
     }
+    let mount_prefix = format!("{}/", cfg.wsl_mount_root.trim_end_matches('/'));
+    let is_win_mount = translated.len() > mount_prefix.len()
+        && translated[..mount_prefix.len()].eq_ignore_ascii_case(&mount_prefix);
     let norm = Path::new(translated);
     let ok = cfg.allowed_roots.iter().any(|root| {
-        let r = Path::new(root);
-        norm.starts_with(r)
+        if is_win_mount {
+            path_under_root_ci(translated, root)
+        } else {
+            norm.starts_with(Path::new(root))
+        }
     });
     if !ok {
         bail!("translated path {translated:?} is outside configured allowed roots");
@@ -375,6 +400,10 @@ mod tests {
             translate_win_path_with(r"\\?\UNC\wsl.localhost\darwinkit\var\data\a.txt", &cfg()).unwrap(),
             "/var/data/a.txt"
         );
+        assert_eq!(
+            translate_win_path_with("//?/Unc/wsl$/Ubuntu/tmp/ok.ipa", &cfg()).unwrap(),
+            "/tmp/ok.ipa"
+        );
         // POSIX paths and URLs pass through safely
         assert_eq!(
             translate_win_path_with("/tmp/mcp-upload/s1/a.ipa", &cfg()).unwrap(),
@@ -396,10 +425,18 @@ mod tests {
             r"\\.\PhysicalDrive0",
             r"\\?\GLOBALROOT\Device\Harddisk0",
             r"\\?\Volume{1234}\foo",
+            "//?/Device/Harddisk0",
+            "//?/PhysicalDrive0",
+            "//?/HarddiskVolume1/x",
+            "//?/Unc/evil-server/share/a.ipa",
             r"\\evil-server\share\payload.ipa",
             r"\\?\UNC\evil-server\share\payload.ipa",
             r"C:relative\app.ipa",
+            r"\\?\C:relative\app.ipa",
             r"C:\Users\dev\CON.txt",
+            r"C:\Users\dev\CON .txt",
+            r"C:\Users\dev\COM1  .ipa",
+            r"C:\Users\dev\NUL.",
             r"C:\Users\dev\NUL",
             "C:\\Users\\dev\\bad\0file.ipa",
             "C:\\Users\\dev\\bad\nfile.ipa",
@@ -435,13 +472,18 @@ mod tests {
         assert!(proxy_tool_args_with("batch", &mut batch, &cfg()).unwrap());
         assert_eq!(batch["steps"][0]["path"], "/mnt/d/shots/s1.jpg");
 
-        // Enforce allowed_roots restriction
+        // Enforce allowed_roots restriction (case-insensitive for Windows /mnt/<drive> paths,
+        // without falsely matching sibling prefixes like /mnt/c/allowed2).
         let restricted = WinPathProxyConfig {
             wsl_mount_root: "/mnt".into(),
             allowed_roots: vec!["/mnt/c/allowed".into()],
         };
         let mut ok_args = json!({"path": r"C:\allowed\app.ipa"});
         assert!(proxy_tool_args_with("app_install", &mut ok_args, &restricted).unwrap());
+        let mut ok_ci_args = json!({"path": r"C:\ALLOWED\Sub\App.ipa"});
+        assert!(proxy_tool_args_with("app_install", &mut ok_ci_args, &restricted).unwrap());
+        let mut sibling_denied = json!({"path": r"C:\allowed2\app.ipa"});
+        assert!(proxy_tool_args_with("app_install", &mut sibling_denied, &restricted).is_err());
         let mut denied_args = json!({"path": r"C:\Windows\System32\cmd.exe"});
         assert!(proxy_tool_args_with("app_install", &mut denied_args, &restricted).is_err());
     }

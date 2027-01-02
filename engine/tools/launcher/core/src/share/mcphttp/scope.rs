@@ -203,6 +203,30 @@ impl Scope {
         }
     }
 
+    /// Validates that a `resources/read` URI (`darwinkit://device/{name}/{ax|logs|screenshot|metrics}`)
+    /// is permitted for this session's scope (enforcing single-device isolation + paired watch partner).
+    pub fn check_resource_uri(&self, uri: &str) -> Result<(), String> {
+        let name = parse_device_resource_name(uri)?;
+        let Scope::Devices { phone, .. } = self else { return Ok(()) };
+        if let Some(allowed) = phone {
+            if !device_name_allowed(allowed, &name) {
+                return Err(format!("resource {uri:?}: this link is for another device"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Filters a `resources/list` response array so a device-scoped session ONLY sees resources
+    /// belonging to its allowed device (and paired watch partner).
+    pub fn filter_resources(&self, resources: &mut Vec<Value>) {
+        let Scope::Devices { .. } = self else { return };
+        resources.retain(|r| {
+            r["uri"]
+                .as_str()
+                .is_some_and(|uri| self.check_resource_uri(uri).is_ok())
+        });
+    }
+
     /// May a file named in an answer be offered for download
     pub fn may_download(&self, p: &Path) -> bool {
         match self {
@@ -221,6 +245,74 @@ impl Scope {
             }
         }
     }
+}
+
+/// Canonical device MCP resource URI prefix (`darwinkit://device/{name}/{kind}`).
+const DEVICE_RESOURCE_URI_PREFIX: &str = "darwinkit://device/";
+
+/// Parses and validates a `darwinkit://device/{name}/{ax|logs|screenshot|metrics}` URI, returning
+/// the percent-decoded device name. Rejects traversal, invalid escapes, control bytes, and unknown kinds.
+pub fn parse_device_resource_name(uri: &str) -> Result<String, String> {
+    let rest = uri
+        .strip_prefix(DEVICE_RESOURCE_URI_PREFIX)
+        .ok_or_else(|| format!("unsupported resource URI {uri:?}"))?;
+    let (path_part, _) = rest.split_once('?').unwrap_or((rest, ""));
+    let mut segs = path_part.split('/');
+    let raw_name = segs.next().unwrap_or("");
+    let raw_kind = segs.next().unwrap_or("");
+    if segs.next().is_some() || raw_name.is_empty() || raw_kind.is_empty() {
+        return Err(format!("malformed resource URI {uri:?}"));
+    }
+    if !matches!(raw_kind, "ax" | "logs" | "screenshot" | "metrics") {
+        return Err(format!("unknown resource kind {raw_kind:?} in {uri:?}"));
+    }
+    let bytes = raw_name.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(format!("truncated percent-escape in {uri:?}"));
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .map_err(|_| format!("invalid percent-escape in {uri:?}"))?;
+            let val = u8::from_str_radix(hex, 16)
+                .map_err(|_| format!("invalid percent-escape %{hex} in {uri:?}"))?;
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).map_err(|_| format!("non-UTF-8 device name in {uri:?}"))?;
+    if decoded.is_empty()
+        || decoded == "."
+        || decoded == ".."
+        || decoded.contains('/')
+        || decoded.contains('\\')
+        || decoded.contains('\0')
+        || decoded.chars().any(char::is_control)
+    {
+        return Err(format!("unsafe device name in resource URI {uri:?}"));
+    }
+    Ok(decoded)
+}
+
+fn device_name_allowed(allowed: &str, requested: &str) -> bool {
+    if requested == allowed {
+        return true;
+    }
+    let id = crate::instance::find(requested).map(|i| i.id);
+    if id.as_deref() == Some(allowed) {
+        return true;
+    }
+    if let Some(peer) = partner(allowed) {
+        if requested == peer || id.as_deref() == Some(peer.as_str()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The device's pair partner (a link for an iPhone drives its paired watch too): instance id to instance id
@@ -836,5 +928,53 @@ mod tests {
 
         cleanup_session_dirs(&sid);
         cleanup_session_dirs(&format!("test-ssrf-other-{}", std::process::id()));
+    }
+
+    #[test]
+    fn devices_scope_isolates_mcp_resources_read_and_list() {
+        let scoped = Scope::Devices {
+            phone: Some("device-A".into()),
+            session: format!("res-scope-{}", std::process::id()),
+        };
+
+        // Allowed device URIs succeed
+        assert!(scoped.check_resource_uri("darwinkit://device/device-A/ax").is_ok());
+        assert!(scoped.check_resource_uri("darwinkit://device/device-A/screenshot?format=png").is_ok());
+        assert!(scoped.check_resource_uri("darwinkit://device/device-A/logs").is_ok());
+        assert!(scoped.check_resource_uri("darwinkit://device/device-A/metrics").is_ok());
+
+        // Cross-device access (plain & percent-encoded) and traversal/non-darwinkit URIs are DENIED
+        for denied in [
+            "darwinkit://device/device-B/screenshot",
+            "darwinkit://device/device-B/ax",
+            "darwinkit://device/device-B/logs",
+            "darwinkit://device/%64evice-B/screenshot",
+            "darwinkit://device/../device-B/ax",
+            "darwinkit://device/device-A%2F..%2Fdevice-B/ax",
+            "file:///etc/passwd",
+            "darwinkit://device/device-A/unknown",
+        ] {
+            assert!(
+                scoped.check_resource_uri(denied).is_err(),
+                "expected Scope::Devices(device-A) to DENY {denied}"
+            );
+        }
+
+        // resources/list strips every device-B URI so device-A token never sees device-B
+        let mut resources = vec![
+            json!({"uri": "darwinkit://device/device-A/ax", "name": "device-A — AX"}),
+            json!({"uri": "darwinkit://device/device-B/screenshot", "name": "device-B — Screenshot"}),
+            json!({"uri": "darwinkit://device/device-A/metrics", "name": "device-A — Metrics"}),
+            json!({"uri": "darwinkit://device/device-B/logs", "name": "device-B — Logs"}),
+        ];
+        scoped.filter_resources(&mut resources);
+        let uris: Vec<&str> = resources.iter().filter_map(|r| r["uri"].as_str()).collect();
+        assert_eq!(
+            uris,
+            vec!["darwinkit://device/device-A/ax", "darwinkit://device/device-A/metrics"]
+        );
+
+        // Scope::Full still permits valid darwinkit device URIs for any device
+        assert!(Scope::Full.check_resource_uri("darwinkit://device/device-B/screenshot").is_ok());
     }
 }

@@ -13,9 +13,13 @@
 use crate::share_dvr::{DecodedFrame, DirtyRect, FrameStreamDecoder};
 use anyhow::{bail, ensure, Result};
 use base64::Engine as _;
+use p256::ecdsa::signature::Signer;
+use p256::pkcs8::EncodePublicKey;
+use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
+use std::str::FromStr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -453,6 +457,7 @@ pub struct WebRtcVideoPipeline {
     #[cfg(unix)]
     yuv_scratch: (Vec<u8>, Vec<u8>, Vec<u8>),
     frame_count: u64,
+    last_t_ns: u64,
 }
 
 impl WebRtcVideoPipeline {
@@ -465,6 +470,7 @@ impl WebRtcVideoPipeline {
             #[cfg(unix)]
             yuv_scratch: (Vec::new(), Vec::new(), Vec::new()),
             frame_count: 0,
+            last_t_ns: 0,
         }
     }
 
@@ -473,15 +479,24 @@ impl WebRtcVideoPipeline {
         self.frame_count
     }
 
-    /// Ingests one `FRM1` or `FRM2` (`b"FRM2"`) packet and emits RTP packets with dirty-rect ROI info.
+    /// Ingests one `FRM1` or canonical 28-byte-header `FRM2` (`b"FRM2"`) packet and emits RTP
+    /// packets with dirty-rect ROI info.
     pub fn ingest_packet(&mut self, packet: &[u8]) -> Result<EncodedVideoFrame> {
         let decoded = self.decoder.decode_packet(packet)?;
         self.encode_decoded(&decoded)
     }
 
     /// Encodes a [`DecodedFrame`] (from `Ring` or `FrameStreamDecoder`) into RTP packets.
+    /// Supplies a strictly monotonic 60 Hz fallback timestamp (`16.667 ms`/frame) for `FRM2`
+    /// frames whose 28-byte wire header omits `t_ns`.
     pub fn encode_decoded(&mut self, frame: &DecodedFrame) -> Result<EncodedVideoFrame> {
-        let ts_90khz = ((frame.t_ns / 1_000_000).wrapping_mul(90)) as u32;
+        let effective_t_ns = if frame.t_ns > self.last_t_ns {
+            frame.t_ns
+        } else {
+            self.last_t_ns.saturating_add(16_666_667)
+        };
+        self.last_t_ns = effective_t_ns;
+        let ts_90khz = ((effective_t_ns / 1_000_000).wrapping_mul(90)) as u32;
         self.frame_count += 1;
 
         #[cfg(unix)]
@@ -521,7 +536,7 @@ impl WebRtcVideoPipeline {
                     (ew as usize, eh as usize),
                     (ew as usize, ew as usize / 2, ew as usize / 2),
                 );
-                if let Ok(bs) = enc.encode_at(&yuv, openh264::Timestamp::from_millis(frame.t_ns / 1_000_000)) {
+                if let Ok(bs) = enc.encode_at(&yuv, openh264::Timestamp::from_millis(effective_t_ns / 1_000_000)) {
                     let is_key = matches!(
                         bs.frame_type(),
                         openh264::encoder::FrameType::IDR | openh264::encoder::FrameType::I
@@ -583,6 +598,127 @@ pub enum PeerState {
     Closed,
 }
 
+/// Ephemeral ECDSA P-256 self-signed X.509 v3 DTLS identity (DER cert + SHA-256 fingerprint).
+#[derive(Clone, Debug)]
+pub struct EphemeralDtlsIdentity {
+    pub cert_der: Vec<u8>,
+    pub fingerprint_sha256: String,
+}
+
+fn der_encode_uint(bytes: &[u8]) -> Vec<u8> {
+    let trimmed = bytes.iter().position(|&b| b != 0).map_or(&bytes[bytes.len() - 1..], |i| &bytes[i..]);
+    let need_pad = (trimmed[0] & 0x80) != 0;
+    let mut out = Vec::with_capacity(2 + trimmed.len() + usize::from(need_pad));
+    out.push(0x02); // ASN.1 INTEGER
+    out.push((trimmed.len() + usize::from(need_pad)) as u8);
+    if need_pad {
+        out.push(0x00);
+    }
+    out.extend_from_slice(trimmed);
+    out
+}
+
+/// Encodes a 64-byte raw P-256 ECDSA `(r || s)` signature into ASN.1 DER `Ecdsa-Sig-Value`.
+fn ecdsa_raw_to_der(raw: &[u8]) -> Result<Vec<u8>> {
+    ensure!(raw.len() == 64, "expected 64-byte P-256 ECDSA signature");
+    let r = der_encode_uint(&raw[..32]);
+    let s = der_encode_uint(&raw[32..]);
+    let seq_len = r.len() + s.len();
+    let mut der = Vec::with_capacity(2 + seq_len);
+    der.push(0x30); // ASN.1 SEQUENCE
+    der.push(seq_len as u8);
+    der.extend_from_slice(&r);
+    der.extend_from_slice(&s);
+    Ok(der)
+}
+
+/// Generates a genuine ephemeral ECDSA P-256 keypair and self-signed X.509 v3 DER certificate
+/// backed by OS CSPRNG (`OsRng`), returning the DER bytes and exact `SHA-256(cert_der)` DTLS
+/// fingerprint (`AA:BB:...`) required by WebRTC SDP `a=fingerprint:sha-256`.
+pub fn generate_ephemeral_dtls_identity() -> Result<EphemeralDtlsIdentity> {
+    use x509_cert::der::asn1::{BitString, UtcTime};
+    use x509_cert::der::oid::ObjectIdentifier;
+    use x509_cert::der::{Decode, Encode};
+    use x509_cert::name::Name;
+    use x509_cert::serial_number::SerialNumber;
+    use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
+    use x509_cert::time::{Time, Validity};
+    use x509_cert::{Certificate, TbsCertificate, Version};
+
+    let secret = p256::SecretKey::random(&mut OsRng);
+    let signing = p256::ecdsa::SigningKey::from(&secret);
+    let spki_doc = secret
+        .public_key()
+        .to_public_key_der()
+        .map_err(|e| anyhow::anyhow!("encoding P-256 SPKI: {e}"))?;
+    let spki = SubjectPublicKeyInfoOwned::from_der(spki_doc.as_bytes())
+        .map_err(|e| anyhow::anyhow!("parsing P-256 SPKI: {e}"))?;
+    let alg = AlgorithmIdentifierOwned {
+        oid: ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2"), // ecdsa-with-SHA256
+        parameters: None,
+    };
+    let mut serial = [0u8; 16];
+    OsRng.fill_bytes(&mut serial);
+    serial[0] = (serial[0] & 0x7f) | 0x01;
+    let name = Name::from_str("CN=DarwinKit WebRTC DTLS")
+        .map_err(|e| anyhow::anyhow!("building X.509 subject: {e}"))?;
+    let now = SystemTime::now();
+    let not_before = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
+    let not_after = now + Duration::from_secs(86_400);
+    let tbs = TbsCertificate {
+        version: Version::V3,
+        serial_number: SerialNumber::new(&serial)
+            .map_err(|e| anyhow::anyhow!("X.509 serial: {e}"))?,
+        signature: alg.clone(),
+        issuer: name.clone(),
+        validity: Validity {
+            not_before: Time::UtcTime(
+                UtcTime::from_system_time(not_before)
+                    .map_err(|e| anyhow::anyhow!("not_before: {e}"))?,
+            ),
+            not_after: Time::UtcTime(
+                UtcTime::from_system_time(not_after)
+                    .map_err(|e| anyhow::anyhow!("not_after: {e}"))?,
+            ),
+        },
+        subject: name,
+        subject_public_key_info: spki,
+        issuer_unique_id: None,
+        subject_unique_id: None,
+        extensions: None,
+    };
+    let tbs_der = tbs
+        .to_der()
+        .map_err(|e| anyhow::anyhow!("encoding TBS cert: {e}"))?;
+    let raw_sig: p256::ecdsa::Signature = signing.sign(&tbs_der);
+    let der_sig = ecdsa_raw_to_der(&raw_sig.to_bytes())?;
+    let cert = Certificate {
+        tbs_certificate: tbs,
+        signature_algorithm: alg,
+        signature: BitString::from_bytes(&der_sig)
+            .map_err(|e| anyhow::anyhow!("cert signature BitString: {e}"))?,
+    };
+    let cert_der = cert
+        .to_der()
+        .map_err(|e| anyhow::anyhow!("encoding X.509 DER cert: {e}"))?;
+    let fp_bytes = Sha256::digest(&cert_der);
+    let fingerprint_sha256 = fp_bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    Ok(EphemeralDtlsIdentity {
+        cert_der,
+        fingerprint_sha256,
+    })
+}
+
+fn csprng_hex(n_bytes: usize) -> String {
+    let mut buf = vec![0u8; n_bytes];
+    OsRng.fill_bytes(&mut buf);
+    crate::hex(&buf)
+}
+
 /// Tracked signaling & ICE state for one preview peer.
 #[derive(Clone, Debug)]
 pub struct PeerSession {
@@ -594,6 +730,7 @@ pub struct PeerSession {
     pub remote_candidates: VecDeque<String>,
     pub local_ufrag: String,
     pub local_pwd: String,
+    pub dtls_cert_der: Vec<u8>,
     pub dtls_fingerprint: String,
 }
 
@@ -618,7 +755,8 @@ impl WebRtcSessionManager {
         &self.config
     }
 
-    /// Creates a new peer session from an incoming SDP Offer and returns `(session_id, sdp_answer)`.
+    /// Creates a new peer session from an incoming SDP Offer using OS CSPRNG credentials and a
+    /// real ephemeral ECDSA P-256 self-signed DTLS certificate, returning `(session_id, sdp_answer)`.
     pub fn accept_offer(&self, device: &str, offer_sdp: &str, ttl: Duration) -> Result<(String, String)> {
         ensure!(!device.is_empty(), "device id required");
         let parsed = parse_and_validate_sdp(offer_sdp)?;
@@ -631,27 +769,18 @@ impl WebRtcSessionManager {
             self.max_peers
         );
 
-        let seed = format!(
-            "{device}:{}:{}:{}",
-            parsed.ice_ufrag,
-            guard.len(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        );
-        let digest = Sha256::digest(seed.as_bytes());
-        let hex_id = crate::hex(&digest[..12]);
-        let local_ufrag = format!("dk{}", &hex_id[..8]);
-        let local_pwd = crate::hex(&Sha256::digest(format!("pwd:{seed}").as_bytes())[..16]);
-        let fp_bytes = Sha256::digest(format!("dtls:{seed}").as_bytes());
-        let dtls_fp = fp_bytes
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<Vec<_>>()
-            .join(":");
+        let hex_id = csprng_hex(16);
+        let local_ufrag = format!("dk{}", csprng_hex(6));
+        let local_pwd = csprng_hex(16);
+        let dtls = generate_ephemeral_dtls_identity()?;
 
-        let answer = build_sdp_answer(&hex_id, &parsed, &local_ufrag, &local_pwd, &dtls_fp);
+        let answer = build_sdp_answer(
+            &hex_id,
+            &parsed,
+            &local_ufrag,
+            &local_pwd,
+            &dtls.fingerprint_sha256,
+        );
         guard.insert(
             hex_id.clone(),
             PeerSession {
@@ -663,10 +792,20 @@ impl WebRtcSessionManager {
                 remote_candidates: VecDeque::new(),
                 local_ufrag,
                 local_pwd,
-                dtls_fingerprint: dtls_fp,
+                dtls_cert_der: dtls.cert_der,
+                dtls_fingerprint: dtls.fingerprint_sha256,
             },
         );
         Ok((hex_id, answer))
+    }
+
+    /// Returns a cloned snapshot of an active session (for inspecting DTLS cert / ICE credentials).
+    pub fn get_session(&self, session_id: &str) -> Option<PeerSession> {
+        self.peers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned()
     }
 
     pub fn add_ice_candidate(&self, session_id: &str, candidate: &str) -> Result<()> {
@@ -719,16 +858,50 @@ pub struct BugCapturePayload {
 }
 
 fn sanitize_md_inline(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control() || *c == ' ')
-        .map(|c| match c {
-            '<' => '(',
-            '>' => ')',
-            _ => c,
-        })
-        .collect::<String>()
-        .trim()
-        .to_string()
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            if c == ' ' {
+                out.push(' ');
+            }
+            continue;
+        }
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '|' => out.push_str("\\|"),
+            '`' => out.push('\''),
+            '[' => out.push_str("\\["),
+            ']' => out.push_str("\\]"),
+            _ => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
+fn sanitize_https_url(raw: &str) -> Option<String> {
+    let clean: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = clean.trim();
+    if !trimmed.starts_with("https://") || trimmed.len() <= "https://".len() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    for c in trimmed.chars() {
+        match c {
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '[' => out.push_str("%5B"),
+            ']' => out.push_str("%5D"),
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            '"' => out.push_str("%22"),
+            '\'' => out.push_str("%27"),
+            '|' => out.push_str("%7C"),
+            '`' => out.push_str("%60"),
+            _ => out.push(c),
+        }
+    }
+    Some(out)
 }
 
 fn sanitize_code_block(s: &str) -> String {
@@ -751,16 +924,16 @@ pub fn format_pr_bug_comment(p: &BugCapturePayload) -> String {
     if let Some(sha) = p.commit_sha.as_deref().filter(|s| !s.is_empty()) {
         out.push_str(&format!("| Commit | `{}` |\n", sanitize_md_inline(sha)));
     }
-    if let Some(url) = p.preview_url.as_deref().filter(|u| u.starts_with("https://")) {
-        out.push_str(&format!("| Live Preview | [Open Preview]({}) |\n", sanitize_md_inline(url)));
+    if let Some(url) = p.preview_url.as_deref().and_then(sanitize_https_url) {
+        out.push_str(&format!("| Live Preview | [Open Preview]({url}) |\n"));
     }
-    if let Some(dvr) = p.dvr_artifact_url.as_deref().filter(|u| u.starts_with("https://")) {
-        out.push_str(&format!("| Offline DVR Trace | [Download `darwinkit-trace.html`]({}) |\n", sanitize_md_inline(dvr)));
+    if let Some(dvr) = p.dvr_artifact_url.as_deref().and_then(sanitize_https_url) {
+        out.push_str(&format!("| Offline DVR Trace | [Download `darwinkit-trace.html`]({dvr}) |\n"));
     }
     out.push('\n');
 
-    if let Some(img) = p.screenshot_markdown_url.as_deref().filter(|u| u.starts_with("https://")) {
-        out.push_str(&format!("![Captured iOS Simulator Frame]({})\n\n", sanitize_md_inline(img)));
+    if let Some(img) = p.screenshot_markdown_url.as_deref().and_then(sanitize_https_url) {
+        out.push_str(&format!("![Captured iOS Simulator Frame]({img})\n\n"));
     }
 
     if !p.ax_excerpt.is_empty() {
@@ -830,6 +1003,23 @@ mod tests {
         assert!(answer.contains("webrtc-datachannel"));
         assert!(parse_and_validate_sdp(&answer).is_ok());
 
+        // Verify genuine X.509 v3 DER DTLS certificate & exact SHA-256 fingerprint match
+        let sess = mgr.get_session(&sid).unwrap();
+        let parsed_cert = <x509_cert::Certificate as x509_cert::der::Decode>::from_der(&sess.dtls_cert_der).unwrap();
+        assert_eq!(parsed_cert.tbs_certificate.version, x509_cert::Version::V3);
+        let expected_fp = Sha256::digest(&sess.dtls_cert_der)
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(":");
+        assert_eq!(sess.dtls_fingerprint, expected_fp);
+        assert!(answer.contains(&format!("a=fingerprint:sha-256 {expected_fp}")));
+
+        // Second session receives distinct OS CSPRNG credentials
+        let (sid2, _) = mgr.accept_offer("iphone-ci", offer, Duration::from_secs(300)).unwrap();
+        assert_ne!(sid, sid2);
+        mgr.set_state(&sid2, PeerState::Closed).unwrap();
+
         mgr.add_ice_candidate(&sid, "candidate:1 1 UDP 2122252543 192.0.2.1 54400 typ host")
             .unwrap();
         mgr.set_state(&sid, PeerState::Connected).unwrap();
@@ -887,6 +1077,11 @@ mod tests {
         let f2 = pipe.ingest_packet(&p2).unwrap();
         assert_eq!(f2.dirty_rects, vec![DirtyRect { x: 8, y: 8, w: 8, h: 8 }]);
         assert!(!f2.rtp_packets.is_empty());
+        // Monotonic RTP 90 kHz timestamp must advance across timestamp-less 28-byte FRM2 frames
+        assert!(
+            f2.rtp_packets[0].timestamp_90khz > f1.rtp_packets[0].timestamp_90khz,
+            "expected monotonic 90kHz timestamp advance on FRM2 frames"
+        );
 
         let md = format_pr_bug_comment(&BugCapturePayload {
             title: "Button overlaps <script>alert(1)</script>".into(),

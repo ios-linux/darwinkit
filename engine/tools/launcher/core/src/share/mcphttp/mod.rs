@@ -203,6 +203,11 @@ impl Session {
                         self.scope.list(t);
                     }
                 }
+                "resources/list" => {
+                    if let Some(r) = v["result"]["resources"].as_array_mut() {
+                        self.scope.filter_resources(r);
+                    }
+                }
                 "tools/call" => {
                     let base = self.base.lock().unwrap().clone();
                     offer_files(self, &base, &mut v["result"]);
@@ -283,8 +288,11 @@ fn spawn(srv: &Arc<Server>, g: &Grant, base: String) -> Result<Arc<Session>, Str
     let exe = crate::aot::bin();
     let mut cmd = Command::new(&exe);
     cmd.arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-    if matches!(scope, Scope::Devices { .. }) {
+    if let Scope::Devices { ref phone, .. } = scope {
         cmd.env("X86SIM_MCP_DEVICES_ONLY", "1");
+        if let Some(p) = phone {
+            cmd.env("X86SIM_MCP_ALLOWED_PHONE", p);
+        }
     }
     let mut child = cmd.spawn().map_err(|e| format!("starting {}: {e}", exe.display()))?;
     let stdin = child.stdin.take();
@@ -560,6 +568,19 @@ fn post(srv: &Arc<Server>, mut s: TcpStream, req: &Req, g: Grant, sid: Option<St
             }
             m = default_paths(&sess, &m);
             tool = Some(name);
+        } else if method == "resources/read" {
+            let uri = m["params"]["uri"].as_str().unwrap_or("");
+            if let Err(e) = sess.scope.check_resource_uri(uri) {
+                audit::call(
+                    &sess,
+                    "resources/read",
+                    &m["params"],
+                    &json!({"isError": true, "content": [{"type": "text", "text": e}]}),
+                    Duration::ZERO,
+                );
+                st.push(rpc_error(id, -32602, &e), true);
+                continue;
+            }
         }
         let progress = m["params"]["_meta"].get("progressToken").map(|t| t.to_string());
         if let Some(t) = &progress {

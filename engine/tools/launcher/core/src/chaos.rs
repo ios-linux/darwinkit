@@ -55,11 +55,13 @@ impl SeededRng {
     }
 
     pub fn range_u64(&mut self, lo: u64, hi_inclusive: u64) -> u64 {
-        if hi_inclusive <= lo {
+        let Some(diff) = hi_inclusive.checked_sub(lo) else {
             return lo;
+        };
+        match diff.checked_add(1) {
+            Some(span) => lo + (self.next_u64() % span),
+            None => self.next_u64(),
         }
-        let span = hi_inclusive - lo + 1;
-        lo + (self.next_u64() % span)
     }
 
     pub fn choose<'a, T>(&mut self, items: &'a [T]) -> &'a T {
@@ -491,6 +493,12 @@ mod tests {
         let cfg2 = ChaosConfig { seed: 43, ..cfg1 };
         let s2 = ChaosSchedule::generate(&cfg2).unwrap();
         assert_ne!(s1a.steps, s2.steps);
+
+        // Full u64 range and inverted/degenerate bounds must never overflow.
+        let mut rng = SeededRng::new(7);
+        let _ = rng.range_u64(0, u64::MAX);
+        assert_eq!(rng.range_u64(5, 5), 5);
+        assert_eq!(rng.range_u64(10, 3), 10);
     }
 
     #[test]

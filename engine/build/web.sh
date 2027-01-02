@@ -15,7 +15,8 @@ T=${X86SIM_WEB_TOOLS:-$HOME/.cache/x86sim/web-tools}
 TW_VERSION=4.3.5
 TW_SHA256=e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc
 BINARYEN_VERSION=123
-BINARYEN_SHA256=e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe
+BINARYEN_SHA256_X86_64=e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe
+BINARYEN_SHA256_AARCH64=4b6bd61ba6cd3b18c993b4657d93426c782f9b91b74be0d38018cd8be1319376
 mkdir -p "$T/bin"
 # Tailwind's standalone CLI (no Node), checked against its release checksum
 tw=$T/bin/tailwindcss-$TW_VERSION
@@ -25,17 +26,25 @@ if [ ! -x "$tw" ]; then
 	chmod +x "$tw.part"
 	mv "$tw.part" "$tw"
 fi
-# Binaryen wasm-opt (pinned release + SHA-256 on x86_64 Linux for byte-reproducible -Oz output)
+# Binaryen wasm-opt (pinned release + SHA-256 on x86_64 & aarch64 Linux for byte-reproducible -Oz output)
 wasm_opt=""
 if [ "${X86SIM_WASM_OPT:-1}" != "0" ]; then
-	if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
-		bdir=$T/binaryen-$BINARYEN_VERSION
+	barch=""
+	bsha=""
+	if [ "$(uname -s)" = "Linux" ]; then
+		case "$(uname -m)" in
+			x86_64)        barch=x86_64;  bsha=$BINARYEN_SHA256_X86_64 ;;
+			aarch64|arm64) barch=aarch64; bsha=$BINARYEN_SHA256_AARCH64 ;;
+		esac
+	fi
+	if [ -n "$barch" ]; then
+		bdir=$T/binaryen-$BINARYEN_VERSION-$barch
 		if [ ! -x "$bdir/bin/wasm-opt" ]; then
-			btar=$T/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz.part
+			btar=$T/binaryen-version_${BINARYEN_VERSION}-${barch}-linux.tar.gz.part
 			btmp=$T/binaryen-extract.$$
 			rm -rf "$btar" "$btmp"
-			curl -fsSL -o "$btar" "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz"
-			echo "$BINARYEN_SHA256  $btar" | sha256sum -c --quiet
+			curl -fsSL -o "$btar" "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-${barch}-linux.tar.gz"
+			echo "$bsha  $btar" | sha256sum -c --quiet
 			mkdir -p "$btmp"
 			tar -xzf "$btar" -C "$btmp"
 			rm -f "$btar"

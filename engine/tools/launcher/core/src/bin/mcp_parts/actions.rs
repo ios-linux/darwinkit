@@ -103,6 +103,18 @@ pub fn is_network_idle(entries: &[net::Entry], app: Option<&str>, now_unix_s: f6
     }
 }
 
+/// Validates `network_idle_ms` strictly (rejecting negative numbers, floats, strings, booleans).
+pub fn parse_network_idle_ms(v: &Value) -> anyhow::Result<Option<u64>> {
+    match v {
+        Value::Null => Ok(None),
+        Value::Number(n) => match n.as_u64() {
+            Some(ms) => Ok(Some(ms)),
+            None => anyhow::bail!("wait_for network_idle_ms must be a non-negative integer (got {v})"),
+        },
+        other => anyhow::bail!("wait_for network_idle_ms must be a non-negative integer (got {other})"),
+    }
+}
+
 fn unix_now_s() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -114,7 +126,7 @@ fn run_compound_wait(inst: &instance::Instance, a: &Value) -> anyhow::Result<Str
     let timeout = bounded_wait_timeout(a["timeout"].as_f64())?;
     let any_of = a["any_of"].as_array().cloned().unwrap_or_default();
     let target = a["target"].as_str().unwrap_or("");
-    let net_idle_ms = a["network_idle_ms"].as_u64();
+    let net_idle_ms = parse_network_idle_ms(&a["network_idle_ms"])?;
     let no_crash = a["no_crash"].as_bool().unwrap_or(false);
     anyhow::ensure!(
         !target.is_empty() || !any_of.is_empty() || net_idle_ms.is_some(),
@@ -127,10 +139,11 @@ fn run_compound_wait(inst: &instance::Instance, a: &Value) -> anyhow::Result<Str
     }
 
     let dev = simctl::Dev::of(inst);
-    let mut monitored_app = a["app"]
+    let explicit_app = a["app"]
         .as_str()
         .filter(|s| !s.is_empty())
         .map(String::from);
+    let mut monitored_app = explicit_app.clone();
     if no_crash && monitored_app.is_none() {
         monitored_app = ax::last(inst)
             .and_then(|s| s.front.into_iter().find(|b| b != "com.apple.springboard"));
@@ -143,6 +156,11 @@ fn run_compound_wait(inst: &instance::Instance, a: &Value) -> anyhow::Result<Str
     } else {
         false
     };
+    if no_crash && !started_alive {
+        if let Some(bid) = explicit_app.as_deref() {
+            anyhow::bail!("wait_for aborted (no_crash): app {bid} is not running");
+        }
+    }
 
     let t0 = Instant::now();
     let mut ring = Ring::new(&ax::screen_ring(inst));
@@ -245,7 +263,7 @@ fn is_ours(name: &str, a: &Value) -> bool {
         || (name == "wait_for"
             && (axact::Expect::of(a).conditions()
                 || a["any_of"].is_array()
-                || a["network_idle_ms"].is_number()
+                || !a["network_idle_ms"].is_null()
                 || a["no_crash"].as_bool() == Some(true)))
 }
 
@@ -284,7 +302,7 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> anyhow::Result<instance::
                 Ok(axact::expect(&inst, a["target"].as_str().unwrap_or(""), &axact::Expect::of(a), t)?.text())
             }
             "wait_for" => {
-                if a["any_of"].is_array() || a["network_idle_ms"].is_number() || a["no_crash"].as_bool() == Some(true) {
+                if a["any_of"].is_array() || !a["network_idle_ms"].is_null() || a["no_crash"].as_bool() == Some(true) {
                     return run_compound_wait(&inst, a);
                 }
                 let mut x = axact::Expect::of(a);

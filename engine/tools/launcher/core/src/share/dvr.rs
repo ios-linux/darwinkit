@@ -20,14 +20,24 @@ use std::path::Path;
 pub const FRM1_MAGIC: [u8; 4] = *b"FRM1";
 /// Header length of `FRM1`: magic(4) + w(4) + h(4) + stride(4) + seq(8) + t_ns(8).
 pub const FRM1_HDR_LEN: usize = 32;
-/// Magic header for dirty-rect delta BGRA packets (`ring_hdr` v4 / `FRM2`).
+/// Magic header for dirty-rect delta BGRA packets (`ring_hdr` v4 / `FRM2`, Seam B with `rawview.rs` & `frm2.rs`).
 pub const FRM2_MAGIC: [u8; 4] = *b"FRM2";
-/// Header length of `FRM2`: magic(4) + w(4) + h(4) + stride(4) + seq(8) + t_ns(8) + rect_count(4).
-pub const FRM2_HDR_LEN: usize = 36;
+/// Canonical 28-byte LE `FRM2` wire header:
+/// `magic[4] | seq: u64 | width: u32 | height: u32 | stride: u32 | rect_count: u16 | flags: u16`.
+pub const FRM2_HDR_LEN: usize = 28;
+/// Canonical 20-byte LE `FRM2` per-rect header preceding `payload_len` raw packed BGRA bytes:
+/// `x: u32 | y: u32 | w: u32 | h: u32 | payload_len: u32`.
+pub const FRM2_RECT_HDR_LEN: usize = 20;
+/// `FRM2` flags bitmask (shared with M7 `rawview.rs` & M4 `frm2.rs`).
+pub const FRM2_FLAG_KEYFRAME: u16 = 1 << 0;
+pub const FRM2_FLAG_PARTIAL: u16 = 1 << 1;
+pub const FRM2_FLAG_RING_V4_DAMAGE: u16 = 1 << 2;
 /// Maximum allowed frame dimension (matches `rawview.rs::MAX_FRAME_DIM`).
 pub const MAX_FRAME_DIM: u32 = 8192;
 /// Maximum dirty rects permitted in a single `FRM2` packet (bounds untrusted allocation).
-pub const MAX_DIRTY_RECTS: u32 = 256;
+pub const MAX_DIRTY_RECTS: u16 = 256;
+
+static DVR_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// One dirty/damaged pixel rectangle inside a framebuffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,33 +101,44 @@ impl FrameStreamDecoder {
         self.last_seq
     }
 
-    /// Decodes a single `FRM1` or `FRM2` packet and updates the internal compositor buffer.
+    /// Decodes a single `FRM1` (32B header) or canonical `FRM2` (28B header + interleaved 20B rect
+    /// headers) packet and updates the internal compositor buffer.
     pub fn decode_packet(&mut self, packet: &[u8]) -> Result<DecodedFrame> {
-        ensure!(packet.len() >= FRM1_HDR_LEN, "frame packet truncated ({} bytes)", packet.len());
-        let magic: [u8; 4] = packet[0..4].try_into().unwrap();
-        let w = u32::from_le_bytes(packet[4..8].try_into().unwrap());
-        let h = u32::from_le_bytes(packet[8..12].try_into().unwrap());
-        let stride = u32::from_le_bytes(packet[12..16].try_into().unwrap());
-        let seq = u64::from_le_bytes(packet[16..24].try_into().unwrap());
-        let t_ns = u64::from_le_bytes(packet[24..32].try_into().unwrap());
+        self.decode_packet_with_time(packet, 0)
+    }
 
-        ensure!(
-            w > 0 && h > 0 && w <= MAX_FRAME_DIM && h <= MAX_FRAME_DIM,
-            "invalid frame dimensions {w}x{h}"
-        );
-        let row_bytes = (w as usize)
-            .checked_mul(4)
-            .ok_or_else(|| anyhow::anyhow!("row byte overflow"))?;
-        ensure!(
-            (stride as usize) >= row_bytes,
-            "invalid stride {stride} for width {w}"
-        );
-        let full_bytes = row_bytes
-            .checked_mul(h as usize)
-            .ok_or_else(|| anyhow::anyhow!("frame byte overflow"))?;
+    /// Decodes a single `FRM1` or canonical `FRM2` packet using `fallback_t_ns` for `FRM2` frames
+    /// (which omit wire timestamps in the 28-byte header).
+    pub fn decode_packet_with_time(&mut self, packet: &[u8], fallback_t_ns: u64) -> Result<DecodedFrame> {
+        ensure!(packet.len() >= 4, "frame packet truncated ({} bytes)", packet.len());
+        let magic: [u8; 4] = packet[0..4].try_into().unwrap();
 
         match magic {
             FRM1_MAGIC => {
+                ensure!(
+                    packet.len() >= FRM1_HDR_LEN,
+                    "FRM1 header truncated ({} bytes)",
+                    packet.len()
+                );
+                let w = u32::from_le_bytes(packet[4..8].try_into().unwrap());
+                let h = u32::from_le_bytes(packet[8..12].try_into().unwrap());
+                let stride = u32::from_le_bytes(packet[12..16].try_into().unwrap());
+                let seq = u64::from_le_bytes(packet[16..24].try_into().unwrap());
+                let t_ns = u64::from_le_bytes(packet[24..32].try_into().unwrap());
+                ensure!(
+                    w > 0 && h > 0 && w <= MAX_FRAME_DIM && h <= MAX_FRAME_DIM,
+                    "invalid frame dimensions {w}x{h}"
+                );
+                let row_bytes = (w as usize)
+                    .checked_mul(4)
+                    .ok_or_else(|| anyhow::anyhow!("row byte overflow"))?;
+                ensure!(
+                    (stride as usize) >= row_bytes,
+                    "invalid stride {stride} for width {w}"
+                );
+                let full_bytes = row_bytes
+                    .checked_mul(h as usize)
+                    .ok_or_else(|| anyhow::anyhow!("frame byte overflow"))?;
                 let src_bytes = (stride as usize)
                     .checked_mul(h as usize)
                     .ok_or_else(|| anyhow::anyhow!("src frame overflow"))?;
@@ -153,62 +174,85 @@ impl FrameStreamDecoder {
                     "FRM2 header truncated ({} bytes)",
                     packet.len()
                 );
-                let rect_count = u32::from_le_bytes(packet[32..36].try_into().unwrap());
+                let seq = u64::from_le_bytes(packet[4..12].try_into().unwrap());
+                let w = u32::from_le_bytes(packet[12..16].try_into().unwrap());
+                let h = u32::from_le_bytes(packet[16..20].try_into().unwrap());
+                let stride = u32::from_le_bytes(packet[20..24].try_into().unwrap());
+                let rect_count = u16::from_le_bytes(packet[24..26].try_into().unwrap());
+                let flags = u16::from_le_bytes(packet[26..28].try_into().unwrap());
+
+                ensure!(
+                    w > 0 && h > 0 && w <= MAX_FRAME_DIM && h <= MAX_FRAME_DIM,
+                    "invalid FRM2 frame dimensions {w}x{h}"
+                );
+                let row_bytes = (w as usize)
+                    .checked_mul(4)
+                    .ok_or_else(|| anyhow::anyhow!("row byte overflow"))?;
+                ensure!(
+                    (stride as usize) >= row_bytes,
+                    "invalid FRM2 stride {stride} for width {w}"
+                );
+                let full_bytes = row_bytes
+                    .checked_mul(h as usize)
+                    .ok_or_else(|| anyhow::anyhow!("frame byte overflow"))?;
                 ensure!(
                     rect_count <= MAX_DIRTY_RECTS,
                     "FRM2 rect_count {rect_count} exceeds limit {MAX_DIRTY_RECTS}"
                 );
+
+                // rect_count == 0 is a 0-payload-byte unchanged/no-damage heartbeat (NOT a keyframe).
                 if rect_count == 0 {
-                    // Keyframe payload in FRM2 format (tightly packed or strided full BGRA).
-                    let src_bytes = (stride as usize)
-                        .checked_mul(h as usize)
-                        .ok_or_else(|| anyhow::anyhow!("FRM2 keyframe overflow"))?;
-                    let payload = packet
-                        .get(FRM2_HDR_LEN..FRM2_HDR_LEN.saturating_add(src_bytes))
-                        .ok_or_else(|| anyhow::anyhow!("FRM2 keyframe payload truncated"))?;
-                    self.w = w;
-                    self.h = h;
-                    self.buf.resize(full_bytes, 0);
-                    if stride as usize == row_bytes {
-                        self.buf.copy_from_slice(payload);
-                    } else {
-                        for y in 0..h as usize {
-                            let s = y * (stride as usize);
-                            let d = y * row_bytes;
-                            self.buf[d..d + row_bytes].copy_from_slice(&payload[s..s + row_bytes]);
-                        }
-                    }
+                    ensure!(
+                        packet.len() == FRM2_HDR_LEN,
+                        "FRM2 zero-rect heartbeat must have 0 payload bytes (got {} total)",
+                        packet.len()
+                    );
+                    ensure!(
+                        self.w == w && self.h == h && self.buf.len() == full_bytes,
+                        "FRM2 no-damage heartbeat {w}x{h} received without prior matching frame ({}x{})",
+                        self.w,
+                        self.h
+                    );
                     self.last_seq = seq;
                     return Ok(DecodedFrame {
                         w,
                         h,
                         seq,
-                        t_ns,
+                        t_ns: fallback_t_ns,
                         bgra: self.buf.clone(),
-                        dirty_rects: vec![DirtyRect { x: 0, y: 0, w, h }],
-                        is_keyframe: true,
+                        dirty_rects: Vec::new(),
+                        is_keyframe: false,
                     });
                 }
 
-                ensure!(
-                    self.w == w && self.h == h && self.buf.len() == full_bytes,
-                    "FRM2 delta packet {w}x{h} received without matching prior keyframe ({}x{})",
-                    self.w,
-                    self.h
-                );
+                let is_keyframe = (flags & FRM2_FLAG_KEYFRAME) != 0;
+                if is_keyframe {
+                    self.w = w;
+                    self.h = h;
+                    self.buf.resize(full_bytes, 0);
+                } else {
+                    ensure!(
+                        self.w == w && self.h == h && self.buf.len() == full_bytes,
+                        "FRM2 delta packet {w}x{h} received without matching prior keyframe ({}x{})",
+                        self.w,
+                        self.h
+                    );
+                }
+
                 let mut pos = FRM2_HDR_LEN;
                 let mut rects = Vec::with_capacity(rect_count as usize);
                 for _ in 0..rect_count {
                     let rhdr = packet
-                        .get(pos..pos + 16)
-                        .ok_or_else(|| anyhow::anyhow!("FRM2 rect header truncated"))?;
-                    pos += 16;
+                        .get(pos..pos + FRM2_RECT_HDR_LEN)
+                        .ok_or_else(|| anyhow::anyhow!("FRM2 20-byte rect header truncated"))?;
+                    pos += FRM2_RECT_HDR_LEN;
                     let rect = DirtyRect {
                         x: u32::from_le_bytes(rhdr[0..4].try_into().unwrap()),
                         y: u32::from_le_bytes(rhdr[4..8].try_into().unwrap()),
                         w: u32::from_le_bytes(rhdr[8..12].try_into().unwrap()),
                         h: u32::from_le_bytes(rhdr[12..16].try_into().unwrap()),
                     };
+                    let payload_len = u32::from_le_bytes(rhdr[16..20].try_into().unwrap()) as usize;
                     ensure!(
                         rect.within(w, h),
                         "FRM2 dirty rect {:?} out of bounds for {w}x{h}",
@@ -217,13 +261,17 @@ impl FrameStreamDecoder {
                     let r_row = (rect.w as usize)
                         .checked_mul(4)
                         .ok_or_else(|| anyhow::anyhow!("rect row overflow"))?;
-                    let r_bytes = r_row
+                    let expected_bytes = r_row
                         .checked_mul(rect.h as usize)
                         .ok_or_else(|| anyhow::anyhow!("rect bytes overflow"))?;
+                    ensure!(
+                        payload_len == expected_bytes,
+                        "FRM2 rect payload_len {payload_len} != w*h*4 ({expected_bytes})"
+                    );
                     let patch = packet
-                        .get(pos..pos.saturating_add(r_bytes))
+                        .get(pos..pos.saturating_add(payload_len))
                         .ok_or_else(|| anyhow::anyhow!("FRM2 rect pixel patch truncated"))?;
-                    pos += r_bytes;
+                    pos += payload_len;
                     for ry in 0..rect.h as usize {
                         let dst_y = rect.y as usize + ry;
                         let dst_off = dst_y * row_bytes + (rect.x as usize) * 4;
@@ -238,10 +286,10 @@ impl FrameStreamDecoder {
                     w,
                     h,
                     seq,
-                    t_ns,
+                    t_ns: fallback_t_ns,
                     bgra: self.buf.clone(),
                     dirty_rects: rects,
-                    is_keyframe: false,
+                    is_keyframe,
                 })
             }
             other => bail!("unsupported frame magic {:?}", other),
@@ -300,20 +348,20 @@ pub fn compute_dirty_rect(prev_bgra: &[u8], cur_bgra: &[u8], w: u32, h: u32) -> 
     }
 }
 
-/// Encodes a `FRM2` (`b"FRM2"`) packet from `cur_bgra` (and optional `prev_bgra`).
+/// Encodes a canonical 28-byte-header `FRM2` (`b"FRM2"`) packet from `cur_bgra` (and optional `prev_bgra`).
 ///
-/// Emits a delta packet when `prev_bgra` is provided and dirty area is `<= 60%` of the frame;
-/// otherwise emits a `FRM2` keyframe (`rect_count == 0`). When frames are byte-identical and
-/// `prev_bgra` is `Some`, emits a 1x1 zero-overhead or empty-change notification? Wait: since
-/// `rect_count == 0` denotes a keyframe in `FRM2`, callers check `compute_dirty_rect` first or
-/// pass explicit `dirty_rects` to `encode_frm2_rects`.
+/// - When `prev_bgra` is `Some` and frames are byte-identical, emits a 28-byte zero-rect heartbeat
+///   (`rect_count = 0`, `flags = FRM2_FLAG_PARTIAL`, 0 payload bytes).
+/// - When `prev_bgra` is `Some` and dirty area is `<= 60%` of the frame, emits a partial delta
+///   (`rect_count = 1`, `flags = FRM2_FLAG_PARTIAL | FRM2_FLAG_RING_V4_DAMAGE`) with a 20-byte rect header.
+/// - Otherwise emits a keyframe (`rect_count = 1`, full-frame rect `(0,0,w,h)`, `flags = FRM2_FLAG_KEYFRAME`).
 pub fn encode_frm2_delta(
     prev_bgra: Option<&[u8]>,
     cur_bgra: &[u8],
     w: u32,
     h: u32,
     seq: u64,
-    t_ns: u64,
+    _t_ns: u64,
 ) -> Result<Vec<u8>> {
     let row_bytes = (w as usize)
         .checked_mul(4)
@@ -328,36 +376,61 @@ pub fn encode_frm2_delta(
     ensure!(cur_bgra.len() >= total, "cur_bgra too small for {w}x{h}");
 
     if let Some(prev) = prev_bgra.filter(|p| p.len() >= total) {
-        if let Some(rect) = compute_dirty_rect(prev, cur_bgra, w, h) {
-            let full_area = u64::from(w) * u64::from(h);
-            if rect.area() * 10 <= full_area * 6 {
-                return encode_frm2_rects(cur_bgra, w, h, seq, t_ns, &[rect]);
+        match compute_dirty_rect(prev, cur_bgra, w, h) {
+            None => {
+                // Zero-damage unchanged heartbeat: 28-byte header, rect_count = 0, 0 payload bytes.
+                return encode_frm2_with_flags(cur_bgra, w, h, seq, &[], FRM2_FLAG_PARTIAL);
+            }
+            Some(rect) => {
+                let full_area = u64::from(w) * u64::from(h);
+                if rect.area() * 10 <= full_area * 6 {
+                    return encode_frm2_with_flags(
+                        cur_bgra,
+                        w,
+                        h,
+                        seq,
+                        &[rect],
+                        FRM2_FLAG_PARTIAL | FRM2_FLAG_RING_V4_DAMAGE,
+                    );
+                }
             }
         }
     }
-    // Keyframe (rect_count == 0)
-    let mut out = Vec::with_capacity(FRM2_HDR_LEN + total);
-    out.extend_from_slice(&FRM2_MAGIC);
-    out.extend_from_slice(&w.to_le_bytes());
-    out.extend_from_slice(&h.to_le_bytes());
-    out.extend_from_slice(&(row_bytes as u32).to_le_bytes());
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.extend_from_slice(&t_ns.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&cur_bgra[..total]);
-    Ok(out)
+    // Full keyframe: 1 full-frame rect with FRM2_FLAG_KEYFRAME.
+    let full_rect = DirtyRect { x: 0, y: 0, w, h };
+    encode_frm2_with_flags(cur_bgra, w, h, seq, &[full_rect], FRM2_FLAG_KEYFRAME)
 }
 
-/// Encodes an explicit list of dirty rects into a `FRM2` (`b"FRM2"`) packet.
+/// Encodes an explicit list of dirty rects into a canonical `FRM2` (`b"FRM2"`) packet
+/// (`28`-byte header + interleaved `20`-byte rect headers & BGRA payloads).
 pub fn encode_frm2_rects(
     cur_bgra: &[u8],
     w: u32,
     h: u32,
     seq: u64,
-    t_ns: u64,
+    _t_ns: u64,
     rects: &[DirtyRect],
 ) -> Result<Vec<u8>> {
     ensure!(!rects.is_empty(), "encode_frm2_rects requires at least one dirty rect");
+    encode_frm2_with_flags(
+        cur_bgra,
+        w,
+        h,
+        seq,
+        rects,
+        FRM2_FLAG_PARTIAL | FRM2_FLAG_RING_V4_DAMAGE,
+    )
+}
+
+/// Encodes a canonical `FRM2` wire frame with explicit `flags` and `rects` (0 rects = heartbeat).
+pub fn encode_frm2_with_flags(
+    cur_bgra: &[u8],
+    w: u32,
+    h: u32,
+    seq: u64,
+    rects: &[DirtyRect],
+    flags: u16,
+) -> Result<Vec<u8>> {
     ensure!(
         rects.len() <= MAX_DIRTY_RECTS as usize,
         "too many dirty rects ({})",
@@ -371,22 +444,32 @@ pub fn encode_frm2_rects(
         .ok_or_else(|| anyhow::anyhow!("frame overflow"))?;
     ensure!(cur_bgra.len() >= total, "cur_bgra too small for {w}x{h}");
 
-    let mut out = Vec::with_capacity(FRM2_HDR_LEN + rects.len() * 64);
+    let mut out = Vec::with_capacity(FRM2_HDR_LEN + rects.len() * (FRM2_RECT_HDR_LEN + 64));
     out.extend_from_slice(&FRM2_MAGIC);
+    out.extend_from_slice(&seq.to_le_bytes());
     out.extend_from_slice(&w.to_le_bytes());
     out.extend_from_slice(&h.to_le_bytes());
     out.extend_from_slice(&(row_bytes as u32).to_le_bytes());
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.extend_from_slice(&t_ns.to_le_bytes());
-    out.extend_from_slice(&(rects.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(rects.len() as u16).to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    debug_assert_eq!(out.len(), FRM2_HDR_LEN);
 
     for r in rects {
         ensure!(r.within(w, h), "dirty rect {:?} out of bounds for {w}x{h}", r);
+        let r_row = (r.w as usize)
+            .checked_mul(4)
+            .ok_or_else(|| anyhow::anyhow!("rect row overflow"))?;
+        let payload_len = u32::try_from(
+            r_row
+                .checked_mul(r.h as usize)
+                .ok_or_else(|| anyhow::anyhow!("rect payload overflow"))?,
+        )
+        .map_err(|_| anyhow::anyhow!("rect payload exceeds u32::MAX"))?;
         out.extend_from_slice(&r.x.to_le_bytes());
         out.extend_from_slice(&r.y.to_le_bytes());
         out.extend_from_slice(&r.w.to_le_bytes());
         out.extend_from_slice(&r.h.to_le_bytes());
-        let r_row = (r.w as usize) * 4;
+        out.extend_from_slice(&payload_len.to_le_bytes());
         for ry in 0..r.h as usize {
             let src_off = (r.y as usize + ry) * row_bytes + (r.x as usize) * 4;
             out.extend_from_slice(&cur_bgra[src_off..src_off + r_row]);
@@ -413,7 +496,7 @@ pub fn encode_bgra_thumbnail_jpeg(
         "BGRA buffer smaller than stride*h"
     );
     let max_dim = max_dim.max(1);
-    let div = ((w.max(h) + max_dim - 1) / max_dim).max(1) as usize;
+    let div = w.max(h).div_ceil(max_dim).max(1) as usize;
     let ow = (w as usize).div_ceil(div);
     let oh = (h as usize).div_ceil(div);
     let mut rgb = Vec::with_capacity(ow * oh * 3);
@@ -889,17 +972,30 @@ input[type=search] {{ background: #0f1117; color: var(--fg); border: 1px solid v
         ))
     }
 
-    /// Writes `darwinkit-trace.html` atomically to `path`.
+    /// Writes `darwinkit-trace.html` atomically to `path` (unique temp file + cleanup on failure + Windows overwrite).
     pub fn write_html(&self, path: &Path) -> Result<DvrWriteStats> {
         let html = self.render_html()?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension(format!("html.tmp.{}", std::process::id()));
-        std::fs::write(&tmp, html.as_bytes())
-            .with_context(|| format!("writing DVR trace {}", tmp.display()))?;
-        std::fs::rename(&tmp, path)
-            .with_context(|| format!("moving DVR trace into {}", path.display()))?;
+        let seq = DVR_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file_stem = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("darwinkit-trace.html");
+        let tmp = path.with_file_name(format!(".{file_stem}.tmp.{}.{seq}", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, html.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("writing DVR trace {}", tmp.display()));
+        }
+        #[cfg(windows)]
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("moving DVR trace into {}", path.display()));
+        }
         Ok(DvrWriteStats {
             path: path.display().to_string(),
             bytes: html.len(),
@@ -946,15 +1042,40 @@ mod tests {
             }
         }
 
-        // Encode keyframe as FRM2 (rect_count == 0) and delta as FRM2 (1 dirty rect)
+        // Encode canonical 28B-header FRM2 keyframe (1 full-frame rect + 20B rect header, FRM2_FLAG_KEYFRAME)
         let pkt1 = encode_frm2_delta(None, &frame1, w, h, 1, 1000).unwrap();
         assert_eq!(&pkt1[0..4], b"FRM2");
-        assert_eq!(u32::from_le_bytes(pkt1[32..36].try_into().unwrap()), 0);
+        assert_eq!(u64::from_le_bytes(pkt1[4..12].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(pkt1[12..16].try_into().unwrap()), w);
+        assert_eq!(u32::from_le_bytes(pkt1[16..20].try_into().unwrap()), h);
+        assert_eq!(u32::from_le_bytes(pkt1[20..24].try_into().unwrap()), stride);
+        assert_eq!(u16::from_le_bytes(pkt1[24..26].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(pkt1[26..28].try_into().unwrap()), FRM2_FLAG_KEYFRAME);
+        // 20-byte interleaved rect header at [28..48]
+        assert_eq!(u32::from_le_bytes(pkt1[44..48].try_into().unwrap()), w * h * 4);
+        assert_eq!(pkt1.len(), FRM2_HDR_LEN + FRM2_RECT_HDR_LEN + (w * h * 4) as usize);
 
+        // Encode canonical FRM2 partial delta (1 4x4 dirty rect = 28 + 20 + 64 = 112 bytes)
         let pkt2 = encode_frm2_delta(Some(&frame1), &frame2, w, h, 2, 2000).unwrap();
         assert_eq!(&pkt2[0..4], b"FRM2");
-        assert_eq!(u32::from_le_bytes(pkt2[32..36].try_into().unwrap()), 1);
+        assert_eq!(u64::from_le_bytes(pkt2[4..12].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(pkt2[24..26].try_into().unwrap()), 1);
+        assert_eq!(
+            u16::from_le_bytes(pkt2[26..28].try_into().unwrap()),
+            FRM2_FLAG_PARTIAL | FRM2_FLAG_RING_V4_DAMAGE
+        );
+        assert_eq!(u32::from_le_bytes(pkt2[28..32].try_into().unwrap()), 4); // x
+        assert_eq!(u32::from_le_bytes(pkt2[32..36].try_into().unwrap()), 6); // y
+        assert_eq!(u32::from_le_bytes(pkt2[36..40].try_into().unwrap()), 4); // rw
+        assert_eq!(u32::from_le_bytes(pkt2[40..44].try_into().unwrap()), 4); // rh
+        assert_eq!(u32::from_le_bytes(pkt2[44..48].try_into().unwrap()), 64); // payload_len
+        assert_eq!(pkt2.len(), FRM2_HDR_LEN + FRM2_RECT_HDR_LEN + 64);
         assert!(pkt2.len() < pkt1.len() / 4, "dirty rect delta should be far smaller than full frame");
+
+        // Unchanged frame encodes as 28-byte zero-rect heartbeat (0 payload bytes)
+        let pkt_hb = encode_frm2_delta(Some(&frame2), &frame2, w, h, 3, 3000).unwrap();
+        assert_eq!(pkt_hb.len(), FRM2_HDR_LEN);
+        assert_eq!(u16::from_le_bytes(pkt_hb[24..26].try_into().unwrap()), 0);
 
         let mut dec = FrameStreamDecoder::new();
         let d1 = dec.decode_packet(&pkt1).unwrap();
@@ -966,18 +1087,23 @@ mod tests {
         assert_eq!(d2.dirty_rects, vec![DirtyRect { x: 4, y: 6, w: 4, h: 4 }]);
         assert_eq!(d2.bgra, frame2);
 
+        let d_hb = dec.decode_packet(&pkt_hb).unwrap();
+        assert!(!d_hb.is_keyframe);
+        assert!(d_hb.dirty_rects.is_empty());
+        assert_eq!(d_hb.bgra, frame2);
+
         // Also verify FRM1 decoding
         let mut frm1 = Vec::with_capacity(FRM1_HDR_LEN + frame2.len());
         frm1.extend_from_slice(&FRM1_MAGIC);
         frm1.extend_from_slice(&w.to_le_bytes());
         frm1.extend_from_slice(&h.to_le_bytes());
         frm1.extend_from_slice(&stride.to_le_bytes());
-        frm1.extend_from_slice(&3u64.to_le_bytes());
-        frm1.extend_from_slice(&3000u64.to_le_bytes());
+        frm1.extend_from_slice(&4u64.to_le_bytes());
+        frm1.extend_from_slice(&4000u64.to_le_bytes());
         frm1.extend_from_slice(&frame2);
         let d3 = dec.decode_packet(&frm1).unwrap();
         assert!(d3.is_keyframe);
-        assert_eq!(d3.seq, 3);
+        assert_eq!(d3.seq, 4);
         assert_eq!(d3.bgra, frame2);
     }
 

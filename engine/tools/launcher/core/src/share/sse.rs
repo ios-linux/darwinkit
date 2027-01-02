@@ -20,10 +20,28 @@ use std::time::{Duration, Instant};
 pub const MAX_SUBSCRIBERS: usize = 64;
 /// Default bounded replay history kept for `Last-Event-ID` reconnects.
 pub const DEFAULT_HISTORY_CAP: usize = 256;
+/// Maximum number of deduplicated state channels retained in `HubInner.latest` (bounds memory).
+pub const MAX_LATEST_KEYS: usize = 256;
 /// Default SSE proxy keepalive interval (beats cloudflared's 100 s idle cutoff).
 pub const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(15);
 /// Default client reconnect retry hint sent in SSE frames (ms).
 pub const DEFAULT_RETRY_MS: u64 = 2000;
+
+/// Parses and validates an in-band WebSocket resize control message (`{"t":"resize","w":...,"w2":...}`)
+/// sent by `engine.js` so `share/server.rs` can dynamically adjust stream encoder width with 0 WS reconnects.
+/// Returns `Some((w, w2))` clamped to `240..=2048` and rounded to multiples of 16.
+pub fn parse_ws_resize_msg(v: &Value) -> Option<(u32, Option<u32>)> {
+    if v["t"].as_str() != Some("resize") {
+        return None;
+    }
+    let clamp16 = |n: u64| -> u32 {
+        let clamped = n.clamp(240, 2048) as u32;
+        ((clamped + 8) / 16 * 16).clamp(240, 2048)
+    };
+    let w = clamp16(v["w"].as_u64()?);
+    let w2 = v["w2"].as_u64().map(clamp16);
+    Some((w, w2))
+}
 
 /// Multiplexed channels carried over the single `/api/hub/events` stream.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -196,9 +214,12 @@ pub const KEEPALIVE_FRAME: &str = ": keepalive\n\n";
 struct HubInner {
     history: VecDeque<SseEvent>,
     history_cap: usize,
-    /// Latest full snapshot per channel for instant initial sync when a client connects fresh
-    /// or reconnects with an evicted `Last-Event-ID`.
+    /// Latest full snapshot per deduplicated state channel (bounded to `max_latest_keys`) for
+    /// instant initial sync and cursor-lag resyncs. Append-only stream events (`dedup == false`)
+    /// are intentionally NOT stored here.
     latest: HashMap<SseChannel, (SseEvent, [u8; 32])>,
+    latest_order: VecDeque<SseChannel>,
+    max_latest_keys: usize,
     closed: bool,
 }
 
@@ -219,6 +240,10 @@ impl Default for SseHub {
 
 impl SseHub {
     pub fn new(history_cap: usize, max_subscribers: usize) -> Self {
+        Self::with_limits(history_cap, max_subscribers, MAX_LATEST_KEYS)
+    }
+
+    pub fn with_limits(history_cap: usize, max_subscribers: usize, max_latest_keys: usize) -> Self {
         Self {
             next_id: AtomicU64::new(1),
             subscribers: AtomicUsize::new(0),
@@ -227,6 +252,8 @@ impl SseHub {
                 history: VecDeque::with_capacity(history_cap.min(1024)),
                 history_cap: history_cap.max(1),
                 latest: HashMap::new(),
+                latest_order: VecDeque::new(),
+                max_latest_keys: max_latest_keys.max(1),
                 closed: false,
             }),
             cv: Condvar::new(),
@@ -235,9 +262,10 @@ impl SseHub {
 
     /// Publishes `data` on `channel`.
     ///
-    /// When `dedup == true` (the default for state channels like `HubState`/`Phones`/`Pools`/`Aot`),
-    /// identical consecutive payloads on the same channel are suppressed (`Ok(None)`) so unchanged
-    /// state emits zero bytes over the wire. Returns `Some(event_id)` when emitted.
+    /// When `dedup == true` (state channels like `HubState`/`Phones`/`Pools`/`Aot`), identical
+    /// consecutive payloads on the same channel are suppressed (`None`) and the snapshot is stored
+    /// in bounded `latest`. When `dedup == false` (append-only log/net streams), every event is
+    /// emitted into `history` without polluting `latest`.
     pub fn publish(&self, channel: SseChannel, data: Value, dedup: bool) -> Option<u64> {
         let digest: [u8; 32] = {
             let bytes = data.to_string();
@@ -263,13 +291,31 @@ impl SseHub {
             data,
             retry_ms: None,
         };
-        guard.latest.insert(channel, (ev.clone(), digest));
+        if dedup {
+            let existed = guard.latest.insert(channel.clone(), (ev.clone(), digest)).is_some();
+            if existed {
+                guard.latest_order.retain(|c| c != &channel);
+            }
+            guard.latest_order.push_back(channel);
+            while guard.latest.len() > guard.max_latest_keys {
+                if let Some(evicted) = guard.latest_order.pop_front() {
+                    guard.latest.remove(&evicted);
+                } else {
+                    break;
+                }
+            }
+        }
         if guard.history.len() >= guard.history_cap {
             guard.history.pop_front();
         }
         guard.history.push_back(ev);
         self.cv.notify_all();
         Some(id)
+    }
+
+    /// Number of state snapshots currently retained in `latest`.
+    pub fn latest_count(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).latest.len()
     }
 
     /// Convenience wrapper for state channels (always deduplicated).
@@ -392,6 +438,8 @@ impl Drop for SseSubscription {
 
 impl SseSubscription {
     /// Waits up to `timeout` for the next batch of matching events (or returns immediately if queued).
+    /// When the subscriber fell behind and `history` evicted events past `self.cursor`, resyncs
+    /// matching state snapshots from `latest` before delivering newer history events (M5).
     pub fn next_batch(&mut self, timeout: Duration) -> PollResult {
         if !self.pending.is_empty() {
             return PollResult::Events(self.pending.drain(..).collect());
@@ -399,12 +447,32 @@ impl SseSubscription {
         let deadline = Instant::now() + timeout;
         let mut guard = self.hub.inner.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            let mut batch: Vec<SseEvent> = guard
+            let lagged = guard
                 .history
-                .iter()
-                .filter(|e| e.id > self.cursor && self.filter.matches(&e.channel))
-                .cloned()
-                .collect();
+                .front()
+                .is_some_and(|oldest| self.cursor > 0 && self.cursor + 1 < oldest.id);
+            let mut batch: Vec<SseEvent> = if lagged {
+                let mut resync: Vec<SseEvent> = guard
+                    .latest
+                    .values()
+                    .filter(|(e, _)| self.filter.matches(&e.channel))
+                    .map(|(e, _)| e.clone())
+                    .collect();
+                let resync_ids: HashSet<u64> = resync.iter().map(|e| e.id).collect();
+                for e in guard.history.iter() {
+                    if e.id > self.cursor && !resync_ids.contains(&e.id) && self.filter.matches(&e.channel) {
+                        resync.push(e.clone());
+                    }
+                }
+                resync
+            } else {
+                guard
+                    .history
+                    .iter()
+                    .filter(|e| e.id > self.cursor && self.filter.matches(&e.channel))
+                    .cloned()
+                    .collect()
+            };
             if let Some(newest) = guard.history.back() {
                 if newest.id > self.cursor {
                     self.cursor = newest.id;
@@ -466,6 +534,49 @@ impl SseSubscription {
         }
         Ok(sent)
     }
+}
+
+/// Ready-to-wire HTTP handler helper for `GET /api/hub/events[?channels=...&phone=...]` in `share/server.rs`.
+/// Parses query params + `Last-Event-ID`, opens an [`SseSubscription`], and writes the SSE stream
+/// (returning HTTP `503 Service Unavailable` cleanly when `MAX_SUBSCRIBERS` is saturated).
+pub fn handle_sse_upgrade(
+    hub: &Arc<SseHub>,
+    writer: &mut impl Write,
+    query: Option<&str>,
+    last_event_id_hdr: Option<&str>,
+    keepalive: Duration,
+    stop: &AtomicBool,
+    extra_headers: &[(&str, &str)],
+) -> std::io::Result<usize> {
+    let mut channels_csv: Option<String> = None;
+    let mut phone: Option<String> = None;
+    if let Some(q) = query {
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                match k {
+                    "channels" => channels_csv = Some(v.to_string()),
+                    "phone" => phone = Some(v.to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let last_id = last_event_id_hdr.and_then(|s| s.trim().parse::<u64>().ok());
+    let filter = SseFilter::from_query(channels_csv.as_deref(), phone.as_deref());
+    let mut sub = match hub.subscribe(last_id, filter) {
+        Ok(s) => s,
+        Err(reason) => {
+            let body = format!("{{\"error\":\"{}\"}}", sanitize_sse_field(reason));
+            let resp = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            writer.write_all(resp.as_bytes())?;
+            writer.flush()?;
+            return Ok(0);
+        }
+    };
+    sub.stream_to_writer(writer, keepalive, stop, extra_headers)
 }
 
 #[cfg(test)]
@@ -591,5 +702,49 @@ mod tests {
         assert!(text.contains("Content-Type: text/event-stream"));
         assert!(text.contains("event: hub.state"));
         assert!(text.contains("event: aot"));
+    }
+
+    #[test]
+    fn bounded_latest_skips_stream_events_and_resyncs_on_cursor_eviction_lag() {
+        let hub = Arc::new(SseHub::with_limits(2, 4, 2));
+        hub.publish_state(SseChannel::HubState, json!({"v": 1}));
+        hub.publish_state(SseChannel::Phones, json!([{"id": "p1"}]));
+        // Append-only stream events MUST NOT enter `latest` or evict state snapshots
+        hub.publish_stream(SseChannel::DeviceLogs("p1".into()), json!("log-1"));
+        assert_eq!(hub.latest_count(), 2);
+        // Adding a 3rd distinct state channel evicts the oldest (`HubState`) keeping latest <= 2
+        hub.publish_state(SseChannel::Pools, json!([{"pool": "ci"}]));
+        assert_eq!(hub.latest_count(), 2);
+
+        // Create subscriber at cursor=1, then overflow history_cap=2 to trigger lag resync
+        let mut sub = hub.subscribe(None, SseFilter::default()).unwrap();
+        let _ = sub.next_batch(Duration::from_millis(10)); // drain initial snapshot
+        hub.publish_stream(SseChannel::DeviceLogs("p1".into()), json!("burst-1"));
+        hub.publish_stream(SseChannel::DeviceLogs("p1".into()), json!("burst-2"));
+        hub.publish_stream(SseChannel::DeviceLogs("p1".into()), json!("burst-3"));
+        let PollResult::Events(evs) = sub.next_batch(Duration::from_millis(50)) else {
+            panic!("expected lagged resync batch");
+        };
+        // Lagged resync must include current state snapshots (`Phones`, `Pools`) + newest history
+        assert!(evs.iter().any(|e| e.channel == SseChannel::Phones));
+        assert!(evs.iter().any(|e| e.channel == SseChannel::Pools));
+        assert!(evs.iter().any(|e| e.data == json!("burst-3")));
+
+        // Verify WS resize helper & SSE upgrade helper
+        assert_eq!(parse_ws_resize_msg(&json!({"t": "resize", "w": 900, "w2": 540})), Some((896, Some(544))));
+        assert_eq!(parse_ws_resize_msg(&json!({"t": "resize", "w": 99999})), Some((2048, None)));
+        assert_eq!(parse_ws_resize_msg(&json!({"t": "touch", "w": 500})), None);
+
+        let stop = AtomicBool::new(false);
+        let hub2 = Arc::clone(&hub);
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            hub2.shutdown();
+        });
+        let mut wire = Vec::new();
+        let sent = handle_sse_upgrade(&hub, &mut wire, Some("channels=pools"), None, Duration::from_secs(1), &stop, &[]).unwrap();
+        t.join().unwrap();
+        assert_eq!(sent, 1);
+        assert!(String::from_utf8(wire).unwrap().contains("event: pools"));
     }
 }

@@ -42,25 +42,31 @@ pub fn main(a: Vec<String>) -> Result<i32> {
         return Ok(0);
     }
     if a.psi {
-        let mode = psi_jetsam::detect_mode(a.cgroup.as_deref());
+        super::catch(&[libc::SIGINT, libc::SIGTERM]);
         let trigger = psi_jetsam::PsiTrigger::default();
-        let wait_for = if a.once { Duration::from_millis(250) } else { Duration::from_secs(2) };
-        let events = psi_jetsam::wait_next_cycle(mode, a.cgroup.as_deref(), trigger, wait_for)?;
-        if a.v || a.once {
-            let st = psi_jetsam::probe_status(a.cgroup.as_deref(), &psi_jetsam::PressureThresholds::default());
-            println!(
-                "{}",
-                serde_json::to_string(&serde_json::json!({
-                    "mode": st.mode,
-                    "pressure": st.pressure_level,
-                    "events": events.len()
-                }))?
-            );
-            if a.once {
-                return Ok(0);
-            }
-        }
-        jetsam::run(a.once, a.v, a.status)?;
+        let poll_interval = if a.once { Duration::from_millis(250) } else { Duration::from_secs(2) };
+        let source = psi_jetsam::LiveProcSource::new(a.cgroup.clone());
+        let executor = psi_jetsam::LiveActionExecutor::new(a.cgroup.as_deref());
+        let mut supervisor = psi_jetsam::PsiJetsamSupervisor::new(
+            source,
+            executor,
+            psi_jetsam::PressureThresholds::default(),
+            psi_jetsam::JetsamPolicy::default(),
+        );
+        supervisor.run_loop(
+            a.cgroup.as_deref(),
+            trigger,
+            poll_interval,
+            a.once,
+            &super::stopped,
+            |tick| {
+                if a.v || a.once {
+                    if let Ok(line) = serde_json::to_string(tick) {
+                        println!("{line}");
+                    }
+                }
+            },
+        )?;
         return Ok(0);
     }
     match (a.simulate, a.front) {

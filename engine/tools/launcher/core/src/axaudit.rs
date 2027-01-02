@@ -68,6 +68,10 @@ pub struct Report {
     pub infos: usize,
     pub findings: Vec<Finding>,
     pub rules: Vec<String>,
+    /// Whether the simulator locale was live-toggled to RTL during this audit (always `false`
+    /// today because iOS `devctl locale` takes effect on the next app launch; RTL checks audit
+    /// the current layout & directional symbols honestly).
+    pub rtl_toggled: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
     pub ms: u64,
@@ -766,6 +770,11 @@ pub fn audit(inst: &Instance, opts: &AuditOpts) -> Result<Report> {
         notes.push(format!("{}: no hit-region check (the focus engine / the watch's own sizes)", snap.platform));
     }
     let (mut findings, checked) = check(&snap, px.as_ref(), opts);
+    if opts.rtl && on("rtl-layout") {
+        notes.push(
+            "rtl-layout: audited current frames and directional symbols without live RTL locale restart (rtl_toggled=false; set RTL via 'x86sim locale --language ar --locale ar_SA' and relaunch the app for full UIKit/SwiftUI mirroring)".into(),
+        );
+    }
     if opts.dark_mode && on("dark-mode-contrast") && snap.platform != "xros" {
         match dark_mode_contrast(inst, opts) {
             Ok(mut f) => findings.append(&mut f),
@@ -804,6 +813,7 @@ pub fn audit(inst: &Instance, opts: &AuditOpts) -> Result<Report> {
         warnings: count("warning"),
         infos: count("info"),
         rules: RULES.iter().filter(|r| on(r)).map(|r| r.to_string()).collect(),
+        rtl_toggled: false,
         findings,
         notes,
         ms: t0.elapsed().as_millis() as u64,
