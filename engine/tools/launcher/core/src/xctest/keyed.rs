@@ -93,7 +93,7 @@ impl Archiver {
             Ns::Str(s) => Value::String(s.clone()),
             Ns::Num(n) => Value::Integer((*n).into()),
             Ns::Url(p) => {
-                let u = if p.contains("://") { p.clone() } else { format!("file://{p}") };
+                let u = if p.contains("://") { p.clone() } else { format!("file://{}", super::quote(p, "/")) };
                 d.insert("NS.base".into(), Value::Uid(Uid::new(0)));
                 d.insert("NS.relative".into(), self.field(&Ns::Str(u)));
                 d.insert("$class".into(), self.class(&["NSURL", "NSObject"]));
@@ -177,5 +177,24 @@ mod tests {
         assert_eq!(root["none"], Value::Uid(Uid::new(0)));
         // (the array's member is an object of its own)
         assert!(objs.iter().any(|o| o.as_signed_integer() == Some(1)));
+    }
+
+    #[test]
+    fn url_percent_encodes_spaces_and_special_chars() {
+        let decode_rel = |raw: &str| -> String {
+            let b = archive(&Ns::Url(raw.into()));
+            let v = Value::from_reader(std::io::Cursor::new(b)).unwrap();
+            let objs = v.as_dictionary().unwrap()["$objects"].as_array().unwrap();
+            let url_obj = objs[1].as_dictionary().unwrap();
+            let rel_uid = url_obj["NS.relative"].as_uid().unwrap().get() as usize;
+            objs[rel_uid].as_string().unwrap().to_string()
+        };
+        assert_eq!(
+            decode_rel("/Users/jane doe/My App #1/Foo?bar/café/Tests.xctest"),
+            "file:///Users/jane%20doe/My%20App%20%231/Foo%3Fbar/caf%C3%A9/Tests.xctest"
+        );
+        assert_eq!(decode_rel("/tmp/plain_dir/Tests-1.0.xctest"), "file:///tmp/plain_dir/Tests-1.0.xctest");
+        assert_eq!(decode_rel("https://example.com/a%20b?x=1#top"), "https://example.com/a%20b?x=1#top");
+        assert_eq!(decode_rel("file:///already%20encoded/Tests.xctest"), "file:///already%20encoded/Tests.xctest");
     }
 }

@@ -272,7 +272,7 @@ static void drive_queue(id runner, id config);
 	if (sel == NSSelectorFromString(@"_XCT_getProgressForLaunch:"))
 		answer = @1.0f;
 	if (sel == NSSelectorFromString(@"_XCT_terminateProcess:"))
-		answer = @(host_request(@"terminate", @{@"token": objs[0]}) >= 0);
+		answer = @(host_request(@"terminate", @{@"token": objs[0]}) > 0);
 	if (answer) {
 		@synchronized (answers) { [answers addObject:answer]; }
 	}

@@ -762,7 +762,17 @@ pub fn attachments(raw: &Path, tests: &mut [Test]) -> Vec<Attachment> {
     for e in jsonl(&raw.join("index.jsonl")) {
         let Some(file) = e["file"].as_str().filter(|f| !f.is_empty()) else { continue };
         let k = find_test(tests, &e, true);
-        if k.is_some_and(|k| ["passed", "expected_failure"].contains(&tests[k].result.as_str())) && e["lifetime"].as_i64() == Some(1) {
+        let lifetime = e["lifetime"]
+            .as_i64()
+            .map(|x| x.to_string())
+            .or_else(|| e["lifetime"].as_str().filter(|s| !s.is_empty()).map(String::from));
+        let delete_on_success = matches!(lifetime.as_deref(), Some("1" | "deleteOnSuccess"));
+        if delete_on_success
+            && k.is_some_and(|k| {
+                ["passed", "expected_failure"].contains(&tests[k].result.as_str())
+                    && !tests[k].failed_once()
+            })
+        {
             continue;
         }
         let folder = k.map_or("_run".to_string(), |k| format!("{}.{}", tests[k].short_class(), tests[k].name));
@@ -789,6 +799,7 @@ pub fn attachments(raw: &Path, tests: &mut [Test]) -> Vec<Attachment> {
             issue: e["issue"].as_i64(),
             time: e["time"].as_f64().filter(|t| *t != 0.0),
             activity: e["activity"].as_str().filter(|a| !a.is_empty()).map(String::from),
+            lifetime,
             ..Default::default()
         };
         match k {
@@ -818,15 +829,31 @@ fn activities(raw: &Path, tests: &mut [Test]) {
     for (k, nodes) in per {
         let mut order: Vec<&String> = nodes.keys().collect();
         order.sort_by(|a, b| nodes[*a].1.start.unwrap_or(0.0).partial_cmp(&nodes[*b].1.start.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
-        let parent_of = |u: &String| nodes[u].0.clone().filter(|p| nodes.contains_key(p));
-        fn build(u: &String, nodes: &indexmap::IndexMap<String, (Option<String>, Activity)>, order: &[&String], parent_of: &dyn Fn(&String) -> Option<String>, depth: usize) -> Activity {
+        let mut children_of: HashMap<Option<&str>, Vec<&str>> = HashMap::with_capacity(order.len());
+        for &u in &order {
+            let parent = nodes[u].0.as_deref().filter(|&p| p != u.as_str() && nodes.contains_key(p));
+            children_of.entry(parent).or_default().push(u.as_str());
+        }
+        fn build(
+            u: &str,
+            nodes: &indexmap::IndexMap<String, (Option<String>, Activity)>,
+            children_of: &HashMap<Option<&str>, Vec<&str>>,
+            depth: usize,
+        ) -> Activity {
             let mut a = nodes[u].1.clone();
             if depth < 64 {
-                a.children = order.iter().filter(|c| parent_of(c).as_ref() == Some(u)).map(|c| build(c, nodes, order, parent_of, depth + 1)).collect();
+                if let Some(kids) = children_of.get(&Some(u)) {
+                    a.children = kids.iter().map(|c| build(c, nodes, children_of, depth + 1)).collect();
+                }
             }
             a
         }
-        tests[k].activities = order.iter().filter(|u| parent_of(u).is_none()).map(|u| build(u, &nodes, &order, &parent_of, 0)).collect();
+        tests[k].activities = children_of
+            .get(&None)
+            .into_iter()
+            .flatten()
+            .map(|u| build(u, &nodes, &children_of, 0))
+            .collect();
     }
 }
 
@@ -908,6 +935,7 @@ pub fn ide_records(events: &Path, raw: &Path) -> bool {
     let mut opened: HashMap<String, Vec<String>> = HashMap::new();
     let mut parents: HashMap<String, Value> = HashMap::new();
     let mut issues_seen: HashMap<String, i64> = HashMap::new();
+    let mut expected_issues_seen: HashMap<String, i64> = HashMap::new();
     let mut seq = 0;
     let mut attach = |a: &Value, test: &str, activity: Value, from: &str, issue: Value, idx: &mut Vec<Value>| {
         seq += 1;
@@ -957,8 +985,11 @@ pub fn ide_records(events: &Path, raw: &Path) -> bool {
                 }
             }
             "_XCT_testCaseWithIdentifier:didRecordExpectedFailure:" => {
+                let n = expected_issues_seen.entry(test.clone()).or_insert(0);
+                let k = *n;
+                *n += 1;
                 for a in a1["issue"]["attachments"].as_array().into_iter().flatten() {
-                    attach(a, &test, Value::Null, "issue", Value::Null, &mut idx);
+                    attach(a, &test, Value::Null, "expected-issue", Value::from(k), &mut idx);
                 }
             }
             "_XCT_testCaseWithIdentifier:didMeasureMetric:file:line:" => {
@@ -979,6 +1010,42 @@ pub fn ide_records(events: &Path, raw: &Path) -> bool {
 /// text without its blank lines and trailing whitespace
 fn solid(text: &str) -> String {
     text.split('\n').filter(|l| !l.trim().is_empty()).map(str::trim_end).collect::<Vec<_>>().join("\n")
+}
+
+fn apply_ide_issues(fs: &mut [&mut Issue], issues: &[Value]) {
+    if fs.is_empty() || issues.is_empty() {
+        return;
+    }
+    let pairs: Vec<(usize, &Value)> = if fs.len() == issues.len() {
+        issues.iter().enumerate().collect()
+    } else {
+        let mut left: Vec<&Value> = issues.iter().collect();
+        let mut out = vec![];
+        for (k, f) in fs.iter().enumerate() {
+            if let Some(i) = left.iter().position(|i| {
+                let needle = solid(i["compactDescription"].as_str().unwrap_or(""));
+                !needle.is_empty() && solid(&f.message).contains(&needle)
+            }) {
+                out.push((k, left.remove(i)));
+            }
+        }
+        out
+    };
+    for (k, i) in pairs {
+        let f = &mut fs[k];
+        // XCTest's own text: the output's lines of it lose what ends it and its blank lines (and what the test printed
+        // right after the issue is read as more lines of it)
+        if let Some(m) = i["compactDescription"].as_str() {
+            if !f.message.is_empty() && !m.trim().is_empty() && (solid(&f.message) + "\n").starts_with(&(solid(m) + "\n")) {
+                f.message = m.into();
+            }
+        }
+        f.detail = i["detailedDescription"].as_str().map(String::from).or(f.detail.take());
+        if let Some(e) = Some(&i["error"]).filter(|e| e.is_object()).and_then(|e| serde_json::from_value::<ErrorInfo>(e.clone()).ok()) {
+            f.error = Some(e);
+        }
+        f.activity = i["_activity"].as_str().map(String::from).or(f.activity.take());
+    }
 }
 
 /// IDE mode: what the IDE learns of each issue that the output does not tell: its exact text, detailed description,
@@ -1017,36 +1084,17 @@ pub fn ide_issues(events: &Path, tests: &mut [Test]) {
     }
     for ((cls, name, expected), issues) in per {
         let Some(t) = tests.iter_mut().find(|t| t.name == name && t.short_class() == cls) else { continue };
-        let fs = if expected { &mut t.expected_failures } else { &mut t.failures };
-        if fs.is_empty() {
-            continue;
+        {
+            let mut refs: Vec<&mut Issue> = if expected { t.expected_failures.iter_mut().collect() } else { t.failures.iter_mut().collect() };
+            apply_ide_issues(&mut refs, &issues);
         }
-        let pairs: Vec<(usize, Value)> = if fs.len() == issues.len() {
-            issues.into_iter().enumerate().collect()
-        } else {
-            let mut left = issues;
-            let mut out = vec![];
-            for (k, f) in fs.iter().enumerate() {
-                if let Some(i) = left.iter().position(|i| solid(&f.message).contains(&solid(i["compactDescription"].as_str().unwrap_or("")))) {
-                    out.push((k, left.remove(i)));
-                }
-            }
-            out
-        };
-        for (k, i) in pairs {
-            let f = &mut fs[k];
-            // XCTest's own text: the output's lines of it lose what ends it and its blank lines (and what the test printed
-            // right after the issue is read as more lines of it)
-            if let Some(m) = i["compactDescription"].as_str() {
-                if !f.message.is_empty() && !m.trim().is_empty() && (solid(&f.message) + "\n").starts_with(&(solid(m) + "\n")) {
-                    f.message = m.into();
-                }
-            }
-            f.detail = i["detailedDescription"].as_str().map(String::from).or(f.detail.take());
-            if let Some(e) = Some(&i["error"]).filter(|e| e.is_object()).and_then(|e| serde_json::from_value::<ErrorInfo>(e.clone()).ok()) {
-                f.error = Some(e);
-            }
-            f.activity = i["_activity"].as_str().map(String::from).or(f.activity.take());
+        if !t.iterations.is_empty() {
+            let mut iter_refs: Vec<&mut Issue> = t
+                .iterations
+                .iter_mut()
+                .flat_map(|r| if expected { r.expected_failures.iter_mut() } else { r.failures.iter_mut() })
+                .collect();
+            apply_ide_issues(&mut iter_refs, &issues);
         }
     }
 }
@@ -1278,6 +1326,95 @@ mod tests {
         let tree: Vec<(&str, Vec<&str>)> = t[0].activities.iter().map(|n| (&n.title[..], n.children.iter().map(|c| &c.title[..]).collect())).collect();
         assert_eq!(tree, vec![("Start Test at x", vec![]), ("Waiting 2.0s", vec!["Checking existence"]), ("Collecting debug", vec!["Requesting snapshot"])]);
         assert_eq!(t[0].attachments[0].activity.as_deref(), Some(&u[1][..]));
+        assert_eq!(t[0].attachments[0].lifetime.as_deref(), Some("1"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn attachments_preserve_lifetime_and_keep_flaky_retry_attachments() {
+        let d = std::env::temp_dir().join(format!("xct-att-life-{}", std::process::id()));
+        let raw = d.join("attachments/.raw-Flaky");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&raw).unwrap();
+        for f in ["keep.txt", "clean_drop.txt", "flaky_keep.txt"] {
+            std::fs::write(raw.join(f), f).unwrap();
+        }
+        let rows = [
+            serde_json::json!({"test": "-[M.C testFail]", "name": "Keep", "uti": "public.plain-text", "lifetime": 0, "from": "test", "seq": 1, "file": "keep.txt"}),
+            serde_json::json!({"test": "-[M.C testPass]", "name": "Drop", "uti": "public.plain-text", "lifetime": 1, "from": "test", "seq": 2, "file": "clean_drop.txt"}),
+            serde_json::json!({"test": "-[M.C testFlaky]", "name": "Iter1Shot", "uti": "public.plain-text", "lifetime": 1, "from": "test", "seq": 3, "file": "flaky_keep.txt"}),
+        ];
+        std::fs::write(raw.join("index.jsonl"), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        let mut tests = vec![
+            Test { result: "failed".into(), ..Test::new("M.C", "testFail") },
+            Test { result: "passed".into(), ..Test::new("M.C", "testPass") },
+            Test {
+                result: "passed".into(),
+                iterations: vec![
+                    Iteration { iteration: 1, result: "failed".into(), ..Default::default() },
+                    Iteration { iteration: 2, result: "passed".into(), ..Default::default() },
+                ],
+                ..Test::new("M.C", "testFlaky")
+            },
+        ];
+        attachments(&raw, &mut tests);
+        assert_eq!(tests[0].attachments.len(), 1);
+        assert_eq!(tests[0].attachments[0].lifetime.as_deref(), Some("0"));
+        assert!(tests[1].attachments.is_empty(), "deleteOnSuccess must be pruned for clean passing tests");
+        assert_eq!(tests[2].attachments.len(), 1, "deleteOnSuccess must be kept when an earlier retry iteration failed");
+        assert_eq!(tests[2].attachments[0].lifetime.as_deref(), Some("1"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ide_records_and_issues_handle_expected_attachments_iterations_and_empty_compact() {
+        let d = std::env::temp_dir().join(format!("xct-ide-fix-{}", std::process::id()));
+        let raw = d.join("raw");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let evs = [
+            serde_json::json!({
+                "sel": "_XCT_testCaseWithIdentifier:didRecordExpectedFailure:",
+                "args": [
+                    {"components": ["C", "testBoth"]},
+                    {"issue": {"compactDescription": "xfail", "attachments": [{"name": "xf", "uniformTypeIdentifier": "public.plain-text", "lifetime": 0, "payload": {"text": "x"}}]}}
+                ]
+            }),
+            serde_json::json!({
+                "sel": "_XCT_testCaseWithIdentifier:didRecordIssue:",
+                "args": [
+                    {"components": ["C", "testFlaky"]},
+                    {"compactDescription": "", "detailedDescription": "empty-should-not-match"}
+                ]
+            }),
+            serde_json::json!({
+                "sel": "_XCT_testCaseWithIdentifier:didRecordIssue:",
+                "args": [
+                    {"components": ["C", "testFlaky"]},
+                    {"compactDescription": "boom", "detailedDescription": "full boom detail"}
+                ]
+            }),
+        ];
+        let ev_path = d.join("events.jsonl");
+        std::fs::write(&ev_path, evs.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        assert!(ide_records(&ev_path, &raw));
+        let idx = jsonl(&raw.join("index.jsonl"));
+        assert_eq!(idx.len(), 1);
+        assert_eq!(idx[0]["from"].as_str(), Some("expected-issue"));
+        assert_eq!(idx[0]["issue"].as_i64(), Some(0));
+
+        let mut tests = vec![Test {
+            result: "passed".into(),
+            failures: vec![Issue::new(Some("/a.swift".into()), Some(10), "boom")],
+            iterations: vec![
+                Iteration { iteration: 1, result: "failed".into(), failures: vec![Issue::new(Some("/a.swift".into()), Some(10), "boom")], ..Default::default() },
+                Iteration { iteration: 2, result: "passed".into(), ..Default::default() },
+            ],
+            ..Test::new("M.C", "testFlaky")
+        }];
+        ide_issues(&ev_path, &mut tests);
+        assert_eq!(tests[0].failures[0].detail.as_deref(), Some("full boom detail"));
+        assert_eq!(tests[0].iterations[0].failures[0].detail.as_deref(), Some("full boom detail"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

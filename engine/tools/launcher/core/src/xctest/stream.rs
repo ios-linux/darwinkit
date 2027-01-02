@@ -100,6 +100,19 @@ fn text(o: &Obj, k: &str) -> String {
     o.text(k).unwrap_or("").to_string()
 }
 
+fn suite_child_path(parent_path: &[String], o: &Obj) -> Vec<String> {
+    let name = text(o, "suiteName");
+    if matches!(name.as_str(), "All tests" | "Selected tests") || name.ends_with(".xctest") {
+        Vec::new()
+    } else {
+        let mut p = parent_path.to_vec();
+        if !name.is_empty() {
+            p.push(name);
+        }
+        p
+    }
+}
+
 /// A test case's output as Xcode receives it: its "started" line, each failure's line on its own, the rest together
 fn chunks(out: &str) -> Vec<(bool, String)> {
     let ls = super::actionlog::lines_keep(out);
@@ -194,17 +207,18 @@ impl Stream<'_> {
         }
     }
 
-    fn suite_started(&mut self, o: &Obj, starts: bool) -> Option<Val> {
+    fn suite_started(&mut self, o: &Obj, own_path: &[String], starts: bool) -> Option<Val> {
         let name = text(o, "suiteName");
         let g = self.w.stream.groups.get(&name).cloned()?;
-        if self.announced.insert(name) {
+        let key = if own_path.is_empty() { name } else { own_path.join("/") };
+        if self.announced.insert(key) {
             // (its summary as testSuiteStarted says it: no subtests, no time yet)
             let mut sg = g.clone();
             sg.obj_mut().set("duration", vd(0.0));
             sg.obj_mut().set("subtests", Val::Arr(vec![]));
             self.ev("testSuiteStarted", "TestEventPayload", vec![("resultInfo", self.info.clone()), ("testIdentifier", sg)]);
             if starts {
-                self.early_starts(o);
+                self.early_starts(o, own_path);
             }
         }
         Some(g)
@@ -216,15 +230,30 @@ impl Stream<'_> {
         !kids.is_empty() && kids.iter().all(|k| k.get("testName").is_some() && k.text("duration").and_then(|x| x.parse::<f64>().ok()).is_some_and(|x| x < FAST_TEST))
     }
 
+    fn resolve_case_keys(&self, path: &[String], raw_test: &str) -> (String, String, String) {
+        let raw_ident = if path.is_empty() { raw_test.to_string() } else { format!("{}/{raw_test}", path.join("/")) };
+        let raw_symbol = if path.is_empty() { raw_test.to_string() } else { format!("{}.{raw_test}", path.join(".")) };
+        if self.w.stream.tests.contains_key(&raw_ident) || self.issues.contains_key(&raw_symbol) {
+            return (raw_ident, raw_test.to_string(), raw_symbol);
+        }
+        if let Some(bare) = raw_test.strip_suffix("()") {
+            let alt_ident = if path.is_empty() { bare.to_string() } else { format!("{}/{bare}", path.join("/")) };
+            let alt_symbol = if path.is_empty() { bare.to_string() } else { format!("{}.{bare}", path.join(".")) };
+            if self.w.stream.tests.contains_key(&alt_ident) || self.issues.contains_key(&alt_symbol) {
+                return (alt_ident, bare.to_string(), alt_symbol);
+            }
+        }
+        (raw_ident, raw_test.to_string(), raw_symbol)
+    }
+
     /// a fast suite's tests' starts, all at once
-    fn early_starts(&mut self, o: &Obj) {
+    fn early_starts(&mut self, o: &Obj, own_path: &[String]) {
         if !Self::fast(o) {
             return;
         }
-        let name = text(o, "suiteName");
         for k in o.objs("subsections") {
-            let tn = text(k, "testName");
-            let ident = format!("{name}/{tn}");
+            let raw_tn = text(k, "testName");
+            let (ident, tn, _) = self.resolve_case_keys(own_path, &raw_tn);
             if self.started_early.insert(ident.clone()) {
                 self.test_started(&ident, &tn);
             }
@@ -261,8 +290,19 @@ impl Stream<'_> {
         l.done = true;
     }
 
-    fn suite(&mut self, o: &Obj, parent: usize, chain: &[usize], pending: &mut Vec<Val>, launch: Option<&mut Launch>, next_suite: Option<&Obj>) {
-        let g = self.suite_started(o, true);
+    #[allow(clippy::too_many_arguments)]
+    fn suite<'o>(
+        &mut self,
+        o: &'o Obj,
+        parent: usize,
+        chain: &[usize],
+        parent_path: &[String],
+        pending: &mut Vec<Val>,
+        launch: Option<&mut Launch>,
+        next_suite: Option<(&'o Obj, Vec<String>)>,
+    ) {
+        let own_path = suite_child_path(parent_path, o);
+        let g = self.suite_started(o, &own_path, true);
         let idx = self.created(o, parent, None);
         let out = text(o, "emittedOutput");
         let kids = o.objs("subsections");
@@ -280,8 +320,11 @@ impl Stream<'_> {
         self.messages(&o.objs("messages"), idx);
         // (Xcode 27.2: the suites a suite starts with are announced together, right after its own first line)
         let mut k0 = kids.first().copied();
+        let mut p0 = own_path.clone();
         while let Some(k) = k0.filter(|k| k.get("testName").is_none()) {
-            self.suite_started(k, true);
+            let next_p = suite_child_path(&p0, k);
+            self.suite_started(k, &next_p, true);
+            p0 = next_p;
             k0 = k.objs("subsections").first().copied();
         }
         if kids.first().is_some_and(|k| k.get("testName").is_none()) {
@@ -290,11 +333,16 @@ impl Stream<'_> {
         let mut inner = vec![idx];
         inner.extend_from_slice(chain);
         for (j, k) in kids.iter().enumerate() {
-            let nxt = kids.get(j + 1).copied().or(next_suite);
             if k.get("testName").is_some() {
-                self.case(k, idx, &inner, if j + 1 == kids.len() { next_suite } else { None });
+                let nxt = if j + 1 == kids.len() { next_suite.as_ref().map(|(n, p)| (*n, p.as_slice())) } else { None };
+                self.case(k, idx, &inner, &own_path, nxt);
             } else {
-                self.suite(k, idx, &inner, pending, None, nxt.filter(|n| n.get("testName").is_none()));
+                let nxt_for_child = match kids.get(j + 1).copied() {
+                    Some(n) if n.get("testName").is_none() => Some((n, suite_child_path(&own_path, n))),
+                    Some(_) => None,
+                    None => next_suite.clone(),
+                };
+                self.suite(k, idx, &inner, &own_path, pending, None, nxt_for_child);
             }
         }
         self.flush(0);
@@ -312,9 +360,13 @@ impl Stream<'_> {
         }
     }
 
-    fn case(&mut self, o: &Obj, parent: usize, chain: &[usize], next_suite: Option<&Obj>) {
-        let (suite, test) = (text(o, "suiteName"), text(o, "testName"));
-        let ident = format!("{suite}/{test}");
+    fn case(&mut self, o: &Obj, parent: usize, chain: &[usize], suite_path: &[String], next_suite: Option<(&Obj, &[String])>) {
+        let (suite_leaf, raw_test) = (text(o, "suiteName"), text(o, "testName"));
+        let mut path = suite_path.to_vec();
+        if path.is_empty() && !suite_leaf.is_empty() {
+            path.push(suite_leaf);
+        }
+        let (ident, test, symbol) = self.resolve_case_keys(&path, &raw_test);
         if !self.started_early.contains(&ident) {
             self.test_started(&ident, &test);
         }
@@ -335,11 +387,11 @@ impl Stream<'_> {
         }
         self.messages(&msgs, idx);
         self.closed(o, idx);
-        if let Some(n) = next_suite {
-            self.suite_started(n, false); // (the next suite is announced as its suite's last test ends)
+        if let Some((n, np)) = next_suite {
+            self.suite_started(n, np, false); // (the next suite is announced as its suite's last test ends)
         }
         let meta = self.w.stream.tests.get(&ident).cloned();
-        let issues = self.issues.remove(&format!("{suite}.{test}")).unwrap_or_default();
+        let issues = self.issues.remove(&symbol).unwrap_or_default();
         if self.started_early.contains(&ident) {
             self.batched.push(Queued::Finished(meta));
             self.after_finish.push(Queued::Emitted(issues));
@@ -351,13 +403,21 @@ impl Stream<'_> {
             self.after_finish.insert(0, Queued::Finished(meta));
             self.flush(1);
         }
-        if let Some(n) = next_suite {
-            self.early_starts(n);
+        if let Some((n, np)) = next_suite {
+            self.early_starts(n, np);
         }
     }
 
     fn run_target(&mut self, tg: &Obj, parent: usize, launches: &mut Vec<Obj>, launch_idx: Option<usize>, pending: &mut Vec<Val>) {
         let ti = self.created(tg, parent, None);
+        self.run_target_body(tg, ti, launches, launch_idx, pending);
+        self.closed(tg, ti);
+    }
+
+    fn run_target_body(&mut self, tg: &Obj, ti: usize, launches: &mut Vec<Obj>, launch_idx: Option<usize>, pending: &mut Vec<Val>) {
+        // Scope suite/early-start deduplication per target run so multi-target & multi-configuration runs don't suppress later targets.
+        self.announced.clear();
+        self.started_early.clear();
         let name = text(tg, "title").replacen("Test target ", "", 1);
         let lx = launches.iter().position(|x| text(x, "title") == format!("Launch {name}")).map(|k| launches.remove(k));
         let mut l = Launch::default();
@@ -393,13 +453,25 @@ impl Stream<'_> {
                 l.open.push((lx.clone(), li));
                 self.advisory(None);
             }
-            for k in kids.iter().filter(|k| !is_diag(k)) {
-                self.suite(k, wi, &[wi], pending, Some(&mut l), None);
+            let non_diag: Vec<&Obj> = kids.iter().copied().filter(|k| !is_diag(k)).collect();
+            for (j, &k) in non_diag.iter().enumerate() {
+                if k.get("testName").is_some() {
+                    self.case(k, wi, &[wi], &[], None);
+                } else {
+                    let nxt = non_diag
+                        .get(j + 1)
+                        .copied()
+                        .filter(|n| n.get("testName").is_none())
+                        .map(|n| (n, suite_child_path(&[], n)));
+                    self.suite(k, wi, &[wi], &[], pending, Some(&mut l), nxt);
+                }
             }
+            self.flush(0);
+            self.flush(1);
+            self.flush(2);
             self.close_launch(&mut l);
             self.closed(wk, wi);
         }
-        self.closed(tg, ti);
     }
 }
 
@@ -440,16 +512,21 @@ pub fn lines(w: &Writer, root: &str) -> Vec<String> {
         for &x in &rest {
             let xi = ids[&x];
             st.messages(&tops[x].objs("messages"), xi);
-            for tg in tops[x].objs("subsections") {
-                if tg.text("title").is_some_and(|t| t.starts_with("Test target ")) {
-                    st.run_target(tg, xi, &mut launches, launch_idx, &mut pending);
-                } else {
-                    let gi = st.created(tg, xi, None);
-                    st.messages(&tg.objs("messages"), gi);
-                    for t2 in tg.objs("subsections") {
-                        st.run_target(t2, gi, &mut launches, launch_idx, &mut pending);
+            if tops[x].text("title").is_some_and(|t| t.starts_with("Test target ")) {
+                // Without -testPlan, "Test target <T>" sits directly under top_log (not wrapped in "Testing <cfg>").
+                st.run_target_body(tops[x], xi, &mut launches, launch_idx, &mut pending);
+            } else {
+                for tg in tops[x].objs("subsections") {
+                    if tg.text("title").is_some_and(|t| t.starts_with("Test target ")) {
+                        st.run_target(tg, xi, &mut launches, launch_idx, &mut pending);
+                    } else {
+                        let gi = st.created(tg, xi, None);
+                        st.messages(&tg.objs("messages"), gi);
+                        for t2 in tg.objs("subsections") {
+                            st.run_target(t2, gi, &mut launches, launch_idx, &mut pending);
+                        }
+                        st.closed(tg, gi);
                     }
-                    st.closed(tg, gi);
                 }
             }
             st.advisory(Some(1.0));
@@ -538,5 +615,139 @@ mod tests {
         assert_eq!((head.as_obj().unwrap().t, sup), ("ActivityLogCommandInvocationSectionHead", vec!["ActivityLogSectionHead"]));
         let (tail, _) = part(&sec, &TAIL_KEYS, "Tail");
         assert_eq!(tail.as_obj().unwrap().text("exitCode"), Some("0"));
+    }
+
+    #[test]
+    fn stream_without_test_plan_emits_objc_nested_swift_testing_and_free_functions() {
+        use super::super::model::{Issue, Launch as ModelLaunch, Summary, Target, Test};
+        let d = std::env::temp_dir().join(format!("xct-stream-fix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let log_path = d.join("run.log");
+        let log_text = concat!(
+            "Test Suite 'All tests' started at 2026-11-28 10:00:00.000.\n",
+            "Test Suite 'DemoTests.xctest' started at 2026-11-28 10:00:00.001.\n",
+            "Test Suite 'ObjCTests' started at 2026-11-28 10:00:00.002.\n",
+            "Test Case '-[ObjCTests testLegacy]' started.\n",
+            "/src/ObjCTests.m:12: error: -[ObjCTests testLegacy] : XCTAssertTrue failed\n",
+            "Test Case '-[ObjCTests testLegacy]' failed (0.010 seconds).\n",
+            "Test Suite 'ObjCTests' failed at 2026-11-28 10:00:00.012.\n",
+            "\t Executed 1 test, with 1 failure (0 unexpected) in 0.010 (0.010) seconds\n",
+            "Test Suite 'DemoTests.xctest' failed at 2026-11-28 10:00:00.013.\n",
+            "\t Executed 1 test, with 1 failure (0 unexpected) in 0.010 (0.012) seconds\n",
+            "Test Suite 'All tests' failed at 2026-11-28 10:00:00.014.\n",
+            "\t Executed 1 test, with 1 failure (0 unexpected) in 0.010 (0.014) seconds\n",
+            "◇ Test run started.\n",
+            "◇ Suite Second started.\n",
+            "◇ Suite Inner started.\n",
+            "◇ Test same() started.\n",
+            "✘ Test same() failed after 0.010 seconds with 1 issue.\n",
+            "✘ Suite Inner failed after 0.010 seconds with 1 issue.\n",
+            "✘ Suite Second failed after 0.010 seconds with 1 issue.\n",
+            "◇ Test shared() started.\n",
+            "✘ Test shared() failed after 0.010 seconds with 1 issue.\n",
+        );
+        std::fs::write(&log_path, log_text).unwrap();
+
+        let mut objc = Test::new("ObjCTests", "testLegacy");
+        objc.result = "failed".into();
+        objc.duration = Some(0.010);
+        objc.failures.push(Issue::new(Some("/src/ObjCTests.m".into()), Some(12), "XCTAssertTrue failed"));
+
+        let mut nested = Test {
+            class: "DemoTests.Second.Inner".into(),
+            name: "same()".into(),
+            identifier: "Second/Inner/same()".into(),
+            suite: Some(vec!["Second".into(), "Inner".into()]),
+            swift_testing: true,
+            result: "failed".into(),
+            duration: Some(0.010),
+            ..Default::default()
+        };
+        nested.failures.push(Issue::new(Some("/src/Nested.swift".into()), Some(22), "Expectation failed: x == 1"));
+
+        let mut free_fn = Test {
+            class: "DemoTests".into(),
+            name: "shared()".into(),
+            identifier: "shared()".into(),
+            suite: Some(vec![]),
+            swift_testing: true,
+            result: "failed".into(),
+            duration: Some(0.010),
+            ..Default::default()
+        };
+        free_fn.failures.push(Issue::new(Some("/src/Free.swift".into()), Some(7), "Expectation failed: ok"));
+
+        let summary = Summary {
+            platform: "ios".into(),
+            started_unix: 1_700_000_000.0,
+            duration: 0.1,
+            result: "failed".into(),
+            out: d.display().to_string(),
+            project: Some("Demo".into()),
+            scheme: Some("Demo".into()),
+            test_plan: None, // Explicitly omit -testPlan!
+            collect_diagnostics: Some("never".into()),
+            targets: vec![Target {
+                name: "DemoTests".into(),
+                kind: "logic".into(),
+                result: "failed".into(),
+                duration: 0.05,
+                log: Some(log_path.display().to_string()),
+                pid: Some(42),
+                process: Some("xctest".into()),
+                launch: Some(ModelLaunch { time: 1_700_000_000.0, duration: 0.01, path: "/bin/xctest".into(), pid: Some(42), ..Default::default() }),
+                tests: vec![objc, nested, free_fn],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let bundle = d.join("out.xcresult");
+        let mut w = Writer::new(&summary, &bundle, None, &bundle).unwrap();
+        assert!(!w.plan_used);
+        let root = w.write().unwrap();
+        let evs: Vec<Value> = lines(&w, &root)
+            .into_iter()
+            .map(|l| serde_json::from_str(&l).unwrap())
+            .collect();
+
+        let started_ids: Vec<String> = evs
+            .iter()
+            .filter(|e| e["name"]["_value"] == "testStarted")
+            .filter_map(|e| e["structuredPayload"]["testIdentifier"]["identifier"]["_value"].as_str().map(String::from))
+            .collect();
+        let finished_ids: Vec<String> = evs
+            .iter()
+            .filter(|e| e["name"]["_value"] == "testFinished")
+            .filter_map(|e| e["structuredPayload"]["test"]["identifier"]["_value"].as_str().map(String::from))
+            .collect();
+        let issue_cases: Vec<String> = evs
+            .iter()
+            .filter(|e| e["name"]["_value"] == "issueEmitted")
+            .filter_map(|e| e["structuredPayload"]["issue"]["testCaseName"]["_value"].as_str().map(String::from))
+            .collect();
+        let suite_started: Vec<String> = evs
+            .iter()
+            .filter(|e| e["name"]["_value"] == "testSuiteStarted")
+            .filter_map(|e| e["structuredPayload"]["testIdentifier"]["name"]["_value"].as_str().map(String::from))
+            .collect();
+        let created_titles: Vec<String> = evs
+            .iter()
+            .filter(|e| e["name"]["_value"] == "logSectionCreated")
+            .filter_map(|e| e["structuredPayload"]["head"]["title"]["_value"].as_str().map(String::from))
+            .collect();
+
+        for want in ["ObjCTests/testLegacy", "Second/Inner/same()", "shared()"] {
+            assert!(started_ids.contains(&want.to_string()), "missing testStarted for {want}: {started_ids:?}");
+            assert!(finished_ids.contains(&want.to_string()), "missing testFinished for {want}: {finished_ids:?}");
+        }
+        for want in ["ObjCTests.testLegacy", "Second.Inner.same()", "shared()"] {
+            assert!(issue_cases.contains(&want.to_string()), "missing issueEmitted for {want}: {issue_cases:?}");
+        }
+        assert!(suite_started.contains(&"All tests".to_string()), "missing All tests suiteStarted: {suite_started:?}");
+        assert!(suite_started.contains(&"DemoTests.xctest".to_string()), "missing .xctest suiteStarted: {suite_started:?}");
+        assert!(created_titles.contains(&"Launch DemoTests".to_string()), "missing Launch DemoTests section: {created_titles:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
