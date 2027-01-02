@@ -10,7 +10,7 @@ use super::writer::Writer;
 use anyhow::Result;
 use regex_lite::Regex;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -147,12 +147,14 @@ struct Launch {
     done: bool,
 }
 
-struct Stream<'a> {
-    w: &'a Writer<'a>,
+struct Stream {
     out: Vec<String>,
     n: usize,
     info: Val,
-    announced: HashSet<String>,
+    target: String,
+    tests: HashMap<(String, String), VecDeque<Val>>,
+    groups: HashMap<(String, String), VecDeque<Val>>,
+    announced: HashMap<String, Val>,
     started_early: HashSet<String>,
     after_start: Vec<Queued>,
     after_finish: Vec<Queued>,
@@ -161,7 +163,7 @@ struct Stream<'a> {
     issues: HashMap<String, Vec<Val>>,
 }
 
-impl Stream<'_> {
+impl Stream {
     fn ev(&mut self, name: &str, payload: &'static str, fields: Vec<(&'static str, Val)>) {
         self.out.push(line(name, payload, fields, &[]));
     }
@@ -207,19 +209,43 @@ impl Stream<'_> {
         }
     }
 
+    fn has_test(&self, ident: &str) -> bool {
+        self.tests.contains_key(&(self.target.clone(), ident.to_string()))
+    }
+
+    fn take_test(&mut self, ident: &str) -> Option<Val> {
+        let q = self.tests.get_mut(&(self.target.clone(), ident.to_string()))?;
+        if q.len() > 1 {
+            q.pop_front()
+        } else {
+            q.front().cloned()
+        }
+    }
+
+    fn take_group(&mut self, ident: &str) -> Option<Val> {
+        let q = self.groups.get_mut(&(self.target.clone(), ident.to_string()))?;
+        if q.len() > 1 {
+            q.pop_front()
+        } else {
+            q.front().cloned()
+        }
+    }
+
     fn suite_started(&mut self, o: &Obj, own_path: &[String], starts: bool) -> Option<Val> {
         let name = text(o, "suiteName");
-        let g = self.w.stream.groups.get(&name).cloned()?;
-        let key = if own_path.is_empty() { name } else { own_path.join("/") };
-        if self.announced.insert(key) {
-            // (its summary as testSuiteStarted says it: no subtests, no time yet)
-            let mut sg = g.clone();
-            sg.obj_mut().set("duration", vd(0.0));
-            sg.obj_mut().set("subtests", Val::Arr(vec![]));
-            self.ev("testSuiteStarted", "TestEventPayload", vec![("resultInfo", self.info.clone()), ("testIdentifier", sg)]);
-            if starts {
-                self.early_starts(o, own_path);
-            }
+        let key = if own_path.is_empty() { name.clone() } else { own_path.join("/") };
+        if let Some(g) = self.announced.get(&key) {
+            return Some(g.clone());
+        }
+        let g = self.take_group(&key).or_else(|| (key != name).then(|| self.take_group(&name)).flatten())?;
+        self.announced.insert(key, g.clone());
+        // (its summary as testSuiteStarted says it: no subtests, no time yet)
+        let mut sg = g.clone();
+        sg.obj_mut().set("duration", vd(0.0));
+        sg.obj_mut().set("subtests", Val::Arr(vec![]));
+        self.ev("testSuiteStarted", "TestEventPayload", vec![("resultInfo", self.info.clone()), ("testIdentifier", sg)]);
+        if starts {
+            self.early_starts(o, own_path);
         }
         Some(g)
     }
@@ -233,13 +259,13 @@ impl Stream<'_> {
     fn resolve_case_keys(&self, path: &[String], raw_test: &str) -> (String, String, String) {
         let raw_ident = if path.is_empty() { raw_test.to_string() } else { format!("{}/{raw_test}", path.join("/")) };
         let raw_symbol = if path.is_empty() { raw_test.to_string() } else { format!("{}.{raw_test}", path.join(".")) };
-        if self.w.stream.tests.contains_key(&raw_ident) || self.issues.contains_key(&raw_symbol) {
+        if self.has_test(&raw_ident) || self.issues.contains_key(&raw_symbol) {
             return (raw_ident, raw_test.to_string(), raw_symbol);
         }
         if let Some(bare) = raw_test.strip_suffix("()") {
             let alt_ident = if path.is_empty() { bare.to_string() } else { format!("{}/{bare}", path.join("/")) };
             let alt_symbol = if path.is_empty() { bare.to_string() } else { format!("{}.{bare}", path.join(".")) };
-            if self.w.stream.tests.contains_key(&alt_ident) || self.issues.contains_key(&alt_symbol) {
+            if self.has_test(&alt_ident) || self.issues.contains_key(&alt_symbol) {
                 return (alt_ident, bare.to_string(), alt_symbol);
             }
         }
@@ -367,7 +393,8 @@ impl Stream<'_> {
             path.push(suite_leaf);
         }
         let (ident, test, symbol) = self.resolve_case_keys(&path, &raw_test);
-        if !self.started_early.contains(&ident) {
+        let was_early = self.started_early.remove(&ident);
+        if !was_early {
             self.test_started(&ident, &test);
         }
         // (a test case's head as Xcode opens it: no location yet)
@@ -390,9 +417,10 @@ impl Stream<'_> {
         if let Some((n, np)) = next_suite {
             self.suite_started(n, np, false); // (the next suite is announced as its suite's last test ends)
         }
-        let meta = self.w.stream.tests.get(&ident).cloned();
-        let issues = self.issues.remove(&symbol).unwrap_or_default();
-        if self.started_early.contains(&ident) {
+        let meta = self.take_test(&ident);
+        let failed = meta.as_ref().and_then(Val::as_obj).and_then(|m| m.text("testStatus")).is_none_or(|s| s == "Failure");
+        let issues = if failed { self.issues.remove(&symbol).unwrap_or_default() } else { vec![] };
+        if was_early {
             self.batched.push(Queued::Finished(meta));
             self.after_finish.push(Queued::Emitted(issues));
         } else if !issues.is_empty() {
@@ -419,6 +447,7 @@ impl Stream<'_> {
         self.announced.clear();
         self.started_early.clear();
         let name = text(tg, "title").replacen("Test target ", "", 1);
+        self.target = name.clone();
         let lx = launches.iter().position(|x| text(x, "title") == format!("Launch {name}")).map(|k| launches.remove(k));
         let mut l = Launch::default();
         for wk in tg.objs("subsections") {
@@ -485,7 +514,20 @@ pub fn lines(w: &Writer, root: &str) -> Vec<String> {
         }
     }
     let info = o! { "StreamedActionResultInfo", actionIndex = vi(p.action_index as i64), resultIndex = vi(1) };
-    let mut st = Stream { w, out: vec![], n: 0, info, announced: HashSet::new(), started_early: HashSet::new(), after_start: vec![], after_finish: vec![], batched: vec![], issues };
+    let mut st = Stream {
+        out: vec![],
+        n: 0,
+        info,
+        target: String::new(),
+        tests: p.tests.clone(),
+        groups: p.groups.clone(),
+        announced: HashMap::new(),
+        started_early: HashSet::new(),
+        after_start: vec![],
+        after_finish: vec![],
+        batched: vec![],
+        issues,
+    };
     st.ev("invocationStarted", "InvocationStartedEventPayload", p.meta.clone().map(|m| vec![("metadata", m)]).unwrap_or_default());
     let rec = p.record.as_ref().and_then(Val::as_obj).cloned().unwrap_or(Obj { t: "ActionRecord", f: vec![] });
     let head = Obj { t: "ActionRecordHead", f: rec.f.iter().filter(|(k, _)| ["runDestination", "schemeCommandName", "schemeTaskName", "startedTime", "title"].contains(k)).cloned().collect() };
@@ -748,6 +790,203 @@ mod tests {
         assert!(suite_started.contains(&"All tests".to_string()), "missing All tests suiteStarted: {suite_started:?}");
         assert!(suite_started.contains(&"DemoTests.xctest".to_string()), "missing .xctest suiteStarted: {suite_started:?}");
         assert!(created_titles.contains(&"Launch DemoTests".to_string()), "missing Launch DemoTests section: {created_titles:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stream_disambiguates_same_leaf_nested_suites_retries_and_multi_config() {
+        use super::super::model::{Issue, Iteration, Repetition, Summary, Target, Test};
+        let d = std::env::temp_dir().join(format!("xct-stream-disambig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+
+        let log_a = d.join("cfg_a.log");
+        let log_a_text = concat!(
+            "Test Suite 'All tests' started at 2026-11-28 10:00:00.000.\n",
+            "Test Suite 'DemoTests.xctest' started at 2026-11-28 10:00:00.001.\n",
+            "Test Suite 'FlakyTests' started at 2026-11-28 10:00:00.002.\n",
+            "Test Case '-[DemoTests.FlakyTests testFlaky]' started (Iteration 1 of 2).\n",
+            "/src/FlakyTests.swift:10: error: -[DemoTests.FlakyTests testFlaky] : first try failed\n",
+            "Test Case '-[DemoTests.FlakyTests testFlaky]' failed (0.010 seconds).\n",
+            "Test Case '-[DemoTests.FlakyTests testFlaky]' started (Iteration 2 of 2).\n",
+            "Test Case '-[DemoTests.FlakyTests testFlaky]' passed (0.010 seconds).\n",
+            "Test Suite 'FlakyTests' passed at 2026-11-28 10:00:00.025.\n",
+            "\t Executed 2 tests, with 1 failure (0 unexpected) in 0.020 (0.023) seconds\n",
+            "Test Suite 'DemoTests.xctest' passed at 2026-11-28 10:00:00.026.\n",
+            "\t Executed 2 tests, with 1 failure (0 unexpected) in 0.020 (0.025) seconds\n",
+            "Test Suite 'All tests' passed at 2026-11-28 10:00:00.027.\n",
+            "\t Executed 2 tests, with 1 failure (0 unexpected) in 0.020 (0.027) seconds\n",
+            "◇ Test run started.\n",
+            "◇ Suite First started.\n",
+            "◇ Suite Inner started.\n",
+            "◇ Test same() started.\n",
+            "✔ Test same() passed after 0.010 seconds.\n",
+            "✔ Suite Inner passed after 0.010 seconds.\n",
+            "✔ Suite First passed after 0.010 seconds.\n",
+            "◇ Suite Second started.\n",
+            "◇ Suite Inner started.\n",
+            "◇ Test same() started.\n",
+            "✘ Test same() failed after 0.010 seconds with 1 issue.\n",
+            "✘ Suite Inner failed after 0.010 seconds with 1 issue.\n",
+            "✘ Suite Second failed after 0.010 seconds with 1 issue.\n",
+        );
+        std::fs::write(&log_a, log_a_text).unwrap();
+
+        let log_b = d.join("cfg_b.log");
+        let log_b_text = concat!(
+            "Test Suite 'All tests' started at 2026-11-28 10:00:01.000.\n",
+            "Test Suite 'DemoTests.xctest' started at 2026-11-28 10:00:01.001.\n",
+            "Test Suite 'FlakyTests' started at 2026-11-28 10:00:01.002.\n",
+            "Test Case '-[DemoTests.FlakyTests testFlaky]' started.\n",
+            "/src/FlakyTests.swift:10: error: -[DemoTests.FlakyTests testFlaky] : configB failed\n",
+            "Test Case '-[DemoTests.FlakyTests testFlaky]' failed (0.010 seconds).\n",
+            "Test Suite 'FlakyTests' failed at 2026-11-28 10:00:01.015.\n",
+            "\t Executed 1 test, with 1 failure (0 unexpected) in 0.010 (0.013) seconds\n",
+            "Test Suite 'DemoTests.xctest' failed at 2026-11-28 10:00:01.016.\n",
+            "\t Executed 1 test, with 1 failure (0 unexpected) in 0.010 (0.015) seconds\n",
+            "Test Suite 'All tests' failed at 2026-11-28 10:00:01.017.\n",
+            "\t Executed 1 test, with 1 failure (0 unexpected) in 0.010 (0.017) seconds\n",
+        );
+        std::fs::write(&log_b, log_b_text).unwrap();
+
+        let mut flaky_a = Test::new("DemoTests.FlakyTests", "testFlaky");
+        flaky_a.result = "passed".into();
+        flaky_a.duration = Some(0.020);
+        flaky_a.repetition = Some(Repetition { mode: Some("RunRetryOnFailure".into()), total: Some(2), relaunch: false });
+        flaky_a.iterations = vec![
+            Iteration {
+                iteration: 1,
+                result: "failed".into(),
+                duration: Some(0.010),
+                failures: vec![Issue::new(Some("/src/FlakyTests.swift".into()), Some(10), "first try failed")],
+                ..Default::default()
+            },
+            Iteration {
+                iteration: 2,
+                result: "passed".into(),
+                duration: Some(0.010),
+                ..Default::default()
+            },
+        ];
+
+        let first_inner = Test {
+            class: "DemoTests.First.Inner".into(),
+            name: "same()".into(),
+            identifier: "First/Inner/same()".into(),
+            suite: Some(vec!["First".into(), "Inner".into()]),
+            swift_testing: true,
+            result: "passed".into(),
+            duration: Some(0.010),
+            ..Default::default()
+        };
+
+        let mut second_inner = Test {
+            class: "DemoTests.Second.Inner".into(),
+            name: "same()".into(),
+            identifier: "Second/Inner/same()".into(),
+            suite: Some(vec!["Second".into(), "Inner".into()]),
+            swift_testing: true,
+            result: "failed".into(),
+            duration: Some(0.010),
+            ..Default::default()
+        };
+        second_inner.failures.push(Issue::new(Some("/src/Second.swift".into()), Some(9), "second failed"));
+
+        let mut flaky_b = Test::new("DemoTests.FlakyTests", "testFlaky");
+        flaky_b.result = "failed".into();
+        flaky_b.duration = Some(0.010);
+        flaky_b.failures.push(Issue::new(Some("/src/FlakyTests.swift".into()), Some(10), "configB failed"));
+
+        let summary = Summary {
+            platform: "ios".into(),
+            started_unix: 1_700_000_000.0,
+            duration: 0.2,
+            result: "failed".into(),
+            out: d.display().to_string(),
+            project: Some("Demo".into()),
+            scheme: Some("Demo".into()),
+            test_plan: Some("Plan".into()),
+            collect_diagnostics: Some("never".into()),
+            targets: vec![
+                Target {
+                    name: "DemoTests".into(),
+                    kind: "logic".into(),
+                    result: "failed".into(),
+                    configuration: Some("ConfigA".into()),
+                    duration: 0.05,
+                    log: Some(log_a.display().to_string()),
+                    pid: Some(41),
+                    process: Some("xctest".into()),
+                    tests: vec![flaky_a, first_inner, second_inner],
+                    ..Default::default()
+                },
+                Target {
+                    name: "DemoTests".into(),
+                    kind: "logic".into(),
+                    result: "failed".into(),
+                    configuration: Some("ConfigB".into()),
+                    duration: 0.05,
+                    log: Some(log_b.display().to_string()),
+                    pid: Some(42),
+                    process: Some("xctest".into()),
+                    tests: vec![flaky_b],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let bundle = d.join("out.xcresult");
+        let mut w = Writer::new(&summary, &bundle, None, &bundle).unwrap();
+        let root = w.write().unwrap();
+        let evs: Vec<Value> = lines(&w, &root)
+            .into_iter()
+            .map(|l| serde_json::from_str(&l).unwrap())
+            .collect();
+
+        let suite_started_ids: Vec<String> = evs
+            .iter()
+            .filter(|e| e["name"]["_value"] == "testSuiteStarted")
+            .filter_map(|e| e["structuredPayload"]["testIdentifier"]["identifier"]["_value"].as_str().map(String::from))
+            .collect();
+        let suite_finished_ids: Vec<String> = evs
+            .iter()
+            .filter(|e| e["name"]["_value"] == "testSuiteFinished")
+            .filter_map(|e| e["structuredPayload"]["testIdentifier"]["identifier"]["_value"].as_str().map(String::from))
+            .collect();
+        for want in ["First/Inner", "Second/Inner"] {
+            assert!(suite_started_ids.contains(&want.to_string()), "missing testSuiteStarted for {want}: {suite_started_ids:?}");
+            assert!(suite_finished_ids.contains(&want.to_string()), "missing testSuiteFinished for {want}: {suite_finished_ids:?}");
+        }
+
+        let finished: Vec<(String, String, String)> = evs
+            .iter()
+            .filter(|e| e["name"]["_value"] == "testFinished")
+            .map(|e| {
+                let t = &e["structuredPayload"]["test"];
+                (
+                    t["identifier"]["_value"].as_str().unwrap_or("").to_string(),
+                    t["testStatus"]["_value"].as_str().unwrap_or("").to_string(),
+                    t["identifierURL"]["_value"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+
+        let flaky_runs: Vec<(&str, &str)> = finished
+            .iter()
+            .filter(|(id, _, _)| id == "FlakyTests/testFlaky()")
+            .map(|(_, st, url)| (st.as_str(), url.as_str()))
+            .collect();
+        assert_eq!(flaky_runs.len(), 3, "expected 3 distinct FlakyTests/testFlaky() invocations: {flaky_runs:?}");
+        assert_eq!(flaky_runs[0].0, "Failure");
+        assert!(flaky_runs[0].1.ends_with("config=ConfigA&i=1"), "unexpected iter 1 URL: {}", flaky_runs[0].1);
+        assert_eq!(flaky_runs[1].0, "Success");
+        assert!(flaky_runs[1].1.ends_with("config=ConfigA&i=2"), "unexpected iter 2 URL: {}", flaky_runs[1].1);
+        assert_eq!(flaky_runs[2].0, "Failure");
+        assert!(flaky_runs[2].1.ends_with("config=ConfigB"), "unexpected ConfigB URL: {}", flaky_runs[2].1);
+
+        assert!(finished.iter().any(|(id, st, _)| id == "First/Inner/same()" && st == "Success"), "missing First/Inner/same() Success: {finished:?}");
+        assert!(finished.iter().any(|(id, st, _)| id == "Second/Inner/same()" && st == "Failure"), "missing Second/Inner/same() Failure: {finished:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

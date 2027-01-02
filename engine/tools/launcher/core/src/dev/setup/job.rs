@@ -83,7 +83,7 @@ fn alive_with_start(pid: u32, recorded_start: Option<u64>) -> bool {
     }
 }
 
-struct JobLock(std::fs::File);
+struct JobLock(#[allow(dead_code)] std::fs::File);
 
 impl JobLock {
     fn acquire(dir: &Path) -> Result<Self> {
@@ -237,6 +237,7 @@ pub fn start_job(kind: &str, args: &[String]) -> Result<Job> {
 /// Stops the running setup job (its whole session: the installer and what it started)
 pub fn cancel_job() -> Result<()> {
     let d = work_dir();
+    let _lock = JobLock::acquire(&d)?;
     let j = job().filter(|j| j.running).context("no setup job is running")?;
     let pgid = valid_pgid_pid(j.pid).context("refusing to signal invalid setup job pid")?;
     let recorded_start = std::fs::read_to_string(d.join("job.pid")).ok().and_then(|s| parse_pid_record(&s)).and_then(|(_, st)| st);

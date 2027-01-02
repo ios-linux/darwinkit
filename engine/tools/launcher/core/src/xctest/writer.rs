@@ -16,7 +16,7 @@ use super::model::*;
 use super::{file_name, url_part};
 use anyhow::Result;
 use regex_lite::Regex;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -58,8 +58,10 @@ fn action_result(name: &str, status: &str, metrics: Val, issues: Val) -> Val {
 /// The objects -resultStreamPath's events are made of
 #[derive(Default)]
 pub struct StreamParts {
-    pub tests: HashMap<String, Val>,
-    pub groups: HashMap<String, Val>,
+    /// Per-(target_name, test_ident) queue of ActionTestMetadata in execution order (handles retries, parameterized cases, multi-config, and multi-target runs)
+    pub tests: HashMap<(String, String), VecDeque<Val>>,
+    /// Per-(target_name, suite_ident) queue of ActionTestSummaryGroup in execution order (disambiguates same-leaf nested Swift Testing suites like First/Inner vs Second/Inner)
+    pub groups: HashMap<(String, String), VecDeque<Val>>,
     pub log: Option<Val>,
     pub meta: Option<Val>,
     pub record: Option<Val>,
@@ -547,7 +549,7 @@ impl<'a> Writer<'a> {
         }
         let (oid, size) = self.st.file(path)?;
         let from = a.from.as_deref().unwrap_or("");
-        let typed = matches!(from, "test" | "activity" | "issue");
+        let typed = matches!(from, "test" | "activity" | "issue" | "expected-issue");
         let mut name = a.name.clone().filter(|n| !n.is_empty()).or_else(|| a.kind.clone().filter(|k| typed && !k.is_empty())).unwrap_or_else(|| file_name(path));
         let lifetime = match a.lifetime.as_deref() {
             Some("0") => "keepAlways".to_string(),
@@ -712,13 +714,26 @@ impl<'a> Writer<'a> {
             }
         }
         let mut issue_atts: HashMap<usize, Vec<Val>> = HashMap::new();
+        let mut expected_atts: HashMap<usize, Vec<Val>> = HashMap::new();
         for (k, a) in rest.iter().enumerate() {
-            let mine = a.from.as_deref() == Some("issue") && !v.failures.is_empty();
-            let n = a.issue.filter(|x| *x >= 0 && (*x as usize) < v.failures.len()).map(|x| x as usize).unwrap_or(0);
-            let slot = mine.then(|| (issue_atts.get(&n).map_or(0, Vec::len), None));
+            let for_issue = a.from.as_deref() == Some("issue") && !v.failures.is_empty();
+            let for_expected = a.from.as_deref() == Some("expected-issue") && !v.expected.is_empty();
+            let (n, slot) = if for_issue {
+                let n = a.issue.filter(|x| *x >= 0 && (*x as usize) < v.failures.len()).map(|x| x as usize).unwrap_or(0);
+                (n, Some((issue_atts.get(&n).map_or(0, Vec::len), None)))
+            } else if for_expected {
+                let n = a.issue.filter(|x| *x >= 0 && (*x as usize) < v.expected.len()).map(|x| x as usize).unwrap_or(0);
+                (n, Some((expected_atts.get(&n).map_or(0, Vec::len), None)))
+            } else {
+                (0, None)
+            };
             let Some((att, when)) = self.attachment(a, start, start + dur, lifetime, slot)? else { continue };
-            if mine {
+            if for_issue {
                 issue_atts.entry(n).or_default().push(att);
+                continue;
+            }
+            if for_expected {
+                expected_atts.entry(n).or_default().push(att);
                 continue;
             }
             acts.push((when, Self::activity(a, &att, when, start, &[&target.name, &cfg, &key, &k])));
@@ -765,7 +780,7 @@ impl<'a> Writer<'a> {
             .map(|(k, f)| {
                 o! {
                     "ActionTestExpectedFailure", failureReason = vso(f.reason().filter(|r| !r.is_empty())),
-                    failureSummary = failure(f, uid(&[&"expected-issue", &target.name, &cfg, &key, &k]), vec![], false), isTopLevelFailure = vb(true),
+                    failureSummary = failure(f, uid(&[&"expected-issue", &target.name, &cfg, &key, &k]), expected_atts.remove(&k).unwrap_or_default(), false), isTopLevelFailure = vb(true),
                     uuid = vs(uid(&[&"expected", &target.name, &cfg, &key, &k]))
                 }
             })
@@ -823,7 +838,7 @@ impl<'a> Writer<'a> {
             "ActionTestMetadata", name = vs(&name), identifier = vs(&ident), identifierURL = vs(url), testStatus = vs(status), duration = vd(dur), summaryRef = Val::Ref(r, Some("ActionTestSummary")),
             performanceMetricsCount = vi(nperf), failureSummariesCount = vi(nfails), activitySummariesCount = vi(nacts)
         };
-        self.stream.tests.entry(ident).or_insert_with(|| meta.clone());
+        self.stream.tests.entry((target.name.clone(), ident)).or_default().push_back(meta.clone());
         Ok((meta, dur))
     }
 
@@ -835,7 +850,7 @@ impl<'a> Writer<'a> {
             expectedFailures = [], activitySummaries = [], summary = vso(traits.and_then(|t| t.display()).filter(|x| !x.is_empty())), documentation = [], trackedIssues = [],
             tags = test_tags(traits.map(|t| t.tags()).unwrap_or(&[]))
         };
-        self.stream.groups.entry(name.into()).or_insert_with(|| g.clone());
+        self.stream.groups.entry((target.into(), ident.into())).or_default().push_back(g.clone());
         g
     }
 
@@ -1381,5 +1396,114 @@ mod tests {
         assert_eq!(guess_project(&["XCTestDemoTests".into(), "XCTestDemoUITests".into()]), "XCTestDemo");
         assert_eq!(guess_project(&["CalcTests".into()]), "Calc");
         assert_eq!(text_location("/p/A.swift", Some(3), Some(5), None), "file:///p/A.swift#EndingColumnNumber=4&EndingLineNumber=2&StartingColumnNumber=4&StartingLineNumber=2");
+    }
+
+    #[test]
+    fn expected_issue_attachments_route_to_expected_failure_summary_only() {
+        let d = std::env::temp_dir().join(format!("xct-writer-xfatt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let xf_named = d.join("xfail-shot.txt");
+        let xf_unnamed = d.join("xfail-raw.txt");
+        let real_named = d.join("real-shot.txt");
+        std::fs::write(&xf_named, "expected failure payload").unwrap();
+        std::fs::write(&xf_unnamed, "unnamed expected failure payload").unwrap();
+        std::fs::write(&real_named, "unexpected failure payload").unwrap();
+
+        let mut test = Test::new("M.C", "testBoth");
+        test.result = "failed".into();
+        test.duration = Some(0.05);
+        test.failures.push(Issue::new(Some("/src/C.swift".into()), Some(10), "real failure"));
+        let mut xf = Issue::new(Some("/src/C.swift".into()), Some(20), "expected failure");
+        xf.reason = Some(Some("known bug".into()));
+        test.expected_failures.push(xf);
+        test.attachments = vec![
+            Attachment {
+                name: Some("xfail-shot".into()),
+                path: xf_named.display().to_string(),
+                kind: Some("public.plain-text".into()),
+                from: Some("expected-issue".into()),
+                issue: Some(0),
+                lifetime: Some("0".into()),
+                ..Default::default()
+            },
+            Attachment {
+                name: None,
+                path: xf_unnamed.display().to_string(),
+                kind: Some("public.plain-text".into()),
+                from: Some("expected-issue".into()),
+                issue: Some(0),
+                lifetime: Some("0".into()),
+                ..Default::default()
+            },
+            Attachment {
+                name: Some("real-shot".into()),
+                path: real_named.display().to_string(),
+                kind: Some("public.plain-text".into()),
+                from: Some("issue".into()),
+                issue: Some(0),
+                lifetime: Some("1".into()),
+                ..Default::default()
+            },
+        ];
+
+        let target = Target {
+            name: "DemoTests".into(),
+            kind: "logic".into(),
+            result: "failed".into(),
+            duration: 0.05,
+            tests: vec![test.clone()],
+            ..Default::default()
+        };
+        let summary = Summary {
+            platform: "ios".into(),
+            started_unix: 1_700_000_000.0,
+            duration: 0.05,
+            result: "failed".into(),
+            out: d.display().to_string(),
+            targets: vec![target.clone()],
+            ..Default::default()
+        };
+
+        let bundle = d.join("out.xcresult");
+        let mut w = Writer::new(&summary, &bundle, None, &bundle).unwrap();
+        let (meta, _) = w.test_summary(&target, &test, 1_700_000_000.0, &HashMap::new(), None, None).unwrap();
+        let meta_obj = meta.as_obj().unwrap();
+        // Neither expected-issue nor issue attachments should leak into stray activities.
+        assert_eq!(meta_obj.text("activitySummariesCount"), Some("0"));
+        assert_eq!(meta_obj.text("failureSummariesCount"), Some("1"));
+
+        let ref_id = match meta_obj.get("summaryRef") {
+            Some(Val::Ref(id, _)) => id.as_str(),
+            other => panic!("expected summaryRef Ref, got {other:?}"),
+        };
+        let stored = std::fs::read(bundle.join("Data").join(format!("data.{ref_id}"))).unwrap();
+        let raw = if stored.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+            zstd::bulk::decompress(&stored, 1024 * 1024).unwrap()
+        } else {
+            stored
+        };
+        let encoded = String::from_utf8_lossy(&raw);
+        let pos_act = encoded.find("K17:activitySummaries").unwrap();
+        let pos_exp = encoded.find("K16:expectedFailures").unwrap();
+        let pos_fail = encoded.find("K16:failureSummaries").unwrap();
+        let pos_ident = encoded.find("K10:identifier").unwrap();
+        assert!(pos_act < pos_exp && pos_exp < pos_fail && pos_fail < pos_ident);
+
+        let act_sec = &encoded[pos_act..pos_exp];
+        let exp_sec = &encoded[pos_exp..pos_fail];
+        let fail_sec = &encoded[pos_fail..pos_ident];
+
+        assert!(!act_sec.contains("ActionTestActivitySummary"), "expected-issue leaked into stray activity: {act_sec}");
+        assert!(!act_sec.contains("xfail-shot"));
+        assert!(exp_sec.contains("ActionTestExpectedFailure"));
+        assert!(exp_sec.contains("ActionTestAttachment"));
+        assert!(exp_sec.contains("xfail-shot_0_"), "named expected-issue attachment missing from expectedFailures: {exp_sec}");
+        assert!(exp_sec.contains("public.plain-text_1_"), "unnamed typed expected-issue attachment missing from expectedFailures: {exp_sec}");
+        assert!(!exp_sec.contains("real-shot"), "unexpected-issue attachment leaked into expectedFailures: {exp_sec}");
+        assert!(fail_sec.contains("ActionTestFailureSummary"));
+        assert!(fail_sec.contains("real-shot_0_"), "issue attachment missing from failureSummaries: {fail_sec}");
+        assert!(!fail_sec.contains("xfail-shot"), "expected-issue attachment hijacked failureSummaries[0]: {fail_sec}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
