@@ -1262,6 +1262,12 @@ struct RelocatableArchivePlan {
 
 /// Number of value tokens following a multi-argument ld64/ld64.lld flag (excluding
 /// `-filelist`, `-o`, and `-dependency_info`, which are extracted explicitly).
+///
+/// Cross-checked against LLVM `lld/MachO/Options.td`, Apple `ld64` `Options.cpp`,
+/// and Xcode `ld(1)` so that 0-arg flags (such as `-application_extension`,
+/// `-preload`, `-twolevel_namespace`, `-flat_namespace`, `-O`, `--time-trace`,
+/// `-reproducible`, `-trace_symbol_layout`, and `-trace_implicit_libraries`)
+/// never swallow a following positional object file.
 fn ld64_flag_value_arity(flag: &str) -> usize {
     match flag {
         // 4 value tokens (5 tokens total)
@@ -1270,12 +1276,23 @@ fn ld64_flag_value_arity(flag: &str) -> usize {
         "-platform_version" | "-sectcreate" | "-segcreate" | "-segprot" | "-sectalign"
         | "-sectorder" => 3,
         // 2 value tokens (3 tokens total)
-        "-segaddr" | "-alias" | "-rename_segment" | "-move_to_ro_segment"
-        | "-move_to_rw_segment" => 2,
+        "-segaddr"
+        | "-alias"
+        | "-rename_segment"
+        | "-move_to_ro_segment"
+        | "-move_to_rw_segment"
+        | "-add_empty_section"
+        | "-seg_page_size"
+        | "-sectobjectsymbols"
+        | "-section_order" => 2,
         // 1 value token (2 tokens total)
         "-arch"
         | "-syslibroot"
         | "-isysroot"
+        | "-Xlinker"
+        | "-iframework"
+        | "-resource-dir"
+        | "-target"
         | "-L"
         | "-F"
         | "-l"
@@ -1284,73 +1301,159 @@ fn ld64_flag_value_arity(flag: &str) -> usize {
         | "-upward-l"
         | "-needed-l"
         | "-lazy-l"
+        | "-hidden-l"
+        | "-merge-l"
+        | "-force-l"
+        | "-assert-weak-l"
+        | "-delay-l"
         | "-framework"
         | "-weak_framework"
         | "-reexport_framework"
         | "-upward_framework"
         | "-needed_framework"
         | "-lazy_framework"
+        | "-merge_framework"
+        | "-assert_weak_framework"
+        | "-delay_framework"
         | "-weak_library"
         | "-reexport_library"
         | "-upward_library"
         | "-needed_library"
         | "-lazy_library"
+        | "-merge_library"
+        | "-assert_weak_library"
+        | "-delay_library"
         | "-force_load"
         | "-load_hidden"
+        | "-image_suffix"
         | "-install_name"
+        | "-dylib_install_name"
+        | "-dylinker_install_name"
+        | "-compatibility_version"
+        | "-dylib_compatibility_version"
+        | "-current_version"
+        | "-dylib_current_version"
+        | "-source_version"
         | "-umbrella"
         | "-allowable_client"
         | "-client_name"
         | "-sub_library"
         | "-sub_umbrella"
+        | "-dylib_file"
+        | "-bundle_loader"
+        | "-executable_path"
+        | "-final_output"
         | "-exported_symbols_list"
         | "-unexported_symbols_list"
         | "-reexported_symbols_list"
         | "-exported_symbol"
         | "-unexported_symbol"
+        | "-exported_symbols_order"
+        | "-non_global_symbols_strip_list"
+        | "-non_global_symbols_no_strip_list"
+        | "-force_symbols_weak_list"
+        | "-force_symbols_not_weak_list"
+        | "-force_symbols_coalesce_list"
+        | "-force_symbol_weak"
+        | "-force_symbol_not_weak"
+        | "-interposable_list"
+        | "-alias_list"
+        | "-keep_duplicate"
+        | "-keep_duplicates_list"
+        | "-poison_symbol"
+        | "-poison_symbols_list"
+        | "-dirty_data_list"
         | "-order_file"
+        | "-u"
+        | "-U"
+        | "-e"
+        | "-init"
+        | "-why_live"
+        | "-A"
+        | "-Y"
+        | "-objc_abi_version"
+        | "-objc_class_ro_signing_mismatch"
+        | "-undefined"
+        | "-multiply_defined"
+        | "-multiply_defined_unused"
+        | "-weak_reference_mismatches"
+        | "-deployment_target_mismatches"
+        | "-arch_variant_lto_cache_mismatch"
+        | "-duplicate_symbols"
+        | "-read_only_relocs"
+        | "-sect_diff_relocs"
+        | "-unaligned_pointers"
+        | "-commons"
+        | "-oso_prefix"
+        | "-dyld_env"
+        | "-add_ast_path"
+        | "-add_linker_option"
+        | "-dtrace"
+        | "-map"
+        | "-dot"
+        | "-trace_symbol_layout_file"
+        | "-trace_implicit_library"
+        | "-memory_layout_file"
+        | "-snapshot_dir"
+        | "-kext_objects_dir"
         | "-object_path_lto"
         | "-cache_path_lto"
+        | "-cache_path_lto_size"
+        | "-prune_interval_lto"
+        | "-prune_after_lto"
+        | "-max_relative_cache_size_lto"
         | "-lto_library"
         | "-mllvm"
-        | "-rpath"
-        | "-add_ast_path"
+        | "-mcpu"
+        | "-bitcode_symbol_map"
+        | "-bitcode_process_mode"
+        | "-icf"
+        | "--icf"
+        | "-threads"
+        | "--threads"
+        | "-repro"
+        | "--reproduce"
+        | "-time-trace-granularity"
+        | "--time-trace-granularity"
+        | "--codegen-data-generate-path"
+        | "--ignore-auto-link-option"
+        | "--irpgo-profile"
+        | "--irpgo-profile-sort"
+        | "--load-pass-plugin"
+        | "--pass-plugin-arg"
         | "-sdk_version"
         | "-ios_version_min"
         | "-iphoneos_version_min"
         | "-ios_simulator_version_min"
         | "-macos_version_min"
         | "-macosx_version_min"
+        | "-maccatalyst_version_min"
+        | "-iosmac_version_min"
+        | "-uikitformac_version_min"
         | "-tvos_version_min"
         | "-tvos_simulator_version_min"
         | "-watchos_version_min"
         | "-watchos_simulator_version_min"
         | "-xros_version_min"
         | "-xros_simulator_version_min"
-        | "-u"
-        | "-U"
-        | "-e"
-        | "-compatibility_version"
-        | "-current_version"
+        | "-visionos_version_min"
+        | "-visionos_simulator_version_min"
+        | "-bridgeos_version_min"
+        | "-driverkit_version_min"
+        | "-rpath"
         | "-seg1addr"
-        | "-final_output"
-        | "-alias_list"
-        | "-dtrace"
-        | "-map"
-        | "-dot"
-        | "-bundle_loader"
+        | "-image_base"
+        | "-seg_addr_table"
+        | "-seg_addr_table_filename"
+        | "-segs_read_only_addr"
+        | "-segs_read_write_addr"
         | "-pagezero_size"
+        | "-stack_addr"
         | "-stack_size"
         | "-max_default_common_align"
         | "-segment_order"
         | "-headerpad"
-        | "-segalign"
-        | "-commons"
-        | "-init"
-        | "-why_live"
-        | "-bitcode_symbol_map"
-        | "-interposable_list"
-        | "-exported_symbols_order" => 1,
+        | "-segalign" => 1,
         _ => 0,
     }
 }
@@ -2005,6 +2108,143 @@ mod tests {
             vec![OsString::from("extra.o")],
             "multi-arg ld64 flag values must never be classified as positional object inputs"
         );
+    }
+
+    #[test]
+    fn relocatable_filelist_replays_hellocore_objc_abi_version_and_preserves_zero_arg_flags() {
+        let raw_args = [
+            "-r",
+            "-filelist",
+            "HelloCore.LinkFileList",
+            "-object_path_lto",
+            "HelloCore_lto.o",
+            "-no_deduplicate",
+            "-objc_abi_version",
+            "2",
+            "-dependency_info",
+            "HelloCore_dependency_info.dat",
+            "-undefined",
+            "dynamic_lookup",
+            "-oso_prefix",
+            "/src/",
+            "-dyld_env",
+            "DYLD_FOO=1",
+            "-add_empty_section",
+            "__TEXT",
+            "__empty",
+            "-o",
+            "HelloCore.o",
+            "extra.o",
+        ];
+        let os_args: Vec<OsString> = raw_args.iter().map(OsString::from).collect();
+        let tokens: Vec<String> = raw_args.iter().map(|s| (*s).to_string()).collect();
+        let plan = parse_relocatable_archive_plan(&os_args, &tokens);
+        assert_eq!(plan.extra_inputs, vec![OsString::from("extra.o")]);
+        assert_eq!(plan.filelists, vec![OsString::from("HelloCore.LinkFileList")]);
+        assert_eq!(plan.output, Some(OsString::from("HelloCore.o")));
+        assert_eq!(
+            plan.dep_info,
+            Some(OsString::from("HelloCore_dependency_info.dat"))
+        );
+
+        // Zero-arg boolean flags must never swallow a following positional object file.
+        for zero_arg_flag in [
+            "-application_extension",
+            "-preload",
+            "-twolevel_namespace",
+            "-flat_namespace",
+            "-no_deduplicate",
+            "-O",
+            "--time-trace",
+            "-reproducible",
+            "-trace_symbol_layout",
+            "-trace_implicit_libraries",
+        ] {
+            assert_eq!(
+                ld64_flag_value_arity(zero_arg_flag),
+                0,
+                "{zero_arg_flag} must be 0-arg so it cannot swallow a following .o input"
+            );
+            let probe = [
+                "-r",
+                "-filelist",
+                "HelloCore.LinkFileList",
+                zero_arg_flag,
+                "kept.o",
+                "-o",
+                "HelloCore.o",
+            ];
+            let probe_os: Vec<OsString> = probe.iter().map(OsString::from).collect();
+            let probe_tokens: Vec<String> = probe.iter().map(|s| (*s).to_string()).collect();
+            let probe_plan = parse_relocatable_archive_plan(&probe_os, &probe_tokens);
+            assert_eq!(
+                probe_plan.extra_inputs,
+                vec![OsString::from("kept.o")],
+                "0-arg flag {zero_arg_flag} swallowed positional input kept.o"
+            );
+        }
+
+        // Verify newly added 2-arg and 1-arg ld64/ld64.lld flags.
+        for flag in [
+            "-add_empty_section",
+            "-seg_page_size",
+            "-sectobjectsymbols",
+            "-section_order",
+        ] {
+            assert_eq!(ld64_flag_value_arity(flag), 2, "expected arity 2 for {flag}");
+        }
+        for flag in [
+            "-objc_abi_version",
+            "-undefined",
+            "-multiply_defined",
+            "-multiply_defined_unused",
+            "-oso_prefix",
+            "-mcpu",
+            "-source_version",
+            "-dylib_file",
+            "-image_base",
+            "-seg_addr_table",
+            "-seg_addr_table_filename",
+            "-segs_read_only_addr",
+            "-segs_read_write_addr",
+            "-merge_framework",
+            "-merge_library",
+            "-merge-l",
+            "-hidden-l",
+            "-non_global_symbols_strip_list",
+            "-non_global_symbols_no_strip_list",
+            "-dirty_data_list",
+            "-maccatalyst_version_min",
+            "-visionos_version_min",
+            "-visionos_simulator_version_min",
+            "-bridgeos_version_min",
+            "-driverkit_version_min",
+            "-cache_path_lto_size",
+            "-prune_interval_lto",
+            "-prune_after_lto",
+            "-max_relative_cache_size_lto",
+            "-icf",
+            "--icf",
+            "-threads",
+            "--threads",
+            "-dyld_env",
+            "-repro",
+            "--reproduce",
+            "-time-trace-granularity",
+            "--time-trace-granularity",
+            "-bitcode_process_mode",
+            "-exported_symbols_list",
+            "-weak_reference_mismatches",
+            "-sub_library",
+            "-sub_umbrella",
+            "-load_hidden",
+            "-Xlinker",
+            "-iframework",
+            "-resource-dir",
+            "-target",
+        ] {
+            assert_eq!(ld64_flag_value_arity(flag), 1, "expected arity 1 for {flag}");
+        }
     }
 
     #[test]
