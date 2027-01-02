@@ -228,14 +228,13 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "verify") {
-        const std::string in_file = !trace_path.empty() ? trace_path : out_path;
-        if (in_file.empty()) {
+        if (trace_path.empty()) {
             std::fprintf(stderr, "a64diff verify: --trace/--oracle FILE required\n");
             return 2;
         }
         std::vector<TraceCase> cases;
-        if (!read_trace_file(in_file, cases)) {
-            std::fprintf(stderr, "a64diff verify: failed reading %s\n", in_file.c_str());
+        if (!read_trace_file(trace_path, cases)) {
+            std::fprintf(stderr, "a64diff verify: failed reading %s\n", trace_path.c_str());
             return 1;
         }
         size_t failures = 0;
@@ -257,9 +256,21 @@ int main(int argc, char **argv) {
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         const char *dut = active_dut_name(sim_bmi2_bug);
         const char *nan_s = nan_mode == NanMode::Strict ? "strict" : "canonical";
+        char jbuf[512];
+        std::snprintf(jbuf, sizeof jbuf,
+                      "{\"mode\":\"verify\",\"dut\":\"%s\",\"cases\":%zu,\"mismatches\":%zu,\"nan_mode\":\"%s\",\"secs\":%.3f}\n",
+                      dut, cases.size(), failures, nan_s, secs);
+        if (!out_path.empty()) {
+            if (std::FILE *rf = std::fopen(out_path.c_str(), "wb")) {
+                std::fwrite(jbuf, 1, std::strlen(jbuf), rf);
+                std::fclose(rf);
+            } else {
+                std::fprintf(stderr, "a64diff verify: failed writing report %s\n", out_path.c_str());
+                return 1;
+            }
+        }
         if (json_out) {
-            std::printf("{\"mode\":\"verify\",\"dut\":\"%s\",\"cases\":%zu,\"mismatches\":%zu,\"nan_mode\":\"%s\",\"secs\":%.3f}\n",
-                        dut, cases.size(), failures, nan_s, secs);
+            std::fputs(jbuf, stdout);
         } else {
             std::printf("a64diff verify: checked %zu cases (dut=%s) in %.2fs, mismatches=%zu (nan=%s)\n", cases.size(),
                         dut, secs, failures, nan_s);
@@ -308,9 +319,21 @@ int main(int argc, char **argv) {
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         const char *dut = active_dut_name(sim_bmi2_bug);
         const char *nan_s = nan_mode == NanMode::Strict ? "strict" : "canonical";
+        char jbuf[512];
+        std::snprintf(jbuf, sizeof jbuf,
+                      "{\"mode\":\"fuzz\",\"oracle\":\"%s\",\"dut\":\"%s\",\"blocks\":%llu,\"mismatches\":%zu,\"nan_mode\":\"%s\",\"secs\":%.3f}\n",
+                      active_oracle_name(), dut, static_cast<unsigned long long>(count), failures, nan_s, secs);
+        if (!out_path.empty()) {
+            if (std::FILE *rf = std::fopen(out_path.c_str(), "wb")) {
+                std::fwrite(jbuf, 1, std::strlen(jbuf), rf);
+                std::fclose(rf);
+            } else {
+                std::fprintf(stderr, "a64diff fuzz: failed writing report %s\n", out_path.c_str());
+                return 1;
+            }
+        }
         if (json_out) {
-            std::printf("{\"mode\":\"fuzz\",\"oracle\":\"%s\",\"dut\":\"%s\",\"blocks\":%llu,\"mismatches\":%zu,\"nan_mode\":\"%s\",\"secs\":%.3f}\n",
-                        active_oracle_name(), dut, static_cast<unsigned long long>(count), failures, nan_s, secs);
+            std::fputs(jbuf, stdout);
         } else {
             std::printf("a64diff fuzz: ran %llu blocks (oracle=%s dut=%s) in %.2fs, mismatches=%zu (nan=%s)\n",
                         static_cast<unsigned long long>(count), active_oracle_name(), dut, secs, failures, nan_s);
