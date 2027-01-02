@@ -43,8 +43,10 @@ jobs:
             engine\tools\shim\target
             engine\tools\pkgtools\target
             engine\tools\launcher\target
-          key: win-rust-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
-          restore-keys: win-rust-cargo-
+          key: win-rust-cargo-w2-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml') }}
+          restore-keys: |
+            win-rust-cargo-w2-
+            win-rust-cargo-
 
       - name: Build & test darwinkit-shim.exe
         shell: pwsh
@@ -153,8 +155,10 @@ jobs:
           path: |
             D:\dk-w2\actool-build
             D:\dk-w2\xtool-build
-          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
-          restore-keys: swift-win-642-
+          key: swift-win-642-w2-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          restore-keys: |
+            swift-win-642-w2-
+            swift-win-642-
 
       - name: Build actool.exe (release)
         shell: pwsh
@@ -185,13 +189,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: always() && steps.swift-cache.outputs.cache-hit != 'true'
+        if: success() && steps.swift-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         with:
           path: |
             D:\dk-w2\actool-build
             D:\dk-w2\xtool-build
-          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          key: swift-win-642-w2-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

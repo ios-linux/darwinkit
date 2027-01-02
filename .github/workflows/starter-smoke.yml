@@ -112,6 +112,13 @@ jobs:
           set -euo pipefail
           python3 scripts/check-free-runner-policy.py
           python3 scripts/validate-repo-contracts.py
+          if [[ -f engine/build/release/check-shim-freshness.py ]]; then
+            if [[ -n "$(find engine/host engine/tests -name '*.src.sha256' -print -quit 2>/dev/null || true)" ]]; then
+              python3 engine/build/release/check-shim-freshness.py --check
+            else
+              python3 engine/build/release/check-shim-freshness.py --check || echo "::notice::Guest shim .src.sha256 sidecars not yet stamped; run build-guest-shims.yml to commit initial stamps."
+            fi
+          fi
           python3 -m unittest discover -s tests -p 'test_*.py' -v
           al_dir="$RUNNER_TEMP/actionlint"
           mkdir -p "$al_dir"

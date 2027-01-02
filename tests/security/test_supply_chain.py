@@ -816,6 +816,222 @@ class TestPolicyAndContracts(unittest.TestCase):
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         self.assertIn("Repo contracts OK", r2.stdout)
 
+    def test_free_runner_policy_allows_arm64_and_rejects_paid_or_macos(self) -> None:
+        policy_mod = _load_module("free_runner_policy_test", "scripts/check-free-runner-policy.py")
+        self.assertEqual(
+            policy_mod.ALLOWED_RUNNERS,
+            {"ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025", "windows-11-arm"},
+        )
+        # Verify disallowed runners fail closed via real policy script execution
+        for bad_runner in (
+            "macos-15",
+            "macos-latest",
+            "ubuntu-24.04-xl",
+            "ubuntu-latest-large",
+            "self-hosted",
+            "${{ matrix.os }}",
+            ["ubuntu-24.04"],
+        ):
+            with tempfile.TemporaryDirectory(prefix="dk-policy-neg-") as td:
+                wf_dir = Path(td) / ".github" / "workflows"
+                wf_dir.mkdir(parents=True)
+                wf_data = {
+                    "name": "bad",
+                    "on": "workflow_dispatch",
+                    "jobs": {"j": {"runs-on": bad_runner, "steps": [{"run": "echo hi"}]}},
+                }
+                (wf_dir / "bad.yml").write_text(yaml.safe_dump(wf_data), encoding="utf-8")
+                res = subprocess.run(
+                    [sys.executable, str(REPO_ROOT / "scripts/check-free-runner-policy.py")],
+                    cwd=td,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(res.returncode, 0, f"Policy failed to reject disallowed runner {bad_runner!r}")
+
+        # Verify all 4 official free runners pass
+        with tempfile.TemporaryDirectory(prefix="dk-policy-pos-") as td:
+            wf_dir = Path(td) / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            wf_data = {
+                "name": "good",
+                "on": "workflow_dispatch",
+                "jobs": {
+                    f"j{i}": {"runs-on": r, "steps": [{"run": "echo ok"}]}
+                    for i, r in enumerate(sorted(policy_mod.ALLOWED_RUNNERS))
+                },
+            }
+            (wf_dir / "good.yml").write_text(yaml.safe_dump(wf_data), encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts/check-free-runner-policy.py")],
+                cwd=td,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class TestMegaWaveM8CIAndSupplyChain(unittest.TestCase):
+    def test_zero_cache_key_collisions_and_no_always_cache_poisoning(self) -> None:
+        save_keys: dict[str, list[str]] = {}
+        always_poison: list[str] = []
+        for path in _all_workflow_files():
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            for ctx, step in _iter_steps(data):
+                u = str(step.get("uses") or "")
+                if u.startswith("actions/cache@") or u.startswith("actions/cache/save@"):
+                    key = str((step.get("with") or {}).get("key") or "")
+                    save_keys.setdefault(key, []).append(f"{path.name}:{ctx}")
+                    cond = str(step.get("if") or "")
+                    if u.startswith("actions/cache/save@") and "always()" in cond and "github.run_id" not in key:
+                        always_poison.append(f"{path.name}:{ctx} key={key!r} if={cond!r}")
+        collisions = {k: v for k, v in save_keys.items() if len(v) > 1}
+        self.assertEqual(collisions, {}, f"Found CI cache save key collisions: {collisions}")
+        self.assertEqual(always_poison, [], f"Found cache/save using always() on immutable key: {always_poison}")
+
+    def test_mtlvk_diag_hygiene(self) -> None:
+        allowed_bench = {
+            "benchmark-abba.yml",
+            "sim-smoothness-bench.yml",
+            "windows-perf-parity.yml",
+            "dual-os-e2e-benchmark.yml",
+        }
+        for path in _all_workflow_files() + _all_action_files():
+            txt = path.read_text(encoding="utf-8")
+            self.assertNotIn("MTLVK_DIAGNOSTICS", txt, f"{path.name} must not reference dead MTLVK_DIAGNOSTICS")
+            for ln, line in enumerate(txt.splitlines(), 1):
+                if "MTLVK_DIAG" in line:
+                    self.assertIn(
+                        path.name,
+                        allowed_bench,
+                        f"{path.name}:{ln} sets MTLVK_DIAG outside benchmark workflows: {line.strip()}",
+                    )
+                    self.assertNotRegex(
+                        line,
+                        r"MTLVK_DIAG\s*[:=]\s*['\"]?(?!none\b)[A-Za-z0-9_-]+",
+                        f"{path.name}:{ln} sets non-none MTLVK_DIAG: {line.strip()}",
+                    )
+
+    def test_release_pipeline_atomic_slsa_cosign_sbom_signpath_and_parallelism(self) -> None:
+        rel_txt = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        rel = yaml.safe_load(rel_txt)
+        jobs = rel["jobs"]
+
+        # Parallel release jobs (Wave P + Wave Q)
+        for jid in (
+            "build",
+            "build-darwinkit-cli",
+            "build-windows-bundle",
+            "build-windows-arm64",
+            "build-windows-simrootfs",
+            "publish",
+        ):
+            self.assertIn(jid, jobs, f"release.yml missing expected job {jid!r}")
+        self.assertEqual(jobs["build-windows-arm64"]["runs-on"], "windows-11-arm")
+        self.assertNotIn("needs", jobs["build-darwinkit-cli"])
+        self.assertNotIn("needs", jobs["build-windows-bundle"])
+        self.assertNotIn("needs", jobs["build-windows-arm64"])
+
+        # engine-build.yml parallelizes xtool and engine-parts
+        eb = yaml.safe_load((REPO_ROOT / ".github/workflows/engine-build.yml").read_text(encoding="utf-8"))
+        self.assertNotIn("needs", eb["jobs"]["xtool"])
+        self.assertNotIn("needs", eb["jobs"]["engine-parts"])
+        self.assertEqual(set(eb["jobs"]["appimage"]["needs"]), {"xtool", "engine-parts"})
+
+        # Supply chain permissions & pinned tools in release.yml
+        pub_perms = jobs["publish"]["permissions"]
+        self.assertEqual(pub_perms.get("id-token"), "write")
+        self.assertEqual(pub_perms.get("attestations"), "write")
+        self.assertEqual(pub_perms.get("contents"), "write")
+
+        for required_token in (
+            "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+            "actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e",
+            "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab",
+            "anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56",
+            "signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb",
+            "vars.SIGNPATH_PROJECT_SLUG != ''",
+            "SOURCE_DATE_EPOCH",
+            "cargo auditable build",
+            "engine/build/release/cli-bundle.sh",
+            "engine/build/release/release-manifest.py",
+            "packaging/generate-sbom.py",
+            "release-manifest.json",
+            "darwinkit-release-published",
+            "Post-publish HTTP-200 CDN visibility verification",
+        ):
+            self.assertIn(required_token, rel_txt, f"release.yml missing required Wave P/Q token: {required_token!r}")
+
+    def test_wave_o2_to_t_workflows_actions_and_seam_d_contracts(self) -> None:
+        # benchmark-abba.yml unified 150s ABBA SFBR + 0-fault gate
+        abba_txt = (REPO_ROOT / ".github/workflows/benchmark-abba.yml").read_text(encoding="utf-8")
+        for tok in ("arm_b_direct_vkmtl=all", "MTLVK_DIAG: none", "SFBR", "B - A", "STRICT 0-FAULT GATE"):
+            self.assertIn(tok, abba_txt, f"benchmark-abba.yml missing {tok!r}")
+
+        # setup-toolchain supports cli-only, multi-tier cache, and windows-11-arm detection
+        st_data = yaml.safe_load((REPO_ROOT / "actions/setup-toolchain/action.yml").read_text(encoding="utf-8"))
+        st_inputs = st_data["inputs"]
+        for inp in (
+            "install_mode",
+            "enable_cache",
+            "darwinkit_cli_name",
+            "darwinkit_cli_sha256",
+            "darwinkit_windows_arm64_zip_name",
+            "darwinkit_windows_arm64_sha256",
+        ):
+            self.assertIn(inp, st_inputs, f"setup-toolchain missing input {inp!r}")
+        st_txt = (REPO_ROOT / "actions/setup-toolchain/action.yml").read_text(encoding="utf-8")
+        self.assertIn("actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", st_txt)
+        self.assertIn("windows-11-arm", st_txt)
+
+        # windows-release-ux.yml triggers on shim & pkgtools (PR #145 parity)
+        w6_data = yaml.safe_load((REPO_ROOT / ".github/workflows/windows-release-ux.yml").read_text(encoding="utf-8"))
+        w6_on = w6_data.get("on") or w6_data.get(True)
+        for ev in ("push", "pull_request"):
+            paths = w6_on[ev]["paths"]
+            self.assertIn("engine/tools/shim/**", paths)
+            self.assertIn("engine/tools/pkgtools/**", paths)
+
+        # build-guest-shims.yml, engine-ci.yml, starter-smoke.yml Seam D paths
+        shims_txt = (REPO_ROOT / ".github/workflows/build-guest-shims.yml").read_text(encoding="utf-8")
+        self.assertIn("engine/build/release/check-shim-freshness.py --stamp", shims_txt)
+        self.assertIn("ios tvos watchos xros", shims_txt)
+
+        eci_txt = (REPO_ROOT / ".github/workflows/engine-ci.yml").read_text(encoding="utf-8")
+        for tok in (
+            "engine/build/release/check-shim-freshness.py --check",
+            "engine/tools/metalc/Cargo.toml",
+            "engine/tools/cache-sidecar/Cargo.toml",
+            "engine/linux/mlrt/Cargo.toml",
+        ):
+            self.assertIn(tok, eci_txt, f"engine-ci.yml missing Seam D path {tok!r}")
+
+        ss_txt = (REPO_ROOT / ".github/workflows/starter-smoke.yml").read_text(encoding="utf-8")
+        self.assertIn("engine/build/release/check-shim-freshness.py --check", ss_txt)
+
+        # windows-arm64-plane1.yml
+        wa_data = yaml.safe_load((REPO_ROOT / ".github/workflows/windows-arm64-plane1.yml").read_text(encoding="utf-8"))
+        self.assertEqual(wa_data["jobs"]["windows-arm64-plane1"]["runs-on"], "windows-11-arm")
+
+        # arm64-silicon-verify.yml (E16 + E3 + E13 on ubuntu-24.04-arm + ubuntu-24.04)
+        a64_txt = (REPO_ROOT / ".github/workflows/arm64-silicon-verify.yml").read_text(encoding="utf-8")
+        a64_data = yaml.safe_load(a64_txt)
+        self.assertEqual(a64_data["jobs"]["e16-a64diff-arm64-oracle"]["runs-on"], "ubuntu-24.04-arm")
+        self.assertEqual(a64_data["jobs"]["e16-a64diff-x86-dynarmic"]["runs-on"], "ubuntu-24.04")
+        self.assertEqual(a64_data["jobs"]["e3-a64native-micro-runner"]["runs-on"], "ubuntu-24.04-arm")
+        self.assertEqual(a64_data["jobs"]["e13-metalc-arm64-native"]["runs-on"], "ubuntu-24.04-arm")
+        for tok in ("engine/tools/a64diff", "engine/linux/a64native", "engine/tools/metalc/Cargo.toml", "180"):
+            self.assertIn(tok, a64_txt)
+
+        # canary-farm.yml
+        cf_txt = (REPO_ROOT / ".github/workflows/canary-farm.yml").read_text(encoding="utf-8")
+        cf_data = yaml.safe_load(cf_txt)
+        cf_on = cf_data.get("on") or cf_data.get(True)
+        self.assertIn("schedule", cf_on)
+        self.assertIn("workflow_dispatch", cf_on)
+        self.assertEqual(cf_data["jobs"]["canary-farm"]["runs-on"], "ubuntu-24.04")
+        self.assertIn("tests/canary/run-canary.py", cf_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

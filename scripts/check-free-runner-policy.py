@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Verify that every workflow job in .github/workflows/ runs on a free GitHub-hosted Linux or Windows runner.
 
-A job either names `runs-on` as a plain string in ALLOWED_RUNNERS (no expressions, labels lists, macos-* runners,
-or runner groups) or calls a reusable workflow of this repository (`uses: ./.github/workflows/<file>.yml`), whose
-own jobs are checked here too.
+A job either names `runs-on` as a plain string in ALLOWED_RUNNERS (official free Linux/Windows x64 & ARM64
+GitHub-hosted runners only — no expressions, label lists, macos-* runners, -xl/-large runners, self-hosted
+runners, or runner groups) or calls a reusable workflow of this repository (`uses: ./.github/workflows/<file>.yml`),
+whose own jobs are checked here too.
 Reusable workflows from other repositories are refused: their runners are not visible to this check.
 Nested `.github/` trees (engine/xtool/.github, qualification/.github) are imported provenance: GitHub never runs them.
 """
@@ -11,7 +12,7 @@ from pathlib import Path
 import sys
 import yaml
 
-ALLOWED_RUNNERS = {"ubuntu-24.04", "windows-2025"}
+ALLOWED_RUNNERS = {"ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025", "windows-11-arm"}
 
 
 def main() -> int:

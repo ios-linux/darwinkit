@@ -1,9 +1,19 @@
 name: Setup darwinkit Toolchain
-description: Install the pinned public darwinkit AppImage (x86Sim engine + xtool), rcodesign, and Clang/LLVM cross-compilation tools on Ubuntu Linux with SHA-256 verification (zero org-private tokens).
+description: Install the pinned public darwinkit toolchain (full AppImage / lightweight cli-only bundle / Windows x86_64 or ARM64 Plane 1 bundle), rcodesign, and Clang/LLVM cross-compilation tools with multi-tier CI caching and SHA-256 verification (zero org-private tokens).
 
 inputs:
+  install_mode:
+    description: >-
+      Toolchain install profile: "full" (default, unified AppImage / Windows bundle) or "cli-only" (lightweight
+      darwinkit-cli archive for build/packaging/symbols jobs without simulator payload, -85% CI download).
+    required: false
+    default: 'full'
+  enable_cache:
+    description: Enable multi-tier GitHub Actions cache for SHA-256-verified toolchain archives (true/false)
+    required: false
+    default: 'true'
   install_xtool:
-    description: Put an `xtool` command on PATH (served by the darwinkit AppImage; no second AppImage)
+    description: Put an `xtool` command on PATH (served by the darwinkit AppImage or Windows bundle; no second AppImage)
     required: false
     default: 'true'
   install_x86sim:
@@ -11,7 +21,7 @@ inputs:
     required: false
     default: 'false'
   install_rcodesign:
-    description: Download and verify pinned rcodesign 0.29.0 Linux binary
+    description: Download and verify pinned rcodesign 0.29.0 binary
     required: false
     default: 'true'
   install_llvm:
@@ -35,7 +45,7 @@ inputs:
     required: false
     default: ''
   darwinkit_release_url:
-    description: Base URL of the darwinkit release (the unified AppImage, Windows bundle, simrootfs + SHA256SUMS)
+    description: Base URL of the darwinkit release (the unified AppImage, CLI bundle, Windows bundles, simrootfs + SHA256SUMS)
     required: false
     default: https://github.com/ios-linux/darwinkit/releases/download/v1.2.6
   darwinkit_appimage_name:
@@ -46,14 +56,30 @@ inputs:
     description: Expected SHA-256 digest of the darwinkit AppImage
     required: false
     default: 51436637dd8a847eedb2cfaa566b9da6fa26f3648dd79321f8affd10b47c3523
+  darwinkit_cli_name:
+    description: File name of the lightweight Linux darwinkit-cli archive (used when install_mode=cli-only)
+    required: false
+    default: ''
+  darwinkit_cli_sha256:
+    description: Expected SHA-256 digest of darwinkit-cli-<ver>-linux-x86_64.tar.zst (empty falls back to partial AppImage CLI extraction)
+    required: false
+    default: ''
   darwinkit_windows_zip_name:
-    description: File name of the native Windows portable bundle zip
+    description: File name of the native Windows x86_64 portable bundle zip
     required: false
     default: darwinkit-1.2.6-windows-x86_64.zip
   darwinkit_windows_sha256:
-    description: Expected SHA-256 digest of the native Windows portable bundle zip (empty on legacy Linux-only tags)
+    description: Expected SHA-256 digest of the native Windows x86_64 portable bundle zip (empty on legacy Linux-only tags)
     required: false
     default: 285e94a1d42b5b86432e6c4a85a79fb3d96ed034b064265febcc44467547ace5
+  darwinkit_windows_arm64_zip_name:
+    description: File name of the native Windows ARM64 Plane 1 portable bundle zip (auto-selected on windows-11-arm)
+    required: false
+    default: ''
+  darwinkit_windows_arm64_sha256:
+    description: Expected SHA-256 digest of the native Windows ARM64 Plane 1 portable bundle zip
+    required: false
+    default: ''
   darwinkit_simrootfs_name:
     description: File name of the Windows on-demand simulator runtime rootfs archive
     required: false
@@ -85,21 +111,67 @@ inputs:
 
 outputs:
   bin_dir:
-    description: Directory added to PATH containing xtool, x86sim, rcodesign and the LLVM aliases
+    description: Directory added to PATH containing darwinkit, xtool, x86sim, rcodesign and the LLVM aliases
     value: ${{ steps.install.outputs.bin_dir || steps.install_win.outputs.bin_dir }}
   x86sim_appimage_dir:
-    description: Unpacked darwinkit AppImage root directory (when install_x86sim=true)
+    description: Unpacked darwinkit AppImage / Windows bundle root directory
     value: ${{ steps.install.outputs.x86sim_appimage_dir || steps.install_win.outputs.x86sim_appimage_dir }}
+  host_arch:
+    description: Detected host runner architecture (x86_64 or arm64)
+    value: ${{ steps.install.outputs.host_arch || steps.install_win.outputs.host_arch }}
+  install_mode:
+    description: Effective install mode used (full or cli-only)
+    value: ${{ steps.install.outputs.install_mode || steps.install_win.outputs.install_mode }}
 
 runs:
   using: composite
   steps:
+    - name: Compute multi-tier toolchain cache key
+      if: inputs.enable_cache == 'true'
+      id: cache_meta
+      shell: bash
+      env:
+        OS_NAME: ${{ runner.os }}
+        ARCH_NAME: ${{ runner.arch }}
+        INSTALL_MODE: ${{ inputs.install_mode }}
+        INSTALL_XTOOL: ${{ inputs.install_xtool }}
+        INSTALL_X86SIM: ${{ inputs.install_x86sim }}
+        INSTALL_RCODESIGN: ${{ inputs.install_rcodesign }}
+        INSTALL_PACKAGING_TOOLS: ${{ inputs.install_packaging_tools }}
+        REL_URL: ${{ inputs.darwinkit_release_url }}
+        SHA_APP: ${{ inputs.darwinkit_sha256 }}
+        SHA_CLI: ${{ inputs.darwinkit_cli_sha256 }}
+        SHA_WIN: ${{ inputs.darwinkit_windows_sha256 }}
+        SHA_WIN_ARM64: ${{ inputs.darwinkit_windows_arm64_sha256 }}
+        SHA_SIM: ${{ inputs.darwinkit_simrootfs_sha256 }}
+        SHA_PKG: ${{ inputs.pkg_tools_sha256 }}
+      run: |
+        set -euo pipefail
+        digest=$(printf '%s\n' \
+          "$OS_NAME" "$ARCH_NAME" "$INSTALL_MODE" "$INSTALL_XTOOL" "$INSTALL_X86SIM" \
+          "$INSTALL_RCODESIGN" "$INSTALL_PACKAGING_TOOLS" "$REL_URL" \
+          "$SHA_APP" "$SHA_CLI" "$SHA_WIN" "$SHA_WIN_ARM64" "$SHA_SIM" "$SHA_PKG" \
+          | sha256sum | cut -c1-24)
+        printf 'key=darwinkit-tc-v1-%s-%s-%s-%s\n' "$OS_NAME" "$ARCH_NAME" "$INSTALL_MODE" "$digest" >> "$GITHUB_OUTPUT"
+        printf 'prefix=darwinkit-tc-v1-%s-%s-%s-\n' "$OS_NAME" "$ARCH_NAME" "$INSTALL_MODE" >> "$GITHUB_OUTPUT"
+
+    - name: Restore/save multi-tier darwinkit toolchain archive cache
+      if: inputs.enable_cache == 'true'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/darwinkit-tools-cache
+        key: ${{ steps.cache_meta.outputs.key }}
+        restore-keys: |
+          ${{ steps.cache_meta.outputs.prefix }}
+
     - name: Install Linux cross-toolchain packages & pinned public Apple-on-Linux tools
       if: runner.os == 'Linux'
       id: install
       shell: bash
       env:
         ACTION_ROOT: ${{ github.action_path }}/../..
+        INSTALL_MODE: ${{ inputs.install_mode }}
+        ENABLE_CACHE: ${{ inputs.enable_cache }}
         INSTALL_XTOOL: ${{ inputs.install_xtool }}
         INSTALL_X86SIM: ${{ inputs.install_x86sim }}
         INSTALL_RCODESIGN: ${{ inputs.install_rcodesign }}
@@ -110,6 +182,8 @@ runs:
         DARWINKIT_RELEASE_URL: ${{ inputs.darwinkit_release_url }}
         DARWINKIT_APPIMAGE_NAME: ${{ inputs.darwinkit_appimage_name }}
         DARWINKIT_SHA256: ${{ inputs.darwinkit_sha256 }}
+        DARWINKIT_CLI_NAME: ${{ inputs.darwinkit_cli_name }}
+        DARWINKIT_CLI_SHA256: ${{ inputs.darwinkit_cli_sha256 }}
         LEGACY_INPUTS: ${{ inputs.xtool_release_url }}${{ inputs.xtool_sha256 }}${{ inputs.x86sim_release_url }}${{ inputs.x86sim_appimage_name }}${{ inputs.x86sim_sha256 }}
       run: |
         set -euo pipefail
@@ -135,13 +209,37 @@ runs:
         assert_safe_wrapper_path "RUNNER_TEMP" "$RUNNER_TEMP"
         assert_safe_gh_val "darwinkit_release_url" "$DARWINKIT_RELEASE_URL"
         assert_safe_gh_val "pkg_tools_release_url" "$PKG_TOOLS_RELEASE_URL"
+        assert_safe_gh_val "install_mode" "$INSTALL_MODE"
+
+        case "$INSTALL_MODE" in
+          full|cli-only) ;;
+          *) echo "::error::install_mode must be 'full' or 'cli-only' (got: $INSTALL_MODE)"; exit 1 ;;
+        esac
+        if [[ "$INSTALL_MODE" == "cli-only" && "$INSTALL_X86SIM" == "true" ]]; then
+          echo "::error::install_mode=cli-only cannot be combined with install_x86sim=true; set install_mode=full for simulator runs."
+          exit 1
+        fi
+
+        host_arch="x86_64"
+        if [[ "$(uname -m)" == "aarch64" || "$(uname -m)" == "arm64" ]]; then
+          host_arch="arm64"
+        fi
+        echo "DARWINKIT_HOST_ARCH=$host_arch" >> "$GITHUB_ENV"
+
         tools="$RUNNER_TEMP/darwinkit-tools"
+        cache_dir="$RUNNER_TEMP/darwinkit-tools-cache"
         bin="$tools/bin"
-        mkdir -p "$bin"
+        mkdir -p "$bin" "$cache_dir"
 
         if [[ -n "$LEGACY_INPUTS" ]]; then
           echo "::warning::setup-toolchain: xtool_* / x86sim_* inputs are deprecated and ignored; darwinkit ships both in one AppImage (darwinkit_release_url, darwinkit_appimage_name, darwinkit_sha256). See MIGRATION.md."
         fi
+
+        cache_hit_sha() {
+          local file=$1 sha=$2
+          [[ -f "$file" && "$sha" =~ ^[0-9a-f]{64}$ ]] || return 1
+          printf '%s  %s\n' "$sha" "$file" | sha256sum -c - >/dev/null 2>&1
+        }
 
         # Start independent archive downloads in parallel with apt-get install (overlaps network + dpkg I/O)
         dl_pids=()
@@ -155,12 +253,36 @@ runs:
 
         dk_pkg="$tools/darwinkit-pkg"
         dk_dir="$tools/darwinkit"
+        use_cli_archive="false"
+        if [[ "$INSTALL_MODE" == "cli-only" && -n "$DARWINKIT_CLI_SHA256" ]]; then
+          [[ "$DARWINKIT_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::darwinkit_cli_sha256 must be a 64-digit hex SHA-256"; exit 1; }
+          if [[ -z "$DARWINKIT_CLI_NAME" ]]; then
+            rel_tag="${DARWINKIT_RELEASE_URL##*/}"
+            DARWINKIT_CLI_NAME="darwinkit-cli-${rel_tag#v}-linux-x86_64.tar.zst"
+          fi
+          [[ "$DARWINKIT_CLI_NAME" =~ ^[A-Za-z0-9._+-]+\.tar\.zst$ ]] || { echo "::error::invalid darwinkit_cli_name: $DARWINKIT_CLI_NAME"; exit 1; }
+          use_cli_archive="true"
+        fi
+
         need_dk_extract="false"
-        if [[ "$INSTALL_XTOOL" == "true" || "$INSTALL_X86SIM" == "true" ]]; then
+        dk_from_cache="false"
+        if [[ "$use_cli_archive" == "true" ]]; then
+          if [[ -f "$dk_dir/.darwinkit-cli-sha256" && "$(cat "$dk_dir/.darwinkit-cli-sha256" 2>/dev/null || true)" == "$DARWINKIT_CLI_SHA256" && -x "$dk_dir/bin/darwinkit" ]]; then
+            need_dk_extract="false"
+          else
+            need_dk_extract="true"
+            mkdir -p "$dk_pkg"
+            if cache_hit_sha "$cache_dir/$DARWINKIT_CLI_NAME" "$DARWINKIT_CLI_SHA256"; then
+              cp "$cache_dir/$DARWINKIT_CLI_NAME" "$dk_pkg/$DARWINKIT_CLI_NAME"
+              dk_from_cache="true"
+            else
+              start_dl "$DARWINKIT_CLI_NAME" "$dk_pkg/$DARWINKIT_CLI_NAME" "$DARWINKIT_RELEASE_URL/$DARWINKIT_CLI_NAME"
+              start_dl "SHA256SUMS" "$dk_pkg/SHA256SUMS" "$DARWINKIT_RELEASE_URL/SHA256SUMS"
+            fi
+          fi
+        elif [[ "$INSTALL_XTOOL" == "true" || "$INSTALL_X86SIM" == "true" ]]; then
           [[ "$DARWINKIT_APPIMAGE_NAME" =~ ^[A-Za-z0-9._+-]+\.AppImage$ ]] || { echo "::error::invalid darwinkit_appimage_name: $DARWINKIT_APPIMAGE_NAME"; exit 1; }
           [[ "$DARWINKIT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::darwinkit_sha256 must be a 64-digit hex SHA-256 (got: $DARWINKIT_SHA256)"; exit 1; }
-          # Non-destructive repeat install: reuse an existing verified extraction for the same SHA-256
-          # so a second call (e.g. install_xtool=true, install_x86sim=false) never wipes Darling/x86sim.
           have_same_sha="false"
           if [[ -f "$dk_dir/.darwinkit-sha256" && "$(cat "$dk_dir/.darwinkit-sha256" 2>/dev/null || true)" == "$DARWINKIT_SHA256" && -x "$dk_dir/AppRun" ]]; then
             have_same_sha="true"
@@ -176,30 +298,47 @@ runs:
           fi
           if [[ "$need_dk_extract" == "true" ]]; then
             mkdir -p "$dk_pkg"
-            start_dl "$DARWINKIT_APPIMAGE_NAME" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" "$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME"
-            start_dl "SHA256SUMS" "$dk_pkg/SHA256SUMS" "$DARWINKIT_RELEASE_URL/SHA256SUMS"
+            if cache_hit_sha "$cache_dir/$DARWINKIT_APPIMAGE_NAME" "$DARWINKIT_SHA256"; then
+              cp "$cache_dir/$DARWINKIT_APPIMAGE_NAME" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME"
+              dk_from_cache="true"
+            else
+              start_dl "$DARWINKIT_APPIMAGE_NAME" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" "$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME"
+              start_dl "SHA256SUMS" "$dk_pkg/SHA256SUMS" "$DARWINKIT_RELEASE_URL/SHA256SUMS"
+            fi
           fi
         fi
 
+        rc_sha="dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002"
         rc_tgz="$tools/rcodesign.tar.gz"
+        rc_from_cache="false"
         if [[ "$INSTALL_RCODESIGN" == "true" ]]; then
-          start_dl "rcodesign" "$rc_tgz" \
-            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          if cache_hit_sha "$cache_dir/rcodesign-0.29.0-linux-x86_64.tar.gz" "$rc_sha"; then
+            cp "$cache_dir/rcodesign-0.29.0-linux-x86_64.tar.gz" "$rc_tgz"
+            rc_from_cache="true"
+          else
+            start_dl "rcodesign" "$rc_tgz" \
+              "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          fi
         fi
 
         pt_dir="$tools/pkg-tools"
+        pt_from_cache="false"
         if [[ "$INSTALL_PACKAGING_TOOLS" == "true" ]]; then
           [[ "$PKG_TOOLS_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
             echo "::error::pkg_tools_sha256 must be a pinned 64-digit lowercase hex SHA-256 (got: '${PKG_TOOLS_SHA256}'); refusing unpinned download"
             exit 1
           }
           mkdir -p "$pt_dir"
-          start_dl "macos-pkg-tools" "$pt_dir/macos-pkg-tools-x86_64.tar.gz" "$PKG_TOOLS_RELEASE_URL/macos-pkg-tools-x86_64.tar.gz"
-          start_dl "macos-pkg-tools SHA256SUMS" "$pt_dir/SHA256SUMS" "$PKG_TOOLS_RELEASE_URL/SHA256SUMS"
+          if cache_hit_sha "$cache_dir/macos-pkg-tools-x86_64.tar.gz" "$PKG_TOOLS_SHA256"; then
+            cp "$cache_dir/macos-pkg-tools-x86_64.tar.gz" "$pt_dir/macos-pkg-tools-x86_64.tar.gz"
+            pt_from_cache="true"
+          else
+            start_dl "macos-pkg-tools" "$pt_dir/macos-pkg-tools-x86_64.tar.gz" "$PKG_TOOLS_RELEASE_URL/macos-pkg-tools-x86_64.tar.gz"
+            start_dl "macos-pkg-tools SHA256SUMS" "$pt_dir/SHA256SUMS" "$PKG_TOOLS_RELEASE_URL/SHA256SUMS"
+          fi
         fi
 
         # Only invoke apt-get for packages not already installed on the runner image.
-        # Keep squashfs-tools/zstd/zip/unzip/python3-yaml even when install_llvm=false (needed by AppImage & sim jobs).
         pkgs=(squashfs-tools zstd zip unzip python3-yaml)
         if [[ "$INSTALL_LLVM" == "true" ]]; then
           pkgs=(clang-18 lld-18 lld llvm-18 "${pkgs[@]}")
@@ -227,7 +366,6 @@ runs:
         done
 
         # Stable unversioned aliases for LLVM 18 cross & DWARF/symbol tools (darwinkit#43).
-        # Skip when install_llvm=false so we never create dangling /usr/bin/*-18 symlinks.
         if [[ "$INSTALL_LLVM" == "true" ]]; then
           ln -sf /usr/bin/llvm-lipo-18 "$bin/llvm-lipo"
           ln -sf /usr/bin/llvm-lipo-18 "$bin/lipo"
@@ -247,21 +385,63 @@ runs:
         fi
 
         x86sim_dir=""
-        if [[ "$INSTALL_XTOOL" == "true" || "$INSTALL_X86SIM" == "true" ]]; then
+        if [[ "$use_cli_archive" == "true" ]]; then
           if [[ "$need_dk_extract" == "true" ]]; then
             (
               cd "$dk_pkg"
-              # the pinned digest is authoritative; the release's SHA256SUMS must agree with it
+              printf '%s  %s\n' "$DARWINKIT_CLI_SHA256" "$DARWINKIT_CLI_NAME" | sha256sum -c -
+              if [[ "$dk_from_cache" != "true" ]]; then
+                grep -Fx "$DARWINKIT_CLI_SHA256  $DARWINKIT_CLI_NAME" SHA256SUMS >/dev/null \
+                  || { echo "::error::release SHA256SUMS does not list $DARWINKIT_CLI_NAME with the pinned digest"; exit 1; }
+                if [[ "$ENABLE_CACHE" == "true" ]]; then
+                  cp "$DARWINKIT_CLI_NAME" "$cache_dir/$DARWINKIT_CLI_NAME"
+                fi
+              fi
+            )
+            rm -rf -- "$dk_dir" && mkdir -p "$dk_dir"
+            zstd -dc "$dk_pkg/$DARWINKIT_CLI_NAME" | tar -C "$dk_dir" -xf -
+            printf '%s\n' "$DARWINKIT_CLI_SHA256" > "$dk_dir/.darwinkit-cli-sha256"
+            rm -rf "$dk_pkg"
+          else
+            echo "Reusing verified darwinkit-cli extraction at $dk_dir ($DARWINKIT_CLI_SHA256)"
+          fi
+          assert_safe_wrapper_path "DARWINKIT_CLI_DIR" "$dk_dir"
+          for tool_name in darwinkit x86sim darwinkit-pkgtools darwinkit-shim xtool actool; do
+            if [[ -x "$dk_dir/bin/$tool_name" ]]; then
+              ln -sf "$dk_dir/bin/$tool_name" "$bin/$tool_name"
+            fi
+          done
+          {
+            echo "DARWINKIT_BIN=$bin/darwinkit"
+            echo "DARWINKIT_APPIMAGE_DIR=$dk_dir"
+            echo "DARWINKIT_REF=$DARWINKIT_RELEASE_URL/$DARWINKIT_CLI_NAME#sha256=$DARWINKIT_CLI_SHA256"
+          } >> "$GITHUB_ENV"
+          if [[ -x "$bin/xtool" ]]; then
+            echo "XTOOL_BIN=$bin/xtool" >> "$GITHUB_ENV"
+            "$bin/xtool" --version
+          fi
+          if [[ -x "$bin/actool" ]]; then
+            echo "ACTOOL_BIN=$bin/actool" >> "$GITHUB_ENV"
+          fi
+        elif [[ "$INSTALL_XTOOL" == "true" || "$INSTALL_X86SIM" == "true" ]]; then
+          if [[ "$need_dk_extract" == "true" ]]; then
+            (
+              cd "$dk_pkg"
               printf '%s  %s\n' "$DARWINKIT_SHA256" "$DARWINKIT_APPIMAGE_NAME" | sha256sum -c -
-              grep -Fx "$DARWINKIT_SHA256  $DARWINKIT_APPIMAGE_NAME" SHA256SUMS >/dev/null \
-                || { echo "::error::release SHA256SUMS does not list $DARWINKIT_APPIMAGE_NAME with the pinned digest"; exit 1; }
+              if [[ "$dk_from_cache" != "true" ]]; then
+                grep -Fx "$DARWINKIT_SHA256  $DARWINKIT_APPIMAGE_NAME" SHA256SUMS >/dev/null \
+                  || { echo "::error::release SHA256SUMS does not list $DARWINKIT_APPIMAGE_NAME with the pinned digest"; exit 1; }
+                if [[ "$ENABLE_CACHE" == "true" ]]; then
+                  cp "$DARWINKIT_APPIMAGE_NAME" "$cache_dir/$DARWINKIT_APPIMAGE_NAME"
+                fi
+              fi
             )
             off=$(python3 "$ACTION_ROOT/scripts/appimage-offset.py" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME")
             rm -rf -- "$dk_dir"
             if [[ "$INSTALL_X86SIM" == "true" ]]; then
               unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" >/dev/null
             else
-              # xtool + lightweight darwinkit CLI (symbols verify/upload) without the simulator payload
+              # cli-only / xtool lightweight extract without the simulator payload
               unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" \
                 AppRun usr/share/x86sim/xtool usr/share/x86sim/VERSION \
                 usr/share/x86sim/payload/tools/launcher/target/release/x86sim >/dev/null
@@ -274,41 +454,41 @@ runs:
           assert_safe_wrapper_path "DARWINKIT_APPIMAGE_DIR" "$dk_dir"
           printf '#!/bin/sh\nexec "%s/AppRun" "$@"\n' "$dk_dir" > "$bin/darwinkit"
           chmod 755 "$bin/darwinkit"
-          echo "DARWINKIT_BIN=$bin/darwinkit" >> "$GITHUB_ENV"
-          echo "DARWINKIT_APPIMAGE_DIR=$dk_dir" >> "$GITHUB_ENV"
-          # the single pin, for receipts and cache keys (it replaces ios-on-linux's XTOOL_REF and SIM_REF)
-          echo "DARWINKIT_REF=$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME#sha256=$DARWINKIT_SHA256" >> "$GITHUB_ENV"
-        fi
+          {
+            echo "DARWINKIT_BIN=$bin/darwinkit"
+            echo "DARWINKIT_APPIMAGE_DIR=$dk_dir"
+            echo "DARWINKIT_REF=$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME#sha256=$DARWINKIT_SHA256"
+          } >> "$GITHUB_ENV"
 
-        if [[ "$INSTALL_XTOOL" == "true" ]]; then
-          [[ -x "$dk_dir/usr/share/x86sim/xtool/usr/bin/xtool" ]] || { echo "::error::$DARWINKIT_APPIMAGE_NAME has no xtool"; exit 1; }
-          # xtool runs on its own RUNPATH inside the AppImage tree: LD_LIBRARY_PATH stays the caller's, so the git and
-          # curl it starts keep the host's libnghttp2 (the ios-on-linux shim needed git/curl wrappers for that)
-          printf '#!/bin/sh\nexec "%s/AppRun" xtool "$@"\n' "$dk_dir" > "$bin/xtool"
-          chmod 755 "$bin/xtool"
-          echo "XTOOL_BIN=$bin/xtool" >> "$GITHUB_ENV"
-          "$bin/xtool" --version
-          if [[ -x "$dk_dir/usr/share/x86sim/xtool/usr/bin/actool" ]]; then
-            printf '#!/bin/sh\nexec "%s/AppRun" actool "$@"\n' "$dk_dir" > "$bin/actool"
-            chmod 755 "$bin/actool"
-            echo "ACTOOL_BIN=$bin/actool" >> "$GITHUB_ENV"
-            "$bin/actool" --version >/dev/null
+          if [[ "$INSTALL_XTOOL" == "true" ]]; then
+            [[ -x "$dk_dir/usr/share/x86sim/xtool/usr/bin/xtool" ]] || { echo "::error::$DARWINKIT_APPIMAGE_NAME has no xtool"; exit 1; }
+            printf '#!/bin/sh\nexec "%s/AppRun" xtool "$@"\n' "$dk_dir" > "$bin/xtool"
+            chmod 755 "$bin/xtool"
+            echo "XTOOL_BIN=$bin/xtool" >> "$GITHUB_ENV"
+            "$bin/xtool" --version
+            if [[ -x "$dk_dir/usr/share/x86sim/xtool/usr/bin/actool" ]]; then
+              printf '#!/bin/sh\nexec "%s/AppRun" actool "$@"\n' "$dk_dir" > "$bin/actool"
+              chmod 755 "$bin/actool"
+              echo "ACTOOL_BIN=$bin/actool" >> "$GITHUB_ENV"
+              "$bin/actool" --version >/dev/null
+            fi
+          fi
+
+          if [[ "$INSTALL_X86SIM" == "true" ]]; then
+            x86sim_dir="$dk_dir"
+            printf '#!/bin/sh\nexec "%s/AppRun" x86sim "$@"\n' "$x86sim_dir" > "$bin/x86sim"
+            chmod 755 "$bin/x86sim"
+            echo "X86SIM_BIN=$bin/x86sim" >> "$GITHUB_ENV"
+            echo "X86SIM_APPIMAGE_DIR=$x86sim_dir" >> "$GITHUB_ENV"
+            env -u X86SIM_DATA -u X86SIM_CACHE -u X86SIM_APPLESIM "$x86sim_dir/AppRun" --version
           fi
         fi
 
-        if [[ "$INSTALL_X86SIM" == "true" ]]; then
-          x86sim_dir="$dk_dir"
-          printf '#!/bin/sh\nexec "%s/AppRun" x86sim "$@"\n' "$x86sim_dir" > "$bin/x86sim"
-          chmod 755 "$bin/x86sim"
-          echo "X86SIM_BIN=$bin/x86sim" >> "$GITHUB_ENV"
-          echo "X86SIM_APPIMAGE_DIR=$x86sim_dir" >> "$GITHUB_ENV"
-          # Use read-only --version with X86SIM_* unset so job-level X86SIM_DATA=/mnt/x86sim/data
-          # before /mnt/x86sim is created never triggers mkdir Permission denied (darwinkit#80).
-          env -u X86SIM_DATA -u X86SIM_CACHE -u X86SIM_APPLESIM "$x86sim_dir/AppRun" --version
-        fi
-
         if [[ "$INSTALL_RCODESIGN" == "true" ]]; then
-          printf 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  %s\n' "$rc_tgz" | sha256sum -c -
+          printf '%s  %s\n' "$rc_sha" "$rc_tgz" | sha256sum -c -
+          if [[ "$rc_from_cache" != "true" && "$ENABLE_CACHE" == "true" ]]; then
+            cp "$rc_tgz" "$cache_dir/rcodesign-0.29.0-linux-x86_64.tar.gz"
+          fi
           tar -xzf "$rc_tgz" --strip-components=1 -C "$bin" --wildcards '*/rcodesign'
           chmod 755 "$bin/rcodesign"
           rm -f "$rc_tgz"
@@ -321,8 +501,13 @@ runs:
             cd "$pt_dir"
             # Fail closed: require both pinned digest match and SHA256SUMS agreement.
             printf '%s  macos-pkg-tools-x86_64.tar.gz\n' "$PKG_TOOLS_SHA256" | sha256sum -c -
-            grep -Fx "$PKG_TOOLS_SHA256  macos-pkg-tools-x86_64.tar.gz" SHA256SUMS >/dev/null \
-              || { echo "::error::macos-pkg-tools SHA256SUMS mismatch with pinned digest"; exit 1; }
+            if [[ "$pt_from_cache" != "true" ]]; then
+              grep -Fx "$PKG_TOOLS_SHA256  macos-pkg-tools-x86_64.tar.gz" SHA256SUMS >/dev/null \
+                || { echo "::error::macos-pkg-tools SHA256SUMS mismatch with pinned digest"; exit 1; }
+              if [[ "$ENABLE_CACHE" == "true" ]]; then
+                cp macos-pkg-tools-x86_64.tar.gz "$cache_dir/macos-pkg-tools-x86_64.tar.gz"
+              fi
+            fi
           )
           tar -xzf "$pt_dir/macos-pkg-tools-x86_64.tar.gz" --strip-components=1 -C "$bin"
           chmod 755 "$bin/hfsplus" "$bin/dmg" "$bin/mkbom" "$bin/dumpbom"
@@ -333,14 +518,18 @@ runs:
         if [[ -x "$bin/llvm-lipo" ]]; then
           echo "LLVM_LIPO=$bin/llvm-lipo" >> "$GITHUB_ENV"
         fi
-        printf 'bin_dir=%s\nx86sim_appimage_dir=%s\n' "$bin" "$x86sim_dir" >> "$GITHUB_OUTPUT"
+        printf 'bin_dir=%s\nx86sim_appimage_dir=%s\nhost_arch=%s\ninstall_mode=%s\n' \
+          "$bin" "$x86sim_dir" "$host_arch" "$INSTALL_MODE" >> "$GITHUB_OUTPUT"
 
-    - name: Install Windows native cross-toolchain & pinned public darwinkit tools
+    - name: Install Windows native cross-toolchain & pinned public darwinkit tools (x86_64 & ARM64 Plane 1)
       if: runner.os == 'Windows'
       id: install_win
       shell: pwsh
       env:
         ACTION_ROOT: ${{ github.action_path }}\..\..
+        INSTALL_MODE: ${{ inputs.install_mode }}
+        ENABLE_CACHE: ${{ inputs.enable_cache }}
+        RUNNER_ARCH_VAL: ${{ runner.arch }}
         INSTALL_XTOOL: ${{ inputs.install_xtool }}
         INSTALL_X86SIM: ${{ inputs.install_x86sim }}
         INSTALL_RCODESIGN: ${{ inputs.install_rcodesign }}
@@ -350,6 +539,8 @@ runs:
         DARWINKIT_RELEASE_URL: ${{ inputs.darwinkit_release_url }}
         DARWINKIT_WINDOWS_ZIP_NAME: ${{ inputs.darwinkit_windows_zip_name }}
         DARWINKIT_WINDOWS_SHA256: ${{ inputs.darwinkit_windows_sha256 }}
+        DARWINKIT_WINDOWS_ARM64_ZIP_NAME: ${{ inputs.darwinkit_windows_arm64_zip_name }}
+        DARWINKIT_WINDOWS_ARM64_SHA256: ${{ inputs.darwinkit_windows_arm64_sha256 }}
         DARWINKIT_SIMROOTFS_NAME: ${{ inputs.darwinkit_simrootfs_name }}
         DARWINKIT_SIMROOTFS_SHA256: ${{ inputs.darwinkit_simrootfs_sha256 }}
       run: |
@@ -363,18 +554,41 @@ runs:
         Assert-SafeGhVal 'RUNNER_TEMP' $env:RUNNER_TEMP
         Assert-SafeGhVal 'darwinkit_release_url' $env:DARWINKIT_RELEASE_URL
         Assert-SafeGhVal 'pkg_tools_local_bin' $env:PKG_TOOLS_LOCAL_BIN
+        Assert-SafeGhVal 'install_mode' $env:INSTALL_MODE
+        if ($env:INSTALL_MODE -notin @('full', 'cli-only')) {
+          throw "install_mode must be 'full' or 'cli-only' (got: $($env:INSTALL_MODE))"
+        }
+        if ($env:INSTALL_MODE -eq 'cli-only' -and $env:INSTALL_X86SIM -eq 'true') {
+          throw "install_mode=cli-only cannot be combined with install_x86sim=true; set install_mode=full"
+        }
+
+        $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+        $isArm64 = ($env:RUNNER_ARCH_VAL -eq 'ARM64') -or ($osArch -eq 'Arm64')
+        $hostArch = if ($isArm64) { 'arm64' } else { 'x86_64' }
+        Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_HOST_ARCH=$hostArch"
+        Write-Host "Detected Windows host architecture: $hostArch (RUNNER_ARCH=$($env:RUNNER_ARCH_VAL), OSArchitecture=$osArch)"
+
+        if ($isArm64 -and $env:INSTALL_X86SIM -eq 'true') {
+          throw "windows-11-arm currently supports Plane 1 (cross-build, SDK, packaging, signing) only; Plane 2 simulator runs require windows-2025 or ubuntu-24.04."
+        }
+
         $tools = Join-Path $env:RUNNER_TEMP 'darwinkit-tools'
+        $cacheDir = Join-Path $env:RUNNER_TEMP 'darwinkit-tools-cache'
         $bin = Join-Path $tools 'bin'
         Assert-SafeGhVal 'bin_dir' $bin
-        New-Item -ItemType Directory -Force -Path $bin | Out-Null
+        New-Item -ItemType Directory -Force -Path $bin, $cacheDir | Out-Null
 
-        # Ensure LLVM bin dir is on PATH (pre-installed at C:\Program Files\LLVM\bin on windows-2025)
-        $llvmBin = 'C:\Program Files\LLVM\bin'
-        if ((Test-Path $llvmBin) -and ($env:PATH -notlike "*$llvmBin*")) {
-          $env:PATH = "$llvmBin;$env:PATH"
-          Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+        # Ensure LLVM bin dir is on PATH (x64 or ARM64 Windows runners)
+        foreach ($llvmCand in @('C:\Program Files\LLVM\bin', 'C:\Program Files (Arm)\LLVM\bin')) {
+          if (Test-Path $llvmCand) {
+            $llvmBin = $llvmCand
+            if ($env:PATH -notlike "*$llvmBin*") {
+              $env:PATH = "$llvmBin;$env:PATH"
+              Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+            }
+            break
+          }
         }
-        # Canonical alias wrappers for DWARF/symbol tools on Windows (darwinkit#43); prefer hardlinks over copies
         function Link-OrCopyExe([string]$Src, [string]$Dst) {
           if (Test-Path $Dst) { Remove-Item -Force $Dst }
           try {
@@ -383,13 +597,18 @@ runs:
             Copy-Item -Force $Src $Dst
           }
         }
-        if ((Test-Path (Join-Path $llvmBin 'dsymutil.exe')) -and -not (Test-Path (Join-Path $llvmBin 'llvm-dsymutil.exe'))) {
+        if ($llvmBin -and (Test-Path (Join-Path $llvmBin 'dsymutil.exe')) -and -not (Test-Path (Join-Path $llvmBin 'llvm-dsymutil.exe'))) {
           Link-OrCopyExe (Join-Path $llvmBin 'dsymutil.exe') (Join-Path $bin 'llvm-dsymutil.exe')
         }
-        if ((Test-Path (Join-Path $llvmBin 'llvm-dwarfdump.exe')) -and -not (Test-Path (Join-Path $llvmBin 'dwarfdump.exe'))) {
+        if ($llvmBin -and (Test-Path (Join-Path $llvmBin 'llvm-dwarfdump.exe')) -and -not (Test-Path (Join-Path $llvmBin 'dwarfdump.exe'))) {
           Link-OrCopyExe (Join-Path $llvmBin 'llvm-dwarfdump.exe') (Join-Path $bin 'dwarfdump.exe')
         }
 
+        function Test-CachedSha([string]$Path, [string]$ExpectedSha) {
+          if (-not (Test-Path $Path) -or ($ExpectedSha -notmatch '^[0-9a-f]{64}$')) { return $false }
+          $got = (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLowerInvariant()
+          return ($got -eq $ExpectedSha)
+        }
         function Start-CurlDownload([string]$Label, [string]$OutPath, [string]$Url) {
           $psi = [System.Diagnostics.ProcessStartInfo]::new('curl.exe')
           $psi.UseShellExecute = $false
@@ -408,21 +627,36 @@ runs:
           }
         }
 
+        # Select native Windows ARM64 Plane 1 bundle on windows-11-arm when pinned, else x86_64 bundle
+        $bundleZipName = $env:DARWINKIT_WINDOWS_ZIP_NAME
+        $bundleSha256 = $env:DARWINKIT_WINDOWS_SHA256
+        if ($isArm64 -and -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_WINDOWS_ARM64_SHA256)) {
+          $bundleSha256 = $env:DARWINKIT_WINDOWS_ARM64_SHA256
+          if (-not [string]::IsNullOrWhiteSpace($env:DARWINKIT_WINDOWS_ARM64_ZIP_NAME)) {
+            $bundleZipName = $env:DARWINKIT_WINDOWS_ARM64_ZIP_NAME
+          } else {
+            $relTag = ($env:DARWINKIT_RELEASE_URL.TrimEnd('/') -split '/')[-1]
+            $bundleZipName = "darwinkit-$($relTag.TrimStart('v'))-windows-arm64.zip"
+          }
+        } elseif ($isArm64) {
+          Write-Host "::notice::windows-11-arm detected without darwinkit_windows_arm64_sha256 pin; falling back to verified windows-x86_64 bundle under Windows ARM64 emulation."
+        }
+
         $dkWinDir = ''
         $wantWinBundle = ($env:INSTALL_XTOOL -eq 'true') -or ($env:INSTALL_X86SIM -eq 'true') -or (
           ($env:INSTALL_PACKAGING_TOOLS -eq 'true') -and [string]::IsNullOrWhiteSpace($env:PKG_TOOLS_LOCAL_BIN)
         )
         if ($wantWinBundle) {
-          if ([string]::IsNullOrWhiteSpace($env:DARWINKIT_WINDOWS_SHA256)) {
-            throw "Windows bundle requested (install_xtool/install_x86sim/install_packaging_tools) but darwinkit_windows_sha256 is empty"
+          if ([string]::IsNullOrWhiteSpace($bundleSha256)) {
+            throw "Windows bundle requested (install_xtool/install_x86sim/install_packaging_tools) but bundle SHA-256 is empty"
           }
-          if ($env:DARWINKIT_WINDOWS_ZIP_NAME -notmatch '^[A-Za-z0-9._+-]+\.zip$') {
-            throw "Invalid darwinkit_windows_zip_name: $($env:DARWINKIT_WINDOWS_ZIP_NAME)"
+          if ($bundleZipName -notmatch '^[A-Za-z0-9._+-]+\.zip$') {
+            throw "Invalid Windows bundle zip name: $bundleZipName"
           }
-          if ($env:DARWINKIT_WINDOWS_SHA256 -notmatch '^[0-9a-f]{64}$') {
-            throw "darwinkit_windows_sha256 must be a 64-digit hex SHA-256 (got: $($env:DARWINKIT_WINDOWS_SHA256))"
+          if ($bundleSha256 -notmatch '^[0-9a-f]{64}$') {
+            throw "Windows bundle SHA-256 must be a 64-digit hex SHA-256 (got: $bundleSha256)"
           }
-          $wantSimRootfs = ($env:INSTALL_X86SIM -eq 'true') -and -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_SIMROOTFS_SHA256)
+          $wantSimRootfs = ($env:INSTALL_X86SIM -eq 'true') -and ($env:INSTALL_MODE -ne 'cli-only') -and -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_SIMROOTFS_SHA256)
           if ($wantSimRootfs) {
             if ($env:DARWINKIT_SIMROOTFS_NAME -notmatch '^[A-Za-z0-9._+-]+\.tar\.zst$') {
               throw "Invalid darwinkit_simrootfs_name: $($env:DARWINKIT_SIMROOTFS_NAME)"
@@ -436,28 +670,46 @@ runs:
           if (Test-Path $dkPkg) { Remove-Item -Recurse -Force $dkPkg }
           if (Test-Path $dkWinDir) { Remove-Item -Recurse -Force $dkWinDir }
           New-Item -ItemType Directory -Force -Path $dkPkg, $dkWinDir | Out-Null
-          $zipPath = Join-Path $dkPkg $env:DARWINKIT_WINDOWS_ZIP_NAME
+          $zipPath = Join-Path $dkPkg $bundleZipName
           $sumsPath = Join-Path $dkPkg 'SHA256SUMS'
-          $dlJobs = @(
-            (Start-CurlDownload $env:DARWINKIT_WINDOWS_ZIP_NAME $zipPath "$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_WINDOWS_ZIP_NAME)"),
-            (Start-CurlDownload 'SHA256SUMS' $sumsPath "$($env:DARWINKIT_RELEASE_URL)/SHA256SUMS")
-          )
+          $cachedZip = Join-Path $cacheDir $bundleZipName
+          $dlJobs = @()
+          $zipFromCache = $false
+          if (Test-CachedSha $cachedZip $bundleSha256) {
+            Copy-Item $cachedZip $zipPath -Force
+            $zipFromCache = $true
+          } else {
+            $dlJobs += (Start-CurlDownload $bundleZipName $zipPath "$($env:DARWINKIT_RELEASE_URL)/$bundleZipName")
+          }
           $simPath = ''
+          $simFromCache = $false
           if ($wantSimRootfs) {
             $simDir = Join-Path $tools 'darwinkit-simrootfs'
             New-Item -ItemType Directory -Force -Path $simDir | Out-Null
             $simPath = Join-Path $simDir $env:DARWINKIT_SIMROOTFS_NAME
-            $dlJobs += (Start-CurlDownload $env:DARWINKIT_SIMROOTFS_NAME $simPath "$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_SIMROOTFS_NAME)")
+            $cachedSim = Join-Path $cacheDir $env:DARWINKIT_SIMROOTFS_NAME
+            if (Test-CachedSha $cachedSim $env:DARWINKIT_SIMROOTFS_SHA256) {
+              Copy-Item $cachedSim $simPath -Force
+              $simFromCache = $true
+            } else {
+              $dlJobs += (Start-CurlDownload $env:DARWINKIT_SIMROOTFS_NAME $simPath "$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_SIMROOTFS_NAME)")
+            }
           }
-          Wait-CurlDownloads $dlJobs
-          $sumsLines = Get-Content -Path $sumsPath
+          if ($dlJobs.Count -gt 0) {
+            $dlJobs += (Start-CurlDownload 'SHA256SUMS' $sumsPath "$($env:DARWINKIT_RELEASE_URL)/SHA256SUMS")
+            Wait-CurlDownloads $dlJobs
+            $sumsLines = Get-Content -Path $sumsPath
+          }
           $actual = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
-          if ($actual -ne $env:DARWINKIT_WINDOWS_SHA256) {
-            throw "Windows bundle SHA-256 mismatch: expected $($env:DARWINKIT_WINDOWS_SHA256), got $actual"
+          if ($actual -ne $bundleSha256) {
+            throw "Windows bundle SHA-256 mismatch: expected $bundleSha256, got $actual"
           }
-          $expectedLine = "$($env:DARWINKIT_WINDOWS_SHA256)  $($env:DARWINKIT_WINDOWS_ZIP_NAME)"
-          if ($sumsLines -notcontains $expectedLine) {
-            throw "Release SHA256SUMS does not list $($env:DARWINKIT_WINDOWS_ZIP_NAME) with pinned digest"
+          if (-not $zipFromCache) {
+            $expectedLine = "$bundleSha256  $bundleZipName"
+            if ($sumsLines -notcontains $expectedLine) {
+              throw "Release SHA256SUMS does not list $bundleZipName with pinned digest"
+            }
+            if ($env:ENABLE_CACHE -eq 'true') { Copy-Item $zipPath $cachedZip -Force }
           }
           & tar.exe -xf $zipPath -C $dkWinDir
           if ($LASTEXITCODE -ne 0) {
@@ -468,9 +720,12 @@ runs:
             if ($simActual -ne $env:DARWINKIT_SIMROOTFS_SHA256) {
               throw "simrootfs SHA-256 mismatch: expected $($env:DARWINKIT_SIMROOTFS_SHA256), got $simActual"
             }
-            $simExpectedLine = "$($env:DARWINKIT_SIMROOTFS_SHA256)  $($env:DARWINKIT_SIMROOTFS_NAME)"
-            if ($sumsLines -notcontains $simExpectedLine) {
-              throw "Release SHA256SUMS does not list $($env:DARWINKIT_SIMROOTFS_NAME) with pinned digest"
+            if (-not $simFromCache) {
+              $simExpectedLine = "$($env:DARWINKIT_SIMROOTFS_SHA256)  $($env:DARWINKIT_SIMROOTFS_NAME)"
+              if ($sumsLines -notcontains $simExpectedLine) {
+                throw "Release SHA256SUMS does not list $($env:DARWINKIT_SIMROOTFS_NAME) with pinned digest"
+              }
+              if ($env:ENABLE_CACHE -eq 'true') { Copy-Item $simPath (Join-Path $cacheDir $env:DARWINKIT_SIMROOTFS_NAME) -Force }
             }
             Assert-SafeGhVal 'DARWINKIT_SIMROOTFS_PATH' $simPath
             Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_SIMROOTFS_PATH=$simPath"
@@ -484,7 +739,7 @@ runs:
             $env:PATH = "$winBundleBin;$env:PATH"
           }
           Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_HOME=$dkWinDir"
-          Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_REF=$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_WINDOWS_ZIP_NAME)#sha256=$($env:DARWINKIT_WINDOWS_SHA256)"
+          Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_REF=$($env:DARWINKIT_RELEASE_URL)/$bundleZipName#sha256=$bundleSha256"
           $dkExe = Join-Path $winBundleBin 'darwinkit.exe'
           if (-not (Test-Path $dkExe)) { $dkExe = Join-Path $winBundleBin 'x86sim.exe' }
           if (Test-Path $dkExe) {
@@ -521,10 +776,16 @@ runs:
             $rcZip = Join-Path $tools 'rcodesign.zip'
             $rcUrl = 'https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip'
             $rcSha = '54bb500e2da7a8de02fcae0f331d1cac6e6d7173b4281042ff9c528ba3159aaa'
-            & curl.exe -fsSL --connect-timeout 30 --max-time 600 --retry 5 --retry-delay 2 --retry-connrefused -o $rcZip $rcUrl
-            if ($LASTEXITCODE -ne 0) { throw "Failed to download rcodesign Windows zip" }
-            $actual = (Get-FileHash -Algorithm SHA256 $rcZip).Hash.ToLower()
-            if ($actual -ne $rcSha) { throw "rcodesign SHA-256 mismatch: got $actual, expected $rcSha" }
+            $cachedRc = Join-Path $cacheDir 'rcodesign-0.29.0-win-x86_64.zip'
+            if (Test-CachedSha $cachedRc $rcSha) {
+              Copy-Item $cachedRc $rcZip -Force
+            } else {
+              & curl.exe -fsSL --connect-timeout 30 --max-time 600 --retry 5 --retry-delay 2 --retry-connrefused -o $rcZip $rcUrl
+              if ($LASTEXITCODE -ne 0) { throw "Failed to download rcodesign Windows zip" }
+              $actual = (Get-FileHash -Algorithm SHA256 $rcZip).Hash.ToLower()
+              if ($actual -ne $rcSha) { throw "rcodesign SHA-256 mismatch: got $actual, expected $rcSha" }
+              if ($env:ENABLE_CACHE -eq 'true') { Copy-Item $rcZip $cachedRc -Force }
+            }
             $rcStage = Join-Path $tools 'rcodesign-stage'
             if (Test-Path $rcStage) { Remove-Item -Recurse -Force $rcStage }
             New-Item -ItemType Directory -Force -Path $rcStage | Out-Null
@@ -583,7 +844,7 @@ runs:
         Assert-SafeGhVal 'x86sim_appimage_dir' $dkWinDir
         Add-Content -Path $env:GITHUB_PATH -Value $bin
         $lipoExe = Join-Path $bin 'llvm-lipo.exe'
-        if (-not (Test-Path $lipoExe)) {
+        if (-not (Test-Path $lipoExe) -and $llvmBin) {
           $llvmLipo = Join-Path $llvmBin 'llvm-lipo.exe'
           if (Test-Path $llvmLipo) { $lipoExe = $llvmLipo }
         }
@@ -593,3 +854,5 @@ runs:
         }
         Add-Content -Path $env:GITHUB_OUTPUT -Value "bin_dir=$bin"
         Add-Content -Path $env:GITHUB_OUTPUT -Value "x86sim_appimage_dir=$dkWinDir"
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "host_arch=$hostArch"
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "install_mode=$($env:INSTALL_MODE)"

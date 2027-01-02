@@ -12,6 +12,8 @@ on:
       - 'engine/linux/mtlvk/**'
       - 'engine/tools/launcher/**'
       - 'engine/tools/dev/actool/**'
+      - 'engine/tools/pkgtools/**'
+      - 'engine/tools/shim/**'
       - 'engine/xtool/**'
       - 'integrations/kotlin-linux-apple/scripts/prepare.py'
       - 'integrations/kotlin-linux-apple/scripts/sdk.py'
@@ -30,6 +32,8 @@ on:
       - 'engine/linux/mtlvk/**'
       - 'engine/tools/launcher/**'
       - 'engine/tools/dev/actool/**'
+      - 'engine/tools/pkgtools/**'
+      - 'engine/tools/shim/**'
       - 'engine/xtool/**'
       - 'integrations/kotlin-linux-apple/scripts/prepare.py'
       - 'integrations/kotlin-linux-apple/scripts/sdk.py'
@@ -236,14 +240,20 @@ jobs:
             engine\tools\shim\target
             engine\tools\launcher\target
             engine\linux\mtlvk\target
-          key: win-rust-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
-          restore-keys: win-rust-cargo-
+          key: win-rust-cargo-w6-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
+          restore-keys: |
+            win-rust-cargo-w6-
+            win-rust-cargo-rel-
+            win-rust-cargo-
 
       - name: Restore optional cached standalone openvmm.exe
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: D:\dk-openvmm\out
-          key: w4-openvmm-v1-win-x86_64
+          key: w4-openvmm-v2-win-x86_64-34104378fa2eafe5d8006d425b54224c1fa1067e
+          restore-keys: |
+            w4-openvmm-v2-win-x86_64-
+            w4-openvmm-v1-win-x86_64
 
       - name: Build Windows x86_64 native binaries (+crt-static, DARWINKIT_VERSION, x86sim, pkgtools, shim, mtlvk)
         shell: pwsh
@@ -335,8 +345,11 @@ jobs:
           path: |
             D:\dk-rel\actool-build
             D:\dk-rel\xtool-build
-          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
-          restore-keys: swift-win-642-
+          key: swift-win-642-w6-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          restore-keys: |
+            swift-win-642-w6-
+            swift-win-642-rel-
+            swift-win-642-
 
       - name: Compile Windows actool.exe & xtool.exe and stage private DLLs
         shell: pwsh
@@ -386,13 +399,13 @@ jobs:
           }
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: always() && steps.swift-cache.outputs.cache-hit != 'true'
+        if: success() && steps.swift-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         with:
           path: |
             D:\dk-rel\actool-build
             D:\dk-rel\xtool-build
-          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          key: swift-win-642-w6-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
 
       - name: Assemble split darwinkit-1.2.6-win-windows-x86_64.zip with DLL isolation, rcodesign & PE check
         shell: pwsh

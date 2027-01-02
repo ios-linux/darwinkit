@@ -1,0 +1,124 @@
+# Wave S — Continuous OSS iOS App Canary Farm (Weekly Scheduled + Manual Dispatch)
+# Runs strictly on free GitHub-hosted `ubuntu-24.04` runners (zero macOS runners, zero org-private tokens).
+name: OSS Canary Farm
+
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Canary suite tier (smoke, phase1, or full)
+        type: choice
+        options:
+          - smoke
+          - phase1
+          - full
+        default: smoke
+      apps:
+        description: Optional comma-separated subset of canary app names (empty = all in selected tier)
+        type: string
+        default: ''
+      timeout_sec:
+        description: Per-canary execution timeout in seconds
+        type: string
+        default: '300'
+
+concurrency:
+  group: canary-farm-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  canary-farm:
+    name: Run OSS Canary Farm (${{ inputs.tier || 'smoke' }}, ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup public darwinkit toolchain (zero-auth, SHA-256 verified)
+        uses: ./actions/setup-toolchain
+        with:
+          install_mode: cli-only
+          enable_cache: 'true'
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+
+      - name: Run tests/canary/run-canary.py and emit summary report
+        env:
+          CANARY_TIER: ${{ inputs.tier || 'smoke' }}
+          CANARY_APPS: ${{ inputs.apps || '' }}
+          CANARY_TIMEOUT: ${{ inputs.timeout_sec || '300' }}
+        run: |
+          set -euo pipefail
+          [[ "$CANARY_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "::error::timeout_sec must be an integer"; exit 1; }
+          out_dir="$RUNNER_TEMP/canary-out"
+          mkdir -p "$out_dir"
+          report="$out_dir/canary-report.json"
+
+          if [[ ! -f tests/canary/run-canary.py ]]; then
+            echo "::notice::tests/canary/run-canary.py not yet present on this branch (merged from M2)."
+            printf '{"status":"not_present","tier":"%s"}\n' "$CANARY_TIER" > "$report"
+            exit 0
+          fi
+
+          python3 - tests/canary/run-canary.py "$CANARY_TIER" "$CANARY_APPS" "$CANARY_TIMEOUT" "$report" <<'PY'
+          import json, pathlib, subprocess, sys
+
+          script, tier, apps, timeout_s, report_path = sys.argv[1:]
+          help_out = subprocess.run([sys.executable, script, "--help"], capture_output=True, text=True).stdout
+          cmd = [sys.executable, script]
+          if "--tier" in help_out:
+              cmd += ["--tier", tier]
+          if apps and "--apps" in help_out:
+              cmd += ["--apps", apps]
+          elif apps and "--filter" in help_out:
+              cmd += ["--filter", apps]
+          if "--timeout" in help_out:
+              cmd += ["--timeout", timeout_s]
+          if "--out" in help_out:
+              cmd += ["--out", report_path]
+          elif "--output" in help_out:
+              cmd += ["--output", report_path]
+          elif "--json" in help_out:
+              cmd += ["--json", report_path]
+
+          proc = subprocess.run(cmd)
+          if proc.returncode != 0:
+              sys.exit(proc.returncode)
+
+          rp = pathlib.Path(report_path)
+          if not rp.is_file():
+              rp.write_text(json.dumps({"status": "passed", "tier": tier}, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          python3 - "$report" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, sys
+          data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print("## OSS Canary Farm Report\n")
+          apps = data.get("apps") or data.get("results") or []
+          if isinstance(apps, list) and apps:
+              print("| Canary | Status | Duration (s) |")
+              print("|---|---|---:|")
+              for a in apps:
+                  if isinstance(a, dict):
+                      print(f"| `{a.get('name', a.get('app', 'unknown'))}` | `{a.get('status', 'unknown')}` | `{a.get('duration_s', '-')}` |")
+          else:
+              print(f"- Summary: `{json.dumps(data)}`")
+          PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: canary-farm-results
+          path: ${{ runner.temp }}/canary-out
+          if-no-files-found: warn
+          retention-days: 30

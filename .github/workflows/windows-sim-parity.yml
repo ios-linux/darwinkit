@@ -57,11 +57,17 @@ jobs:
         with:
           path: ${{ runner.temp }}/kernel-out
           key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
+          restore-keys: |
+            rel-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
 
       - name: Build unified Linux 6.12.28 bzImage (Hyper-V/OpenVMM + VirtIO + x86sim)
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          if [[ -f "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage" && -f "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage.sha256" ]]; then
+            echo "Reusing restored unified Linux 6.12.28 bzImage from release cache."
+            exit 0
+          fi
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
             bc bison flex build-essential libelf-dev libssl-dev cpio xz-utils zstd curl >/dev/null
@@ -78,7 +84,8 @@ jobs:
           ls -lh darwinkit-bzImage
 
       - name: Save unified Linux 6.12+ bzImage to cache immediately
-        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        if: success() && steps.kernel-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/kernel-out
@@ -90,11 +97,17 @@ jobs:
         with:
           path: ${{ runner.temp }}/simrootfs-out
           key: w4-simrootfs-1.2.6-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+          restore-keys: |
+            w5-simrootfs-1.2.6-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
 
       - name: Assemble zero-Apple-content darwinkit-simrootfs-1.2.6-win-x86_64.tar.zst
         if: steps.rootfs-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          if [[ -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.2.6-win-x86_64.tar.zst" ]]; then
+            echo "Reusing restored darwinkit-simrootfs from cross-workflow cache."
+            exit 0
+          fi
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
             debootstrap squashfs-tools zstd curl python3 >/dev/null
@@ -110,7 +123,8 @@ jobs:
           rm -f "$appimage"
 
       - name: Save assembled darwinkit-simrootfs to cache
-        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        if: success() && steps.rootfs-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/simrootfs-out
@@ -143,8 +157,9 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             engine\tools\launcher\target
-          key: win-rust-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
+          key: win-rust-cargo-w4-${{ hashFiles('engine/tools/launcher/Cargo.lock') }}
           restore-keys: |
+            win-rust-cargo-w4-
             win-rust-cargo-
             w2-rust-${{ runner.os }}-
 
@@ -207,7 +222,10 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: D:\dk-openvmm\out
-          key: w4-openvmm-v1-win-x86_64
+          key: w4-openvmm-v2-win-x86_64-34104378fa2eafe5d8006d425b54224c1fa1067e
+          restore-keys: |
+            w4-openvmm-v2-win-x86_64-
+            w4-openvmm-v1-win-x86_64
 
       - name: Import darwinkit-simrootfs, verify zero .wslconfig mutation & probe guest kernel
         shell: pwsh

@@ -1,0 +1,166 @@
+# Wave Q — Native Windows ARM64 (windows-11-arm) Plane 1 Build, Unit Test & Packaging Smoke
+# Runs strictly on free GitHub-hosted windows-11-arm runners (zero macOS runners, zero paid runners).
+name: Windows ARM64 Plane 1 Native Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'engine/tools/shim/**'
+      - 'engine/tools/pkgtools/**'
+      - 'engine/tools/launcher/**'
+      - 'engine/tools/metalc/**'
+      - 'engine/build/release/win-bundle.py'
+      - 'actions/setup-toolchain/action.yml'
+      - '.github/workflows/windows-arm64-plane1.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'engine/tools/shim/**'
+      - 'engine/tools/pkgtools/**'
+      - 'engine/tools/launcher/**'
+      - 'engine/tools/metalc/**'
+      - 'engine/build/release/win-bundle.py'
+      - 'actions/setup-toolchain/action.yml'
+      - '.github/workflows/windows-arm64-plane1.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: windows-arm64-plane1-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-arm64-plane1:
+    name: Native ARM64 Plane 1 build, unit tests, PE check & setup-toolchain smoke (windows-11-arm)
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Verify native Windows ARM64 host architecture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          Write-Host "OSArchitecture=$arch RUNNER_ARCH=$($env:RUNNER_ARCH)"
+          if ($arch -ne 'Arm64') {
+            throw "Expected native Arm64 Windows runner, got $arch"
+          }
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            engine\tools\pkgtools\target
+            engine\tools\shim\target
+            engine\tools\launcher\target
+            engine\tools\metalc\target
+          key: win-arm64-plane1-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml', 'engine/tools/metalc/Cargo.*') }}
+          restore-keys: |
+            win-arm64-plane1-cargo-
+            win-arm64-rel-cargo-
+
+      - name: Run native Windows ARM64 Plane 1 Rust unit tests & build static-CRT binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:DARWINKIT_VERSION = '1.2.6-win-arm64'
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+
+          cargo test --manifest-path engine/tools/shim/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($filter in @('dev::xcrun', 'dev::pbxproj', 'symbols', 'safepath', 'platform::windows', 'dev::xcbuild::path', 'tests::canonicalize_exe_path', 'tests::strip_win_verbatim_prefix')) {
+            cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib $filter
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (Test-Path 'engine/tools/metalc/Cargo.toml') {
+            cargo test --manifest-path engine/tools/metalc/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          cargo build --release --manifest-path engine/tools/shim/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify PE ARM64 machine header (0xAA64) & native Plane 1 CLI smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checkPy = Join-Path $env:RUNNER_TEMP 'check-pe-arm64.py'
+          @'
+          import struct, sys
+          from pathlib import Path
+          for p in sys.argv[1:]:
+              data = Path(p).read_bytes()
+              assert data[:2] == b"MZ", f"{p}: missing MZ header"
+              pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+              assert data[pe_off:pe_off + 4] == b"PE\x00\x00", f"{p}: missing PE signature"
+              machine = struct.unpack_from("<H", data, pe_off + 4)[0]
+              assert machine == 0xAA64, f"{p}: machine=0x{machine:04x} != 0xAA64 (ARM64)"
+              print(f"PE ARM64 OK: {p} (0x{machine:04x})")
+          '@ | Set-Content -Encoding utf8 $checkPy
+          & python $checkPy `
+            engine/tools/launcher/target/release/x86sim.exe `
+            engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe `
+            engine/tools/shim/target/release/darwinkit-shim.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $x86 = 'engine/tools/launcher/target/release/x86sim.exe'
+          $ver = (& $x86 --version) -join "`n"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "x86sim.exe --version: $ver"
+          if ($ver -notlike '*1.2.6-win-arm64*') { throw "Unexpected version: $ver" }
+
+          $td = Join-Path $env:RUNNER_TEMP 'arm64-plist-smoke'
+          New-Item -ItemType Directory -Force -Path $td | Out-Null
+          $plist = Join-Path $td 'Info.plist'
+          & $x86 tool PlistBuddy -c 'Add :CFBundleIdentifier string org.ioslinux.winarm64' $plist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bid = (& $x86 tool plutil -extract CFBundleIdentifier raw $plist).Trim()
+          if ($LASTEXITCODE -ne 0 -or $bid -ne 'org.ioslinux.winarm64') {
+            throw "Unexpected plutil result: $bid"
+          }
+          & engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & engine/tools/shim/target/release/darwinkit-shim.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify actions/setup-toolchain windows-11-arm Plane 1 detection
+        id: tc
+        uses: ./actions/setup-toolchain
+        with:
+          install_mode: cli-only
+          enable_cache: 'false'
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'false'
+          install_packaging_tools: 'true'
+          pkg_tools_local_bin: engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe
+
+      - name: Assert setup-toolchain outputs on windows-11-arm
+        shell: pwsh
+        env:
+          OUT_ARCH: ${{ steps.tc.outputs.host_arch }}
+          OUT_MODE: ${{ steps.tc.outputs.install_mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:OUT_ARCH -ne 'arm64') { throw "Expected host_arch=arm64, got $($env:OUT_ARCH)" }
+          if ($env:OUT_MODE -ne 'cli-only') { throw "Expected install_mode=cli-only, got $($env:OUT_MODE)" }
+          & darwinkit-pkgtools.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Windows ARM64 Plane 1 native CI verification PASSED!"
