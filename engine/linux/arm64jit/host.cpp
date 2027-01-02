@@ -16,6 +16,7 @@
 // runtime's prebuilt shared cache itself (fixed at 0x1C0000000) through the SyscallHelpers table we hand it.
 #include "a64.h"
 #include "fastdispatch_trim.h"
+#include "tbi_stats.h"
 namespace Dynarmic::Backend { bool IsJitCodeAddress(unsigned long host_pc); }
 #include "macho.h"
 #include <cerrno>
@@ -719,6 +720,78 @@ void die_with_signal(int sig, bool core) {
     fatal_exit(sig);
     __builtin_unreachable();
 }
+static tbi::TbiTracker g_tbi_tracker;
+
+static bool tbi_stats_enabled() {
+    static const bool on = [] {
+        const char *e = getenv("X86SIM_A64_TBISTATS");
+        return e && atoi(e) == 1;
+    }();
+    return on;
+}
+
+bool tbi_adaptive_enabled() {
+    static const bool on = [] {
+        const char *e = getenv("X86SIM_A64_TBI_ADAPTIVE");
+        const bool en = e && atoi(e) == 1;
+        if (en) {
+            g_tbi_tracker.adaptive_enabled.store(true, std::memory_order_release);
+            if (const char *th = getenv("X86SIM_A64_TBI_THRESHOLD")) {
+                const long v = atol(th);
+                if (v > 0) g_tbi_tracker.adaptive_threshold.store(static_cast<uint64_t>(v), std::memory_order_release);
+            }
+            if (const char *pf = getenv("X86SIM_A64_TBI_PROFILE")) {
+                const size_t n = g_tbi_tracker.load_profile(pf);
+                if (n) logf("tbistats: loaded %zu pre-profiled hot TBI PCs from %s", n, pf);
+            }
+        }
+        return en;
+    }();
+    return on;
+}
+
+bool tbi_should_mask_pc(u64 guest_pc) {
+    return tbi_adaptive_enabled() && g_tbi_tracker.is_masked(guest_pc);
+}
+
+void tbi_adaptive_drain(GuestThread &t) {
+    if (!tbi_adaptive_enabled()) return;
+    if (g_tbi_tracker.pending_epoch.load(std::memory_order_acquire) ==
+        g_tbi_tracker.applied_epoch.load(std::memory_order_acquire)) {
+        return;
+    }
+    // Epoch-safe promotion outside SIGSEGV/SIGBUS: never patches live shared translations in signal context.
+    // Under non-shared single-thread mode we can safely invalidate the hot block range; under shared mode we
+    // publish the masked PC set for the next cache epoch / offline AOT TBI profile export.
+    const bool shared_off = getenv("X86SIM_A64_SHARED") && atoi(getenv("X86SIM_A64_SHARED")) == 0;
+    const size_t promoted = g_tbi_tracker.drain_pending_safe([&](uint64_t gpc) {
+        if (shared_off && t.jit) t.jit->InvalidateCacheRange(gpc & ~3ull, 4);
+        if (tbi_stats_enabled()) {
+            logf("tbi_adaptive: promoted hot guest pc %#lx to masked epoch %llu",
+                 static_cast<unsigned long>(gpc),
+                 static_cast<unsigned long long>(g_tbi_tracker.pending_epoch.load(std::memory_order_relaxed)));
+        }
+    });
+    (void)promoted;
+}
+
+void tbi_stats_dump() {
+    if (!tbi_stats_enabled() && !tbi_adaptive_enabled()) return;
+    const auto s = g_tbi_tracker.compute_summary();
+    logf("tbistats: total=%llu (gp=%llu ss=%llu) rate=%.1f/s top32_cov=%.1f%% e2_gate=%s adaptive=%s masked=%llu",
+         static_cast<unsigned long long>(s.total_faults), static_cast<unsigned long long>(s.gp_faults),
+         static_cast<unsigned long long>(s.ss_faults), s.faults_per_sec, s.top32_coverage_pct,
+         s.e2_gate_triggered ? "GO" : "NO-GO", tbi_adaptive_enabled() ? "on" : "off",
+         static_cast<unsigned long long>(g_tbi_tracker.masked_count.load(std::memory_order_relaxed)));
+    const size_t show = std::min<size_t>(s.top_pcs.size(), 32);
+    for (size_t i = 0; i < show; i++) {
+        logf("tbistats: #%02zu rip=%#lx gpc=%#lx count=%llu", i + 1,
+             static_cast<unsigned long>(s.top_pcs[i].host_rip),
+             static_cast<unsigned long>(s.top_pcs[i].guest_pc),
+             static_cast<unsigned long long>(s.top_pcs[i].count));
+    }
+}
+
 // Darling's handler of every signal (sigexc_handler, darling_sigexc_self), as found on SIGABRT: it runs guest handlers
 static void (*g_darling_sig)(int, siginfo_t *, void *) = nullptr;
 extern std::atomic<u64> g_remap_lo, g_remap_hi;  // handlers.cpp h_vm_remap
@@ -745,6 +818,15 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
     // With base rbp or rsp it is a #SS instead, which arrives as SIGBUS (also SI_KERNEL): the same handler serves it.
     if ((sig == SIGSEGV || sig == SIGBUS) && si->si_code == SI_KERNEL &&
         Dynarmic::Backend::IsJitCodeAddress((u64)ctx->uc_mcontext.gregs[REG_RIP]) && (g_old_segv.sa_flags & SA_SIGINFO)) {
+        if (__builtin_expect(tbi_stats_enabled() || tbi_adaptive_enabled(), 0)) {
+            timespec ts{};
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            const u64 now_ns = static_cast<u64>(ts.tv_sec) * 1000000000ull + static_cast<u64>(ts.tv_nsec);
+            GuestThread *gt = GuestThread::current();
+            const u64 gpc = (gt && gt->st.pc) ? *gt->st.pc : 0;
+            g_tbi_tracker.record_fault(static_cast<u64>(ctx->uc_mcontext.gregs[REG_RIP]), gpc, sig == SIGBUS,
+                                       static_cast<uint32_t>(syscall(SYS_gettid)), now_ns);
+        }
         g_old_segv.sa_sigaction(sig, si, uc);
         return;
     }
@@ -1055,6 +1137,7 @@ static void memlog_once(bool with_save) {
     logf("memlog: anon %ld MB, glibc arena %zu MB (in use %zu MB, mmapped %zu MB in %zu blocks, free %zu MB)", anon / 1024,
          mi.arena >> 20, mi.uordblks >> 20, mi.hblkhd >> 20, mi.hblks, mi.fordblks >> 20);
     memlog_shared_stats(with_save);
+    tbi_stats_dump();
     gheap_stats();
     // RAM 11: glibc's mmapped chunks (each its own anon mapping starting with the chunk header: size | IS_MMAPPED),
     // as a size histogram with the first payload words of one of each size, for attribution without ptrace
@@ -1806,6 +1889,8 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
         }
         native_malloc_prepare(cache);
         native_objc_prepare(cache);
+        swiftscan_prepare(cache);  // Wave O2 (E1): Swift ABI kind IDs & dynamic discovery
+        swift_arc_prepare(cache);  // Wave R (E4): gated Swift ARC fast paths (X86SIM_A64_SWIFT_ARC=1)
         astc_prepare(cache);  // Speed 31: libate's ASTC decode entry (astc.cpp)
         lzfse_prepare(cache);  // Speed 32: libcompression's LZFSE buffer decode entries (lzfse.cpp)
         dyldapi_prepare(cache);  // native cached Mach-O segment/unwind/section lookup for libdyld.dylib (dyldapi.cpp)
@@ -1915,6 +2000,8 @@ static const char *const kRuntimeOnly[] = {
     "UNMAPLOG", "CHECKLOG", "ICLOG", "MSG_STATS", "SVC_TIME", "THUNK_HIST", "GUEST_CORE", "SLIM_PARK", "VMANAME",
     "FILETRIM", "FILETRIM_LOG", "GHEAP_SCAVENGE", "GHEAP_RELEASE", "ABORT_MSG", "ABORT_STRINGS", "ABORT_TSD",
     "COUNT", "DYLD_API_NATIVE", "DYLD_API_STATS", "DUMP_ARC_PROLOGUE",
+    "TBISTATS", "AOT_HOT_ONLY", "ASTC_SIMD", "SWIFT_TYPE_DEBUG", "SWIFT_TYPE_NATIVE",
+    "SWIFT_TYPE_FILTER", "SWIFT_TYPE_INDEX", "SWIFT_ARC_STATS",
 };
 u32 a64::device_conf_key_bits() { return g_conf_key_bits; }
 static void penv_file(const char *path, const char *b, bool device) {

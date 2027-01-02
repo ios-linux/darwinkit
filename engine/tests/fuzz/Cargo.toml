@@ -1,0 +1,26 @@
+[package]
+name = "darwinkit-fuzz-harnesses"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Wave R (E16) libFuzzer + CI-safe smoke harnesses for bplist, Mach-O, and pkgtools parsers"
+
+[features]
+default = []
+libfuzzer = []
+
+[dependencies]
+x86sim-core = { path = "../../tools/launcher/core" }
+unicode-normalization = "0.1"
+
+[[bin]]
+name = "fuzz_bplist"
+path = "fuzz_bplist.rs"
+
+[[bin]]
+name = "fuzz_macho"
+path = "fuzz_macho.rs"
+
+[[bin]]
+name = "fuzz_pkgtools"
+path = "fuzz_pkgtools.rs"

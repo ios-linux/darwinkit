@@ -8,14 +8,15 @@ use std::path::{Path, PathBuf};
 /// Fallback only: kCodegenVersion when neither the installed libarm64jit.so nor jitcache.cpp can be read. Everything
 /// asks `codegen()`, which reads the value from the translator itself, so a launcher built against an older value can't
 /// disagree with the builder (it once showed 0x16 parts as stale while the builder and the image were 0x17).
-pub const CODEGEN_VERSION: u64 = 0x1d;
+pub const CODEGEN_VERSION: u64 = 0x61;
 /// fuse_svc (bit 16), inline objc (bit 17), and Apple timebase (bit 18) are all default ON in
 /// linux/arm64jit/jitcache.cpp (`g_build = kCodegenVersion | on(FUSE_SVC, true)<<16 |
 /// on(INLINE_OBJC, true)<<17 | timebase_apple()<<18 ...`); strict exclusive monitor (bit 19)
 /// and inline memory address check (bit 20, X86SIM_A64_MEMCHECK=1) are default off.
 pub const FLAGS: u64 = 0x7 << 16;
 /// FLAGS plus the code-shaping flags set in the environment (inherited by the builder): honors
-/// `X86SIM_A64_FUSE_SVC=0`, `X86SIM_A64_INLINE_OBJC=0`, and `X86SIM_A64_MEMCHECK=1` so the
+/// `X86SIM_A64_FUSE_SVC=0`, `X86SIM_A64_INLINE_OBJC=0`, `X86SIM_A64_MEMCHECK=1`,
+/// `X86SIM_A64_SWIFT_ARC=1` (bit 29), and `X86SIM_A64_TBI_ADAPTIVE=1` (bit 28) so the
 /// assembled `<uuid>-<build>.aot` image name always matches `libarm64jit.so`'s `g_build`.
 pub fn flags() -> u64 {
     let env_on = |k: &str, dflt: bool| {
@@ -28,7 +29,14 @@ pub fn flags() -> u64 {
     let inline_objc = env_on("X86SIM_A64_INLINE_OBJC", true) as u64;
     let timebase = 1u64;
     let memcheck = env_on("X86SIM_A64_MEMCHECK", false) as u64;
-    (fuse_svc << 16) | (inline_objc << 17) | (timebase << 18) | (memcheck << 20)
+    let swift_arc = env_on("X86SIM_A64_SWIFT_ARC", false) as u64;
+    let tbi_adaptive = env_on("X86SIM_A64_TBI_ADAPTIVE", false) as u64;
+    (fuse_svc << 16)
+        | (inline_objc << 17)
+        | (timebase << 18)
+        | (memcheck << 20)
+        | (tbi_adaptive << 28)
+        | (swift_arc << 29)
 }
 
 /// What the cache keys hold (jitcache.cpp `x86sim_a64_key_scheme`): 1 codegen, code-shaping flags and placement table;
@@ -515,5 +523,15 @@ mod tests {
             h = (h ^ c as u32).wrapping_mul(16_777_619);
         }
         assert_eq!(host_feature_hash(), h);
+    }
+
+    #[test]
+    fn codegen_0x61_invalidates_older_0x60_images() {
+        assert_eq!(CODEGEN_VERSION, 0x61);
+        assert!(behind_of(Some(0x60), Some(CODEGEN_VERSION)).is_some_and(|m| m.contains("0x60") && m.contains("0x61")));
+        assert_eq!(behind_of(Some(0x61), Some(CODEGEN_VERSION)), None);
+        let old_img = image_name("00112233445566778899aabbccddeeff", 0x60 | FLAGS);
+        let new_img = image_name("00112233445566778899aabbccddeeff", 0x61 | FLAGS);
+        assert_ne!(old_img, new_img);
     }
 }

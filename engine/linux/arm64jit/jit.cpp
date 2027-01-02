@@ -995,6 +995,7 @@ struct Forward final : Dynarmic::A64::UserCallbacks {
         if (auto w = swiftconf_read_code(a)) return w;
         if (auto w = dyld_scan_read_code(a)) return w;
         if (auto w = swifttype_read_code(a)) return w;
+        if (auto w = swift_arc_read_code(a)) return w;
         if (auto w = swift_timebase_read_code(a)) return w;
         if (auto w = agdl_read_code(a)) return w;
         if (auto w = astc_read_code(a)) return w;
@@ -1512,6 +1513,7 @@ void memlog_shared_stats(bool with_save) {
     logf("memlog: maps (MB) %s", Dynarmic::A64::Jit::GetMemoryReport(*g_shared_code).c_str());
     if (!with_save) return;  // RAM 3: the periodic MEMLOG thread: the maps line only
     native_objc_stats();
+    swift_arc_stats();
     dyldapi_stats();
     jitcache_save_if_shared();
 }
@@ -1527,6 +1529,7 @@ void GuestThread::CallSVC(uint32_t swi) {
     if (swi == kDyldScanSvcA || swi == kDyldScanSvcB) { dyld_scan_step(*this, swi == kDyldScanSvcB); return; }
     if (swi == kDyldFindSvc) { dyld_find_step(*this); return; }
     if (swi == kSwiftTypeSvc) { swifttype_step(*this); return; }
+    if (swi >= kSwiftBridgeReleaseSvc && swi <= kSwiftRetainSvc) { swift_arc_step(*this, swi); return; }
     if (swi == kAstcSvc) { astc_step(*this); return; }
     if (swi == kLzfseSvcA || swi == kLzfseSvcB) { lzfse_step(*this, swi == kLzfseSvcB); return; }
     if (swi >= kLzfseSvcDestroy && swi <= kLzfseSvcInit) { lzfse_stream_step(*this, swi); return; }
@@ -1737,6 +1740,7 @@ void GuestThread::CallSVC(uint32_t swi) {
             }
         }
         susp_safe_point();  // registers are in the Jit at an svc
+        if (__builtin_expect(tbi_adaptive_enabled(), 0)) tbi_adaptive_drain(*this);
         if (__builtin_expect(g_dbg_on.load(std::memory_order_relaxed) != 0, 0)) dbg_point(*this, 1);
         if (gbt_on()) gbt_svc_hook();
         int32_t outer_thunk = in_thunk; in_thunk = (int32_t)swi;

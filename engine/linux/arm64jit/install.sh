@@ -13,10 +13,15 @@ if [ ! -f "$B/build.ninja" ] || { [ -n "$CC_LAUNCH" ] && ! grep -q '^CMAKE_CXX_C
 		-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
 		${CC_LAUNCH:+-DCMAKE_C_COMPILER_LAUNCHER=$CC_LAUNCH -DCMAKE_CXX_COMPILER_LAUNCHER=$CC_LAUNCH} > "$B/cmake.log"
 fi
-nice ninja -C "$B" -j"${JOBS:-6}" arm64jit a64hugecopy
+TARGETS="arm64jit a64hugecopy a64-aot-elf"
+if [ "$(uname -m)" = "x86_64" ]; then
+	TARGETS="$TARGETS astcenc_avx2"
+fi
+nice ninja -C "$B" -j"${JOBS:-6}" $TARGETS
 "$X86SIM_ROOT/host/arm64host/build.sh" "$X86SIM_DARLING_BUILD"
 D=$X86SIM_PREFIX/libexec/darling/usr/libexec/darling
-for f in "$B/libarm64jit.so" "$B/a64hugecopy" "$X86SIM_ROOT/host/arm64host/arm64host"; do
+for f in "$B/libarm64jit.so" "$B/a64hugecopy" "$B/a64-aot-elf" "$B/libastcenc_avx2.so" "$X86SIM_ROOT/host/arm64host/arm64host"; do
+	[ -f "$f" ] || continue
 	cp "$f" "$D/.$(basename "$f").new" && mv -f "$D/.$(basename "$f").new" "$D/$(basename "$f")"
 done
 echo "installed arm64host and libarm64jit.so in $D"

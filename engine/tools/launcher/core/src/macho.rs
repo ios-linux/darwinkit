@@ -191,9 +191,9 @@ impl Header {
             return None;
         }
         let mut h = Header { filetype: u32le(b, 12), ..Default::default() };
-        for LoadCommand { off, cmd, size: cs } in LoadCommands::new(b)?.take_while(|c| c.size >= 8 && c.off + c.size <= b.len()) {
+        for LoadCommand { off, cmd, size: cs } in LoadCommands::new(b)?.take_while(|c| c.size >= 8 && c.off.checked_add(c.size).is_some_and(|e| e <= b.len())) {
             match cmd {
-                LC_SEGMENT_64 => {
+                LC_SEGMENT_64 if cs >= 72 => {
                     h.segments.push(Segment {
                         name: cstr(&b[off + 8..off + 24]),
                         vmaddr: u64le(b, off + 24),
@@ -202,12 +202,9 @@ impl Header {
                         filesize: u64le(b, off + 48),
                         initprot: u32le(b, off + 60),
                     });
-                    let nsects = u32le(b, off + 64) as usize;
+                    let nsects = (u32le(b, off + 64) as usize).min((cs - 72) / 80);
                     for i in 0..nsects {
                         let s = off + 72 + i * 80;
-                        if s + 80 > off + cs {
-                            break;
-                        }
                         h.sections.push(Section {
                             name: cstr(&b[s..s + 16]),
                             segname: cstr(&b[s + 16..s + 32]),
@@ -226,8 +223,8 @@ impl Header {
                 }
                 0x32 if cs >= 12 => h.platform = Some(u32le(b, off + 8)),
                 LC_UUID if cs >= 24 => h.uuid = Some(b[off + 8..off + 24].try_into().unwrap()),
-                LC_FUNCTION_STARTS => h.function_starts = Some((u32le(b, off + 8), u32le(b, off + 12))),
-                LC_SYMTAB => h.symtab = Some((u32le(b, off + 8), u32le(b, off + 12), u32le(b, off + 16), u32le(b, off + 20))),
+                LC_FUNCTION_STARTS if cs >= 16 => h.function_starts = Some((u32le(b, off + 8), u32le(b, off + 12))),
+                LC_SYMTAB if cs >= 24 => h.symtab = Some((u32le(b, off + 8), u32le(b, off + 12), u32le(b, off + 16), u32le(b, off + 20))),
                 _ => {}
             }
         }
@@ -251,7 +248,17 @@ impl Header {
 
     /// Code ranges (sections with instruction attributes), [lo, hi) in the header's own address space.
     pub fn code_ranges(&self) -> Vec<(u64, u64)> {
-        let mut v: Vec<(u64, u64)> = self.sections.iter().filter(|s| s.is_code() && s.size > 0).map(|s| (s.addr, s.addr + s.size)).collect();
+        let mut v: Vec<(u64, u64)> = self
+            .sections
+            .iter()
+            .filter_map(|s| {
+                if s.is_code() && s.size > 0 {
+                    Some((s.addr, s.addr.checked_add(s.size)?))
+                } else {
+                    None
+                }
+            })
+            .collect();
         v.sort();
         v
     }
@@ -259,10 +266,11 @@ impl Header {
     /// Map a __LINKEDIT file offset (as stored in load commands) to a VM address.
     pub fn linkedit_addr(&self, fileoff: u64) -> Option<u64> {
         let le = self.segments.iter().find(|s| s.name == "__LINKEDIT")?;
-        if fileoff < le.fileoff || fileoff >= le.fileoff + le.filesize.max(le.vmsize) {
+        let end = le.fileoff.checked_add(le.filesize.max(le.vmsize))?;
+        if fileoff < le.fileoff || fileoff >= end {
             return None;
         }
-        Some(le.vmaddr + (fileoff - le.fileoff))
+        le.vmaddr.checked_add(fileoff - le.fileoff)
     }
 }
 
@@ -275,8 +283,8 @@ fn cstr(b: &[u8]) -> String {
 pub fn arm64_slice(b: &[u8]) -> Option<(usize, usize)> {
     if let Some(fat) = Fat::parse(b).filter(|f| !f.wide) {
         let a = fat.archs().find(|a| a.cputype == CPU_TYPE_ARM64)?;
-        let (o, s) = (a.offset as usize, a.size as usize);
-        return (o + s <= b.len()).then_some((o, s));
+        let (o, s) = (usize::try_from(a.offset).ok()?, usize::try_from(a.size).ok()?);
+        return o.checked_add(s).is_some_and(|e| e <= b.len()).then_some((o, s));
     }
     (b.len() >= 32 && u32le(b, 0) == MH_MAGIC_64 && u32le(b, 4) == CPU_TYPE_ARM64).then_some((0, b.len()))
 }
@@ -324,19 +332,23 @@ pub fn function_entries(h: &Header, mem: &dyn AddrSpace) -> Vec<u64> {
         }
     }
     if let Some((symoff, nsyms, _, _)) = h.symtab {
-        if let Some(b) = h.linkedit_addr(symoff as u64).and_then(|a| mem.read(a, nsyms as usize * 16)) {
-            for i in 0..nsyms as usize {
-                let e = i * 16;
-                let ty = b[e + 4];
-                if ty & 0xe0 == 0 && ty & 0x0e == 0x0e {
-                    out.push(u64le(b, e + 8));
+        if let Some(bytes) = (nsyms as usize).checked_mul(16) {
+            if let Some(b) = h.linkedit_addr(symoff as u64).and_then(|a| mem.read(a, bytes)) {
+                for i in 0..nsyms as usize {
+                    let e = i * 16;
+                    let ty = b[e + 4];
+                    if ty & 0xe0 == 0 && ty & 0x0e == 0x0e {
+                        out.push(u64le(b, e + 8));
+                    }
                 }
             }
         }
     }
     if let Some(s) = h.sections.iter().find(|s| s.segname == "__TEXT" && s.name == "__unwind_info") {
-        if let Some(b) = mem.read(s.addr, s.size as usize) {
-            unwind_entries(b, text, &mut out);
+        if let Ok(len) = usize::try_from(s.size) {
+            if let Some(b) = mem.read(s.addr, len) {
+                unwind_entries(b, text, &mut out);
+            }
         }
     }
     out.retain(|&a| in_code(a));
@@ -352,37 +364,43 @@ fn unwind_entries(b: &[u8], base: u64, out: &mut Vec<u64>) {
     let idx_off = u32le(b, 20) as usize;
     let idx_n = u32le(b, 24) as usize;
     for i in 0..idx_n {
-        let e = idx_off + i * 12;
-        if e + 12 > b.len() {
+        let Some(e) = i.checked_mul(12).and_then(|d| idx_off.checked_add(d)) else {
+            return;
+        };
+        if e.checked_add(12).is_none_or(|end| end > b.len()) {
             return;
         }
         let func = u32le(b, e) as u64;
         let page = u32le(b, e + 4) as usize;
-        if page == 0 || page + 8 > b.len() {
+        if page == 0 || page.checked_add(8).is_none_or(|end| end > b.len()) {
             continue;
         }
-        out.push(base + func);
+        out.push(base.wrapping_add(func));
         match u32le(b, page) {
             2 => {
                 let eo = u16le(b, page + 4) as usize;
                 let n = u16le(b, page + 6) as usize;
                 for k in 0..n {
-                    let q = page + eo + k * 8;
-                    if q + 8 > b.len() {
+                    let Some(q) = k.checked_mul(8).and_then(|d| page.checked_add(eo)?.checked_add(d)) else {
+                        break;
+                    };
+                    if q.checked_add(8).is_none_or(|end| end > b.len()) {
                         break;
                     }
-                    out.push(base + u32le(b, q) as u64);
+                    out.push(base.wrapping_add(u32le(b, q) as u64));
                 }
             }
             3 => {
                 let eo = u16le(b, page + 4) as usize;
                 let n = u16le(b, page + 6) as usize;
                 for k in 0..n {
-                    let q = page + eo + k * 4;
-                    if q + 4 > b.len() {
+                    let Some(q) = k.checked_mul(4).and_then(|d| page.checked_add(eo)?.checked_add(d)) else {
+                        break;
+                    };
+                    if q.checked_add(4).is_none_or(|end| end > b.len()) {
                         break;
                     }
-                    out.push(base + func + (u32le(b, q) & 0x00ff_ffff) as u64);
+                    out.push(base.wrapping_add(func).wrapping_add((u32le(b, q) & 0x00ff_ffff) as u64));
                 }
             }
             _ => {}
@@ -429,10 +447,13 @@ impl<'a> FileImage<'a> {
 
 impl AddrSpace for FileImage<'_> {
     fn read(&self, addr: u64, len: usize) -> Option<&[u8]> {
+        let req_end = addr.checked_add(len as u64)?;
         for s in &self.header.segments {
-            if addr >= s.vmaddr && addr + len as u64 <= s.vmaddr + s.filesize {
-                let o = (s.fileoff + addr - s.vmaddr) as usize;
-                return self.slice.get(o..o + len);
+            let seg_end = s.vmaddr.checked_add(s.filesize)?;
+            if addr >= s.vmaddr && req_end <= seg_end {
+                let o = usize::try_from(s.fileoff.checked_add(addr - s.vmaddr)?).ok()?;
+                let end = o.checked_add(len)?;
+                return self.slice.get(o..end);
             }
         }
         None

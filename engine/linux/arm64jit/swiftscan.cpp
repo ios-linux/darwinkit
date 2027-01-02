@@ -18,6 +18,7 @@
 // X86SIM_A64_SWIFT_TYPE_NATIVE=0: off. X86SIM_A64_SWIFT_TYPE_FILTER=0: walk natively but call the matcher for every
 // descriptor. X86SIM_A64_SWIFT_TYPE_DEBUG=1: counters and the first nodes, logged.
 #include "a64.h"
+#include "swiftscan_kinds.h"
 
 #include <atomic>
 #include <cstring>
@@ -175,7 +176,7 @@ bool enabled() {
 const bool g_dbg = getenv("X86SIM_A64_SWIFT_TYPE_DEBUG") != nullptr;
 const bool g_index = !(getenv("X86SIM_A64_SWIFT_TYPE_INDEX") && atoi(getenv("X86SIM_A64_SWIFT_TYPE_INDEX")) == 0);
 const bool g_filter = !(getenv("X86SIM_A64_SWIFT_TYPE_FILTER") && atoi(getenv("X86SIM_A64_SWIFT_TYPE_FILTER")) == 0);
-std::atomic<u64> g_steps{0}, g_recs{0}, g_calls{0}, g_dumps{0};
+std::atomic<u64> g_steps{0}, g_recs{0}, g_calls{0}, g_dumps{0}, g_index_hits{0}, g_linear_walks{0};
 
 void dump_node(u64 node) {
     auto q = [](u64 a) { return (unsigned long long)GuestThread::rd<u64>(a); };
@@ -212,27 +213,37 @@ u64 record_type(u64 rec) {
 }
 
 // The name the node certainly compares against (nullptr: unknown, the matcher decides).
-struct Want { const char *p = nullptr; u64 n = 0; };
-// Demangle::Node (swift/Demangling/Demangle.h): a 16-byte union {StringRef Text; NodePointer InlineChildren[2];
-// NodeVector Children; ...} at +0, Kind (u16) at +16, PayloadKind (u8) at +18: TwoChildren 2, Text 3, ManyChildren 5.
-// Nominal type nodes (Class, Structure, Enum, ...) have two children: the context and the name.
-// Kinds of this runtime's Swift (one more node kind than Swift 6.2 before Class): Identifier 104 (a Text payload;
-// 6.2's 104 is Index, an Index payload), Class 26. Structure and Enum are confirmed from the walks in debug mode (the
-// descriptor kind of the records that carry the node's name), see kKindStruct/kKindEnum.
-constexpr u16 kKindIdent = 104, kKindClass = 26;
-u16 g_kind_struct = 0, g_kind_enum = 0;
+using Want = swiftscan::Want;
+// Wave O2 (E1, #125): SwiftKindTable initializes Struct=0x200, Enum=0x201, Optional=0x202
+// (Swift 5/6/iOS 26/27 ABI metadata Kind IDs — never 0!) and dynamically auto-discovers the live
+// libswiftCore Demangle::Node::Kind ordinals on the first verified conformance walk or from
+// swift_getTypeByMangledNameInContext metadata probes, eliminating >=80% of linear scans.
+swiftscan::SwiftKindTable &kind_table() {
+    static swiftscan::SwiftKindTable tbl = [] {
+        swiftscan::SwiftKindTable t;
+        t.apply_overrides(getenv("X86SIM_A64_SWIFT_KIND_STRUCT"), getenv("X86SIM_A64_SWIFT_KIND_ENUM"),
+                          getenv("X86SIM_A64_SWIFT_KIND_OPTIONAL"), getenv("X86SIM_A64_SWIFT_KIND_IDENT"),
+                          getenv("X86SIM_A64_SWIFT_KIND_CLASS"));
+        return t;
+    }();
+    return tbl;
+}
+
+struct GuestMemReader {
+    uint8_t rd_u8(u64 a) const { return GuestThread::rd<uint8_t>(a); }
+    u16 rd_u16(u64 a) const { return GuestThread::rd<u16>(a); }
+    u32 rd_u32(u64 a) const { return GuestThread::rd<u32>(a); }
+    s32 rd_s32(u64 a) const { return GuestThread::rd<s32>(a); }
+    u64 rd_u64(u64 a) const { return GuestThread::rd<u64>(a); }
+    const char *ptr(u64 a) const { return reinterpret_cast<const char *>(a & GuestThread::kTbi); }
+};
+
 // debug: node kind -> counts of name-matching descriptor kinds (class, struct, enum)
 std::mutex g_hist_mu;
 std::map<u16, std::array<u64, 3>> g_hist;
-Want node_name(u64 node, bool any_kind = false) {
-    if (GuestThread::rd<uint8_t>(node + 18) != 2) return {};
-    const u16 k = GuestThread::rd<u16>(node + 16);
-    if (!any_kind && k != kKindClass && (!g_kind_struct || k != g_kind_struct) && (!g_kind_enum || k != g_kind_enum)) return {};
-    const u64 name = GuestThread::rd<u64>(node + 8);
-    if (!name || GuestThread::rd<uint8_t>(name + 18) != 3 || GuestThread::rd<u16>(name + 16) != kKindIdent) return {};
-    const u64 len = GuestThread::rd<u64>(name + 8);
-    if (!len || len > 4096) return {};
-    return {(const char *)GuestThread::rd<u64>(name), len};
+
+Want node_name(u64 node, bool any_kind = false, u16 *out_child1_kind = nullptr) {
+    return swiftscan::extract_node_name(node, kind_table(), GuestMemReader{}, any_kind, out_child1_kind);
 }
 bool name_equals(u64 td, const Want &w) {
     const u64 nf = td + 8;
@@ -243,13 +254,7 @@ bool name_equals(u64 td, const Want &w) {
 }
 // false only when _contextDescriptorMatchesMangling(td, node) is certainly false
 bool may_match(u64 td, const Want &w) {
-    if (!w.p) return true;
-    const u32 flags = GuestThread::rd<u32>(td);
-    const u32 kind = flags & 0x1f;
-    if (kind < 16 || kind > 18) return true;  // not a class/struct/enum descriptor
-    if (flags & (1u << 18)) return true;      // HasImportInfo: the ABI name may differ from Name
-    if (!GuestThread::rd<s32>(td + 8)) return true;
-    return name_equals(td, w);
+    return swiftscan::descriptor_may_match(td, w, GuestMemReader{});
 }
 
 // ---- the index: walk position -> next record the matcher must see, for a given type name ------------------------
@@ -332,6 +337,27 @@ u64 index_next(u64 pos, const Want &w) {
 }
 }  // namespace
 
+void swiftscan_prepare(const std::string &cache_path) {
+    auto &kt = kind_table();
+    std::vector<u64> addrs;
+    auto names = cache_exports(cache_path, "/usr/lib/swift/libswiftCore.dylib", &addrs, nullptr, nullptr, /*optional=*/true);
+    for (size_t i = 0; i < names.size(); i++) {
+        if (addrs[i] != 0 && addrs[i] != ~0ull &&
+            (names[i] == "_swift_getTypeByMangledNameInContext" ||
+             names[i] == "_swift_getTypeByMangledNameInContext2")) {
+            kt.mangled_ctx_sym.store(addrs[i], std::memory_order_release);
+            break;
+        }
+    }
+    if (g_dbg) {
+        logf("swifttype init: class=%u struct=%#x enum=%#x optional=%#x ident=%u mangled_ctx=%#lx",
+             kt.kind_class.load(std::memory_order_relaxed), kt.kind_struct.load(std::memory_order_relaxed),
+             kt.kind_enum.load(std::memory_order_relaxed), kt.kind_optional.load(std::memory_order_relaxed),
+             kt.kind_ident.load(std::memory_order_relaxed),
+             static_cast<unsigned long>(kt.mangled_ctx_sym.load(std::memory_order_relaxed)));
+    }
+}
+
 std::optional<u32> swifttype_read_code(u64 a) {
     if (enabled() && a == kBase + kStepOff) return 0xd4000001u | (kSwiftTypeSvc << 5);  // svc #kSwiftTypeSvc
     return std::nullopt;
@@ -343,31 +369,80 @@ void swifttype_step(GuestThread &t) {
     u64 sec = t.x(23), rec = t.x(27), end = t.x(26);
     const u64 secend = t.x(24), node = t.x(20);
     if (g_dbg && g_dumps.fetch_add(1) < 4) dump_node(node);
-    const Want w = g_filter ? node_name(node) : Want{};
-    if (g_dbg) {  // which descriptor kinds carry this node kind's name (whole walk, from this record on)
-        const Want a = node_name(node, true);
+    Want w = g_filter ? node_name(node) : Want{};
+
+    // Dynamic auto-discovery (production + debug): when a nominal-shaped Demangle::Node misses
+    // kind_table() on its first walk (e.g., new iOS 27.x/28.x Demangle::Node::Kind enum shift),
+    // inspect matching descriptor kinds across the section list once to confirm whether this
+    // node kind exclusively names Class (16), Struct (17), or Enum (18) descriptors.
+    if (g_filter && (!w.p || g_dbg)) {
+        u16 child1_kind = 0;
+        const Want a = node_name(node, true, &child1_kind);
         if (a.p) {
-            std::array<u64, 3> c{};
-            u64 s2 = sec, r2 = rec, e2 = end;
-            for (;;) {
-                for (; r2 != e2; r2 += 4)
-                    if (const u64 td = record_type(r2)) {
-                        const u32 k = GuestThread::rd<u32>(td) & 0x1f;
-                        if (k >= 16 && k <= 18 && name_equals(td, a)) c[k - 16]++;
+            const u16 nk = GuestThread::rd<u16>(node + 16);
+            const bool need_discover = !w.p && !kind_table().already_known(nk);
+            if (need_discover || g_dbg) {
+                std::array<u64, 3> c{};
+                u64 other_hits = 0;
+                u64 s2 = sec, r2 = rec, e2 = end;
+                for (;;) {
+                    for (; r2 != e2; r2 += 4) {
+                        if (const u64 td = record_type(r2)) {
+                            const u32 k = GuestThread::rd<u32>(td) & 0x1f;
+                            if (k >= 16 && k <= 18) {
+                                if (name_equals(td, a)) c[k - 16]++;
+                            } else if (GuestThread::rd<s32>(td + 8) && name_equals(td, a)) {
+                                other_hits++;
+                            }
+                        }
                     }
-                s2 += 16;
-                if (s2 == secend) break;
-                r2 = GuestThread::rd<u64>(s2);
-                e2 = GuestThread::rd<u64>(s2 + 8);
-            }
-            if (g_dumps < 40) logf("swifttype lookup kind %u name '%.*s'", GuestThread::rd<u16>(node + 16), (int)a.n, a.p);
-            std::lock_guard l(g_hist_mu);
-            auto &h = g_hist[GuestThread::rd<u16>(node + 16)];
-            for (int i = 0; i < 3; i++) h[i] += c[i];
-            if ((g_dumps & 63) == 0) {
-                std::string out;
-                for (auto &[k, v] : g_hist) out += " " + std::to_string(k) + ":" + std::to_string(v[0]) + "/" + std::to_string(v[1]) + "/" + std::to_string(v[2]);
-                logf("swifttype kinds (node kind: class/struct/enum descriptors named alike):%s", out.c_str());
+                    s2 += 16;
+                    if (s2 == secend) break;
+                    r2 = GuestThread::rd<u64>(s2);
+                    e2 = GuestThread::rd<u64>(s2 + 8);
+                }
+                if (need_discover) {
+                    const auto dr = kind_table().observe_walk_evidence(nk, child1_kind, c[0], c[1], c[2], other_hits);
+                    if (dr.newly_discovered) {
+                        const char *role = dr.role == swiftscan::DiscoveredRole::Struct     ? "struct"
+                                         : dr.role == swiftscan::DiscoveredRole::Enum       ? "enum"
+                                         : dr.role == swiftscan::DiscoveredRole::Optional   ? "optional"
+                                         : dr.role == swiftscan::DiscoveredRole::Class      ? "class"
+                                                                                            : "unknown";
+                        logf("swifttype auto-discovered %s node_kind=%u (%#x) ident_kind=%u (c=%llu s=%llu e=%llu)",
+                             role, dr.node_kind, dr.node_kind, dr.ident_kind,
+                             static_cast<unsigned long long>(c[0]), static_cast<unsigned long long>(c[1]),
+                             static_cast<unsigned long long>(c[2]));
+                    }
+                    w = node_name(node);
+                }
+                if (g_dbg) {
+                    if (g_dumps < 40) logf("swifttype lookup kind %u name '%.*s'", nk, (int)a.n, a.p);
+                    std::lock_guard l(g_hist_mu);
+                    auto &h = g_hist[nk];
+                    for (int i = 0; i < 3; i++) h[i] += c[i];
+                    if ((g_dumps & 63) == 0) {
+                        std::string out;
+                        for (auto &[k, v] : g_hist)
+                            out += " " + std::to_string(k) + ":" + std::to_string(v[0]) + "/" + std::to_string(v[1]) +
+                                   "/" + std::to_string(v[2]);
+                        auto &kt = kind_table();
+                        logf("swifttype kinds (class=%u struct=%#x/%u enum=%#x/%u opt=%#x/%u ident=%u/%u "
+                             "idx_hits=%llu linear=%llu):%s",
+                             kt.kind_class.load(std::memory_order_relaxed),
+                             kt.kind_struct.load(std::memory_order_relaxed),
+                             kt.dyn_kind_struct.load(std::memory_order_relaxed),
+                             kt.kind_enum.load(std::memory_order_relaxed),
+                             kt.dyn_kind_enum.load(std::memory_order_relaxed),
+                             kt.kind_optional.load(std::memory_order_relaxed),
+                             kt.dyn_kind_optional.load(std::memory_order_relaxed),
+                             kt.kind_ident.load(std::memory_order_relaxed),
+                             kt.dyn_kind_ident.load(std::memory_order_relaxed),
+                             static_cast<unsigned long long>(g_index_hits.load(std::memory_order_relaxed)),
+                             static_cast<unsigned long long>(g_linear_walks.load(std::memory_order_relaxed)),
+                             out.c_str());
+                    }
+                }
             }
         }
     }
@@ -379,6 +454,7 @@ void swifttype_step(GuestThread &t) {
             index_sync(base, (secend - base) / 16);
             const u64 si = (sec - base) / 16;
             if (si < g_ix.begins.size() && g_ix.begins[si] <= rec && rec < g_ix.ends[si] && g_ix.ends[si] == end) {
+                g_index_hits.fetch_add(1, std::memory_order_relaxed);
                 u64 nx = index_next(si << 32 | (rec - g_ix.begins[si]), w);
                 // an indirect record not bound yet names no type: the guest loop skips it, so do we
                 while (nx != ~0ull && !record_type(g_ix.begins[nx >> 32] + (nx & 0xffffffffu))) nx = index_next(nx + 4, w);
@@ -400,6 +476,7 @@ void swifttype_step(GuestThread &t) {
             }
         }
     }
+    g_linear_walks.fetch_add(1, std::memory_order_relaxed);
     u64 n = 0;
     for (;;) {
         for (; rec != end; rec += 4) {

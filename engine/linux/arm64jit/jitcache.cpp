@@ -107,6 +107,8 @@ constexpr u64 kCacheHi = 0x300000000ull;
 //   0x18 RSB on
 //   0x17 Swift scan steps found per runtime
 //   0x15 Speed 20: lock-free exclusive monitor
+//   0x61 Wave R (#133): unified 0x61 train (E1 swiftscan kind auto-discovery, E2 TBI telemetry & gated adaptive masking,
+//        E4 gated Swift ARC hooks, E5 .hot.map copy diet & headless ELF AOT, runtime AVX2+F16C astcenc & AVX-512 fast paths)
 //   0x60 Wave 1: FEAT_FRINTTS, FEAT_FP16 AVX2+F16C, per-entry ObjcSiteICEntry::gen, inline FastDispatch way-1 probe, kXnuSvc 0x80, kDyldFindSvc
 //   0x5c Inv 173 Wave I-1: RIP-relative FastDispatchTable ptr + 256-entry L1D monomorphic BLR CallSite IC
 //   0x5b Inv 172 Wave H2: TBZ/TBNZ byte-test fusion, direct Sign/ZeroExtendWordToLong, SetPC->PopRSB/FD STLF fix
@@ -121,7 +123,7 @@ constexpr u64 kCacheHi = 0x300000000ull;
 //   0x4b PR #79: inline pthread_mutex_lock/unlock/trylock, 32-bit _tlv_get_addr fix, _dispatch_once w0 replay
 //   0x4a PR #76: inline _objc_msgSendSuper2, _dispatch_once/_f, _tlv_get_addr; kFastRealloc, kFastZoneFromPtr, kFastZoneMallocOpt fix
 //   0x49 PR #74: inline x86-64 platform memmove/memcpy/bzero, msgSend nil PopRSBHint, voucher/malloc_opt fast paths
-constexpr u64 kCodegenVersion = 0x00000060ull;
+constexpr u64 kCodegenVersion = 0x00000061ull;
 // kCodegenVersion (bits 0-15), code-shaping env flags (16-18), placement table hash (32-63) xor the host CPU's
 // features (below). The load base is not part of it (relocations cover every base; a mapped image is keyed by its
 // layout instead, see LoadPersistentCache).
@@ -369,6 +371,8 @@ void jitcache_prepare(const std::string &cache_path, const std::string &exe) {
               (u64)device_conf_key_bits() << 21;  // code-shaping settings from <device>/translator.conf (host.cpp)
     if (!on("X86SIM_A64_INLINE_ARC", true)) g_build ^= (1ull << 31);
     if (!on("X86SIM_A64_INLINE_MEM", true)) g_build ^= (1ull << 30);
+    if (on("X86SIM_A64_SWIFT_ARC", false)) g_build ^= (1ull << 29);
+    if (on("X86SIM_A64_TBI_ADAPTIVE", false)) g_build ^= (1ull << 28);
     if (u32 ph = placement_load(g_dir)) {
         g_build |= (u64)ph << 32;
         if (getenv("X86SIM_A64_STATS")) logf("placement: %zu files, table %08x", g_place.size(), ph);

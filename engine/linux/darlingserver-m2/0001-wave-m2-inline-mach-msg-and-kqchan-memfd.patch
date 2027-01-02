@@ -1,0 +1,65 @@
+From: DarwinKit Wave R (E6) <darwinkit@ios-linux.invalid>
+Subject: [PATCH] Wave M2: inline <=2 KiB mach_msg RPC + kqchan 16B memfd state + O(1) monitors + zero-spin defaults
+
+Reference patch for the next intentional ios-linux/darlingserver submodule bump.
+See engine/linux/darlingserver-m2/m2_inline_wire.h and engine/tests/ipc_bench/dserver_shmring_bench.cpp.
+
+--- a/src/server.cpp
++++ b/src/server.cpp
+@@ -746,9 +746,9 @@
+ // Rejected Ledger Inv 168: busy-spin burned +1.51% core CPU with 0 KBD win.
+-#define DSERVER_SPIN_US_DEFAULT 20
+-#define DSERVER_BURST_SPIN_US_DEFAULT 12
++#define DSERVER_SPIN_US_DEFAULT 0
++#define DSERVER_BURST_SPIN_US_DEFAULT 0
+
+@@ -1042,13 +1042,10 @@
+-// O(N) linear scan of _monitors on every epoll event:
+-for (const auto& mon : _monitors) {
+-    if (mon.get() == target) { found = mon; break; }
+-}
++// O(1) lookup by Monitor* key in _monitorsMap (std::unordered_map<Monitor*, std::shared_ptr<Monitor>>):
++auto it = _monitorsMap.find(target);
++if (it != _monitorsMap.end()) { found = it->second; }
+
+--- a/src/kqchan.cpp
++++ b/src/kqchan.cpp
+@@ -726,20 +726,18 @@
+-// 4x cross-process process_vm_{readv,writev} on 16-byte dserver_kqchan_mach_port_shared_t
++// Wave M2: map per-kqueue 16-byte dserver_kqchan_mach_port_memfd_state_t once (SCM_RIGHTS memfd)
++// and read/update armed/thread_port/sequence atomically in shared memory with zero syscalls:
++auto* shm = static_cast<dserver_kqchan_mach_port_memfd_state_t*>(_sharedStateMapping);
++if (shm && __atomic_load_n(&shm->armed, __ATOMIC_ACQUIRE) != 0) {
++    uint32_t expected = 1;
++    if (__atomic_compare_exchange_n(&shm->armed, &expected, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
++        __atomic_fetch_add(&shm->sequence, 1, __ATOMIC_RELEASE);
++        uint32_t targetThread = __atomic_load_n(&shm->thread_port, __ATOMIC_ACQUIRE);
++        deliverInlineToThread(targetThread);
++    }
++}
+
+--- a/src/process.cpp
++++ b/src/process.cpp
+@@ -350,15 +350,24 @@
+ bool DarlingServer::Process::readMemory(uintptr_t remoteAddress, void* buffer, size_t size) const {
++    // Wave M2 fast path: when active RPC call supplied an inline buffer <= 2 KiB matching
++    // [remoteAddress, remoteAddress + size), copy directly out of the RPC frame without process_vm_readv.
++    if (auto* inl = activeInlineRequestBuffer();
++        inl && inl->contains(remoteAddress, size)) {
++        std::memcpy(buffer, inl->slice(remoteAddress), size);
++        return true;
++    }
+     // Fallback: > 2 KiB or OOL descriptor -> existing process_vm_readv path.
+     ...
+ }
++
+ bool DarlingServer::Process::writeMemory(uintptr_t remoteAddress, const void* buffer, size_t size) const {
++    // Wave M2 fast path: copy small <= 2 KiB reply directly into the inline RPC reply frame.
++    if (auto* out = activeInlineReplyBuffer();
++        out && out->canAccept(remoteAddress, size)) {
++        out->store(remoteAddress, buffer, size);
++        return true;
++    }
+     // Fallback: > 2 KiB or OOL descriptor -> existing process_vm_writev path.
+     ...
+ }

@@ -245,17 +245,26 @@ pub fn bplist_decode(b: &[u8]) -> Result<Pl> {
             bail!("plist too deep");
         }
         let o = off(i)?;
-        let get = |a: usize, l: usize| b.get(a..a + l).ok_or_else(|| anyhow!("plist object past the end"));
+        let get = |a: usize, l: usize| {
+            let end = a.checked_add(l).ok_or_else(|| anyhow!("plist range overflow"))?;
+            b.get(a..end).ok_or_else(|| anyhow!("plist object past the end"))
+        };
         let m = *b.get(o).ok_or_else(|| anyhow!("plist offset past the end"))?;
         let (kind, low) = (m >> 4, (m & 0xf) as usize);
         // a length: in the marker, or an int object after it
         let len = |o: usize| -> Result<(usize, usize)> {
             if low != 0xf {
-                return Ok((low, o + 1));
+                return Ok((low, o.checked_add(1).ok_or_else(|| anyhow!("plist offset overflow"))?));
             }
-            let im = *b.get(o + 1).ok_or_else(|| anyhow!("plist length past the end"))?;
-            let w = 1usize << (im & 0xf);
-            Ok((be(get(o + 2, w)?) as usize, o + 2 + w))
+            let im = *b.get(o.checked_add(1).ok_or_else(|| anyhow!("plist offset overflow"))?).ok_or_else(|| anyhow!("plist length past the end"))?;
+            let exp = (im & 0xf) as u32;
+            if (im >> 4) != 1 || exp > 3 {
+                bail!("plist invalid length integer marker");
+            }
+            let w = 1usize << exp;
+            let start = o.checked_add(2).ok_or_else(|| anyhow!("plist offset overflow"))?;
+            let v = usize::try_from(be(get(start, w)?)).map_err(|_| anyhow!("plist length overflow"))?;
+            Ok((v, start.checked_add(w).ok_or_else(|| anyhow!("plist offset overflow"))?))
         };
         Ok(match kind {
             0 => match m {
@@ -264,6 +273,9 @@ pub fn bplist_decode(b: &[u8]) -> Result<Pl> {
                 _ => Pl::Null,
             },
             1 => {
+                if low > 3 {
+                    bail!("plist integer width too large");
+                }
                 let w = 1usize << low;
                 let v = get(o + 1, w)?;
                 Pl::Int(if w == 8 { i64::from_be_bytes(v.try_into()?) } else { be(v) as i64 })
@@ -283,24 +295,29 @@ pub fn bplist_decode(b: &[u8]) -> Result<Pl> {
             }
             6 => {
                 let (l, s) = len(o)?;
-                let u: Vec<u16> = get(s, l * 2)?.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                let nbytes = l.checked_mul(2).ok_or_else(|| anyhow!("plist utf16 length overflow"))?;
+                let u: Vec<u16> = get(s, nbytes)?.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
                 Pl::Str(String::from_utf16_lossy(&u))
             }
             8 => Pl::Int(be(get(o + 1, low + 1)?) as i64),
             0xa | 0xc => {
                 let (l, s) = len(o)?;
+                let need = l.checked_mul(rs).ok_or_else(|| anyhow!("plist array ref overflow"))?;
+                let refs = get(s, need)?;
                 let mut v = Vec::with_capacity(l.min(4096));
                 for k in 0..l {
-                    v.push(obj(b, be(get(s + k * rs, rs)?) as usize, depth + 1, off, rs, be)?);
+                    v.push(obj(b, be(&refs[k * rs..(k + 1) * rs]) as usize, depth + 1, off, rs, be)?);
                 }
                 Pl::Array(v)
             }
             0xd => {
                 let (l, s) = len(o)?;
+                let need = l.checked_mul(2).and_then(|x| x.checked_mul(rs)).ok_or_else(|| anyhow!("plist dict ref overflow"))?;
+                let refs = get(s, need)?;
                 let mut v = Vec::with_capacity(l.min(4096));
                 for k in 0..l {
-                    let key = obj(b, be(get(s + k * rs, rs)?) as usize, depth + 1, off, rs, be)?;
-                    let val = obj(b, be(get(s + (l + k) * rs, rs)?) as usize, depth + 1, off, rs, be)?;
+                    let key = obj(b, be(&refs[k * rs..(k + 1) * rs]) as usize, depth + 1, off, rs, be)?;
+                    let val = obj(b, be(&refs[(l + k) * rs..(l + k + 1) * rs]) as usize, depth + 1, off, rs, be)?;
                     v.push((key.text().unwrap_or_default(), val));
                 }
                 Pl::Dict(v)
