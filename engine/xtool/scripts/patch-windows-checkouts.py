@@ -5,6 +5,8 @@ Idempotently patches:
   1. xtool-core/Sources/Superutils/SharedExtensions.swift (add `&& !os(Windows)` to `#if !os(Linux) && !os(Android)`)
   2. PathKit/Sources/PathKit.swift (WinSDK import, Windows drive-letter isAbsolute, pure-Swift glob/match)
   3. XcodeProj/Sources/XcodeProj/Extensions/Path+Extras.swift (delegate Windows glob to PathKit)
+  4. swift-combine-schedulers / OpenCombine lock shims for Windows
+  5. Symbolic Links directories across checkouts (e.g. swift-issue-reporting, swift-docc-plugin)
 
 Run after `swift package resolve` with `--scratch-path <dir>`.
 """
@@ -265,57 +267,88 @@ def patch_combine_schedulers(checkouts: Path) -> None:
     print(f"[patch-windows-checkouts] Patched {target}")
 
 
-def patch_swift_issue_reporting(checkouts: Path) -> None:
-    """Materialize git directory symlinks (e.g. Symbolic Links/IssueReportingPackageSupport) on Windows.
+def _is_contained_in(target: Path, root: Path) -> bool:
+    try:
+        target.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _materialize_symlink_entry(entry: Path, repo_resolved: Path) -> bool:
+    raw = None
+    is_real_link = os.path.islink(entry)
+    if is_real_link:
+        raw = os.readlink(entry).strip()
+    else:
+        try:
+            lst = os.lstat(entry)
+        except OSError:
+            return False
+        if stat.S_ISREG(lst.st_mode) and 0 < lst.st_size < 512:
+            txt = entry.read_text(encoding="utf-8", errors="ignore").strip()
+            # Git text symlink stubs inside `Symbolic Links/` are single-line relative paths
+            # (typically `../...` or `dir/...`), never source code or bare filenames.
+            if (
+                txt
+                and not txt.startswith(("/", "\\"))
+                and not any(ch in txt for ch in ("\n", "\r", "\0", ";", "{", "}", "(", ")"))
+                and ("/" in txt or "\\" in txt)
+            ):
+                raw = txt
+    if not raw:
+        return False
+    target = (entry.parent / raw.replace("\\", "/")).resolve()
+    if not _is_contained_in(target, repo_resolved):
+        return False
+    parent_resolved = entry.parent.resolve()
+    if target == parent_resolved / entry.name or target == parent_resolved:
+        return False
+    if target.is_dir():
+        try:
+            os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+        try:
+            os.unlink(entry)
+        except OSError:
+            os.rmdir(entry)
+        shutil.copytree(target, entry, symlinks=False)
+        print(f"[patch-windows-checkouts] Materialized dir symlink {entry} -> {target}")
+        return True
+    if target.is_file():
+        try:
+            os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+        os.unlink(entry)
+        shutil.copy2(target, entry)
+        print(f"[patch-windows-checkouts] Materialized file symlink {entry} -> {target}")
+        return True
+    return False
+
+
+def patch_checkout_symlinks(checkouts: Path) -> None:
+    """Materialize git `Symbolic Links` entries across checkouts (e.g. swift-issue-reporting, swift-docc-plugin).
 
     On Windows, git either checks out directory symlinks as plain text stubs (without Developer Mode)
     OR as file-typed NTFS symlinks pointing to a directory (causing WinError 5 on os.stat / SwiftPM).
-    Using os.lstat + os.readlink and copying the target directory works on every Windows 10/11 PC.
+    Materializing targets strictly contained within each checkout repo works on every Windows 10/11 PC.
     """
-    repo = checkouts / "swift-issue-reporting"
-    if not repo.is_dir():
-        return
-    repo_resolved = repo.resolve()
-    for sym_dir in repo.rglob("Symbolic Links"):
-        if not sym_dir.is_dir():
+    for repo in sorted(checkouts.iterdir()):
+        if not repo.is_dir():
             continue
-        for entry in list(sym_dir.iterdir()):
-            raw = None
-            if os.path.islink(entry):
-                raw = os.readlink(entry).strip()
-            else:
-                try:
-                    lst = os.lstat(entry)
-                except OSError:
+        repo_resolved = repo.resolve()
+        for _ in range(4):
+            made_progress = False
+            for sym_dir in sorted(repo.rglob("Symbolic Links")):
+                if not sym_dir.is_dir():
                     continue
-                if stat.S_ISREG(lst.st_mode) and lst.st_size < 512:
-                    txt = entry.read_text(encoding="utf-8", errors="ignore").strip()
-                    if txt and "\n" not in txt:
-                        raw = txt
-            if not raw:
-                continue
-            target = (entry.parent / raw.replace("\\", "/")).resolve()
-            if not str(target).startswith(str(repo_resolved)):
-                continue
-            if target.is_dir():
-                try:
-                    os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
-                except OSError:
-                    pass
-                try:
-                    os.unlink(entry)
-                except OSError:
-                    os.rmdir(entry)
-                shutil.copytree(target, entry)
-                print(f"[patch-windows-checkouts] Materialized dir symlink {entry} -> {target}")
-            elif target.is_file():
-                try:
-                    os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
-                except OSError:
-                    pass
-                os.unlink(entry)
-                shutil.copy2(target, entry)
-                print(f"[patch-windows-checkouts] Materialized file symlink {entry} -> {target}")
+                for entry in sorted(list(sym_dir.rglob("*"))):
+                    if _materialize_symlink_entry(entry, repo_resolved):
+                        made_progress = True
+            if not made_progress:
+                break
 
 
 def main() -> int:
@@ -329,7 +362,7 @@ def main() -> int:
     patch_pathkit(checkouts)
     patch_xcodeproj(checkouts)
     patch_combine_schedulers(checkouts)
-    patch_swift_issue_reporting(checkouts)
+    patch_checkout_symlinks(checkouts)
     return 0
 
 

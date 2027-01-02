@@ -396,6 +396,7 @@ mod tests {
         assert!(line.contains("CoreSimulator 1174.21, 16 files"), "{line}");
         assert_eq!(problem_in(&out, None), None);
         let hid = out.join("Platforms/iphoneos").join(REQUIRED[0]);
+        assert!(hid.is_file());
         #[cfg(unix)]
         {
             assert_eq!(std::fs::metadata(&hid).unwrap().permissions().mode() & 0o777, 0o755);
