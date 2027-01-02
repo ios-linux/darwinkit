@@ -54,6 +54,7 @@ jobs:
           test ! -e "$tools/xtool" && test ! -e "$tools/xtool-pkg"
           test -z "$(find "$tools" -maxdepth 2 -name '*.AppImage' -print -quit)"
           test -x "$DARWINKIT_APPIMAGE_DIR/usr/share/x86sim/xtool/usr/bin/xtool"
+          # shellcheck disable=SC2016  # literal $ORIGIN token in ELF RUNPATH
           readelf -d "$DARWINKIT_APPIMAGE_DIR/usr/share/x86sim/xtool/usr/bin/xtool" | grep -E 'R(UN)?PATH' | grep -F '$ORIGIN'
           # nothing leaks into later steps' environment, and the host git/curl keep the host libnghttp2
           if grep -q '^LD_LIBRARY_PATH=' "$GITHUB_ENV"; then echo "::error::setup-toolchain exported LD_LIBRARY_PATH"; exit 1; fi
@@ -106,11 +107,19 @@ jobs:
       - name: Confirm Darling payload survived second setup-toolchain call
         run: test -d "$X86SIM_APPIMAGE_DIR/usr/share/x86sim/darling"
 
-      - name: Enforce 100% Free Ubuntu Runner Policy & Skill/Doc Contracts
+      - name: Enforce 100% Free Ubuntu Runner Policy, Workflow Actionlint & Skill/Doc Contracts
         run: |
+          set -euo pipefail
           python3 scripts/check-free-runner-policy.py
           python3 scripts/validate-repo-contracts.py
           python3 -m unittest discover -s tests -p 'test_*.py' -v
+          al_dir="$RUNNER_TEMP/actionlint"
+          mkdir -p "$al_dir"
+          curl -fsSL --max-time 60 --retry 3 -o "$al_dir/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          printf '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  %s\n' "$al_dir/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$al_dir/actionlint.tar.gz" -C "$al_dir" actionlint
+          "$al_dir/actionlint" -color .github/workflows/*.yml
           bash scripts/install-skills.sh --dest "$RUNNER_TEMP/installed-skills"
           python3 skills/ios-on-linux-setup/scripts/audit-apple-repo.py examples/HelloIOSLinux
           python3 skills/ios-on-linux-setup/scripts/audit-apple-repo.py examples/HelloMacOSLinux
@@ -552,6 +561,7 @@ jobs:
           xtool --version
           rcodesign --version
           printf '#include <stdio.h>\nint main(void){puts("darwinkit");return 0;}\n' > "$RUNNER_TEMP/t.c"
+          # shellcheck disable=SC2086  # exported flag string is a word list
           clang-18 $CFLAGS_aarch64_apple_darwin -fuse-ld=lld "$RUNNER_TEMP/t.c" -o "$RUNNER_TEMP/t"
           python3 .archive/scripts/verify-macho.py "$RUNNER_TEMP/t"
 
@@ -580,9 +590,11 @@ jobs:
       - name: Cross-compile & link pure C99/POSIX macOS binaries (arm64 & x86_64) without host glibc leakage
         run: |
           mkdir -p "$RUNNER_TEMP/nosdk-bin"
+          # shellcheck disable=SC2086  # exported flag strings are word lists
           clang-18 $CFLAGS_aarch64_apple_darwin -fuse-ld=lld \
             examples/HelloMacOSLinux/nosdk_main.c \
             -o "$RUNNER_TEMP/nosdk-bin/hello-arm64"
+          # shellcheck disable=SC2086  # exported flag strings are word lists
           clang-18 $CFLAGS_x86_64_apple_darwin -fuse-ld=lld \
             examples/HelloMacOSLinux/nosdk_main.c \
             -o "$RUNNER_TEMP/nosdk-bin/hello-x86_64"

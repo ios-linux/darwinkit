@@ -65,7 +65,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Wait briefly if release.yml is promoting the pinned main release
@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           read -r rel_url rel_name < <(python3 -c 'import yaml; i=yaml.safe_load(open("actions/setup-toolchain/action.yml"))["inputs"]; print(i["darwinkit_release_url"]["default"], i["darwinkit_appimage_name"]["default"])')
-          for attempt in $(seq 1 18); do
+          for _ in $(seq 1 18); do
             if curl -fsI --connect-timeout 15 --max-time 30 "$rel_url/$rel_name" >/dev/null 2>&1; then exit 0; fi
             sleep 5
           done
@@ -96,7 +96,7 @@ jobs:
           llvm-strip --version | head -n 1
 
   multi-sdk-e2e:
-    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     name: Multi-SDK iOS Build, x86sim Runtime, & dSYM/Crashlytics E2E (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -119,7 +119,7 @@ jobs:
       A64_STALL_HOME: '300'
       A64_STALL_IDLE: '45'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -131,18 +131,20 @@ jobs:
           github_token: ${{ github.token }}
 
       - name: Install canonical LLVM 18 toolchain symlinks & darwinkit wrapper
+        env:
+          ENGINE_SOURCE: ${{ steps.engine.outputs.source }}
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update -qq
           extra_vk=""
           # When testing a candidate engine-ci/release run (#95+), omit mesa-vulkan-drivers so bundled Lavapipe
           # auto-fallback is verified live on a clean ubuntu-24.04 runner without apt Vulkan ICDs.
-          if [[ "${{ steps.engine.outputs.source }}" != run:* ]]; then
+          if [[ "$ENGINE_SOURCE" != run:* ]]; then
             extra_vk="mesa-vulkan-drivers"
           fi
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
             clang-18 lld-18 llvm-18 iproute2 libvulkan1 $extra_vk python3-pil zip unzip squashfs-tools zstd default-jre-headless >/dev/null
-          if [[ "${{ steps.engine.outputs.source }}" == run:* ]]; then
+          if [[ "$ENGINE_SOURCE" == run:* ]]; then
             echo "System Vulkan ICDs (expecting no lvp_icd for #95 verification):"
             ls -la /usr/share/vulkan/icd.d 2>/dev/null || true
           fi
@@ -196,13 +198,15 @@ jobs:
       - name: Stage Kotlin/Native 2.4.21 Linux + macOS target overlay for static ComposeApp.framework
         if: ${{ !inputs.probe_issue94 }}
         id: kmp
+        env:
+          SIM_SDKROOT: ${{ steps.sdk.outputs.iphonesimulator_sdkroot }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/kmp-e2e"
           mkdir -p "$work"
           apple_tc="$work/apple-tc"
           export LLVM_HOME="/usr/lib/llvm-18"
-          export SDKROOT="${{ steps.sdk.outputs.iphonesimulator_sdkroot }}"
+          export SDKROOT="$SIM_SDKROOT"
           export XTOOL_APPLE_SDKROOT="$SDKROOT"
           export XTOOL_KONAN_TARGET="ios_simulator_arm64"
           export APPLE_TOOLCHAIN="$apple_tc"
@@ -241,13 +245,16 @@ jobs:
 
       - name: "Run Issues #94/#95/#96/#102 UIMenu + CAMetalLayer + fidelity + Lavapipe E2E verification"
         if: ${{ inputs.probe_issue94 || startsWith(steps.engine.outputs.source, 'run:') }}
+        env:
+          PROBE_ISSUE94: ${{ inputs.probe_issue94 }}
+          ENGINE_SOURCE: ${{ steps.engine.outputs.source }}
         run: |
           set -euo pipefail
           probe_flags=()
-          if [[ "${{ inputs.probe_issue94 }}" == "true" ]]; then
+          if [[ "$PROBE_ISSUE94" == "true" ]]; then
             probe_flags+=(--ab-sweep)
           fi
-          if [[ "${{ steps.engine.outputs.source }}" == run:* ]]; then
+          if [[ "$ENGINE_SOURCE" == run:* ]]; then
             probe_flags+=(--assert-pass --expect-bundled-lavapipe)
           fi
           python3 tests/multi-sdk-e2e/probe_issue94_uimenu.py \
@@ -258,10 +265,13 @@ jobs:
 
       - name: Run Multi-SDK E2E build, x86sim runtime, dSYM verify, & Crashlytics upload
         if: ${{ !inputs.probe_issue94 }}
+        env:
+          SIM_SDKROOT: ${{ steps.sdk.outputs.iphonesimulator_sdkroot }}
+          ENGINE_SOURCE: ${{ steps.engine.outputs.source }}
         run: |
           set -euo pipefail
           python3 tests/multi-sdk-e2e/run_multi_sdk_e2e.py \
-            --sdkroot "${{ steps.sdk.outputs.iphonesimulator_sdkroot }}" \
+            --sdkroot "$SIM_SDKROOT" \
             --clang-res "$CLANG_RES" \
             --konanc "$KONANC" \
             --xtool "$(command -v xtool)" \
@@ -269,7 +279,7 @@ jobs:
             --x86sim "$(command -v x86sim)" \
             --ld64 "$E2E_BIN/ld64.lld" \
             --apple-toolchain "$APPLE_TOOLCHAIN" \
-            --engine-source "${{ steps.engine.outputs.source }}" \
+            --engine-source "$ENGINE_SOURCE" \
             --phone e2e-phone \
             --run-sim
 

@@ -260,7 +260,7 @@ jobs:
         if: always()
         run: |
           timeout 30 x86sim stop ci-device || true
-          rm -rf -- /mnt/x86sim/data/applesim /mnt/x86sim/apple-stage.*
+          rm -rf -- /mnt/x86sim/data /mnt/x86sim/cache /mnt/x86sim/apple-stage.* "$RUNNER_TEMP/app"
           if [[ "${X86SIM_RESTORE_USERNS:-0}" == "1" ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
           fi

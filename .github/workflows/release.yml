@@ -26,6 +26,10 @@ on:
           (darwinkit-appimage, darwinkit-windows-bundle, darwinkit-windows-simrootfs) instead of rebuilding
         type: string
         default: ''
+      fresh:
+        description: rebuild every engine component from source without restoring component caches
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -33,10 +37,13 @@ jobs:
     if: github.event_name == 'push' || inputs.build_run == ''
     permissions:
       contents: read
-      packages: write
+      packages: read
     uses: ./.github/workflows/engine-build.yml
     with:
       version: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      fresh: ${{ github.event_name == 'workflow_dispatch' && inputs.fresh }}
+      seed-ghcr-cache: false
+      verify-ghcr-cache: true
 
   build-windows-bundle:
     if: github.event_name == 'push' || inputs.build_run == ''
@@ -48,7 +55,7 @@ jobs:
     env:
       REL_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -59,7 +66,7 @@ jobs:
           git submodule update --init --depth 1 engine/external/metal2vulkan
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~\.cargo\registry
@@ -72,7 +79,7 @@ jobs:
           restore-keys: win-rust-cargo-
 
       - name: Restore optional cached standalone openvmm.exe
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: D:\dk-openvmm\out
           key: w4-openvmm-v1-win-x86_64
@@ -143,7 +150,7 @@ jobs:
           "SWIFT_TC_BIN=$tcBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & (Join-Path $tcBin 'swift.exe') --version
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: swift-cache
         with:
           path: |
@@ -208,8 +215,8 @@ jobs:
             }
           }
 
-      - uses: actions/cache/save@v4
-        if: always() && steps.swift-cache.outputs.cache-hit != 'true'
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.swift-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         with:
           path: |
@@ -281,7 +288,7 @@ jobs:
           }
           Write-Host "Self-contained Windows release zip VERIFIED: $zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: darwinkit-windows-bundle
           path: D:\dk-rel\dist\darwinkit-*-windows-x86_64.zip
@@ -301,17 +308,17 @@ jobs:
     env:
       REL_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: darwinkit-appimage
           path: ${{ runner.temp }}/appimage-in
 
       - id: kernel-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/kernel-out
           key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
@@ -327,7 +334,7 @@ jobs:
 
       - name: Save unified Linux 6.12.28 bzImage to cache
         if: steps.kernel-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/kernel-out
           key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
@@ -347,7 +354,7 @@ jobs:
           test -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-${ver}-x86_64.tar.zst"
           ls -lh "${RUNNER_TEMP}/simrootfs-out"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: darwinkit-windows-simrootfs
           path: ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-*-x86_64.tar.zst
@@ -451,7 +458,7 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "fast_promote=$fast_promote" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: steps.prep.outputs.fast_promote != 'true'
         with:
           name: darwinkit-appimage
@@ -459,7 +466,7 @@ jobs:
           run-id: ${{ inputs.build_run || github.run_id }}
           github-token: ${{ github.token }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: steps.prep.outputs.fast_promote != 'true'
         with:
           name: darwinkit-windows-bundle
@@ -467,7 +474,7 @@ jobs:
           run-id: ${{ inputs.build_run || github.run_id }}
           github-token: ${{ github.token }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: steps.prep.outputs.fast_promote != 'true'
         with:
           name: darwinkit-windows-simrootfs
@@ -586,7 +593,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$PRE" = true ]; then
-            gh release edit "$TAG" -R "${{ github.repository }}" --draft=false --prerelease
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease
           else
-            gh release edit "$TAG" -R "${{ github.repository }}" --draft=false --prerelease=false --latest
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
           fi

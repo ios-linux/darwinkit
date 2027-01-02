@@ -60,11 +60,13 @@ jobs:
           install_swift: 'true'
 
       - name: Toolchain provenance
+        env:
+          SDK_SWIFTC: ${{ steps.sdk.outputs.swiftc }}
         run: |
           "$SWIFTC" --version
-          echo "swiftc output: ${{ steps.sdk.outputs.swiftc }}"
+          echo "swiftc output: $SDK_SWIFTC"
           cat "$SWIFT_RESOURCE_DIR_MACOS/../clt-swift.json"
-          test "${{ steps.sdk.outputs.swiftc }}" = "$SWIFTC"
+          test "$SDK_SWIFTC" = "$SWIFTC"
 
       - name: swiftc single-file AppKit + Foundation → arm64 + x86_64 (macOS 13.0), lipo
         run: |
@@ -118,7 +120,9 @@ jobs:
             echo '```'
             "$SWIFTC" --version 2>&1 || true
             cat "$SWIFT_RESOURCE_DIR_MACOS/../clt-swift.json" 2>/dev/null || true
-            [ -f "$bin" ] && python3 scripts/check-swift-macos-binary.py "$bin" --arch arm64 --arch x86_64 --minos 13.0 --signed --hardened-runtime --identifier HelloSwiftMacOS 2>&1 || true
+            if [ -f "$bin" ]; then
+              python3 scripts/check-swift-macos-binary.py "$bin" --arch arm64 --arch x86_64 --minos 13.0 --signed --hardened-runtime --identifier HelloSwiftMacOS 2>&1 || true
+            fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

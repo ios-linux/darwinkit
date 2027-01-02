@@ -50,7 +50,7 @@ jobs:
       ARM_A: ${{ inputs.arm_a || 'v1.2.6' }}
       ARM_B: ${{ inputs.arm_b || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -70,7 +70,7 @@ jobs:
 
           # Helper to fetch and extract an arm (release tag vX.Y.Z or engine-ci run ID) into /mnt/darwinkit/arms/<label>
           fetch_arm() {
-            local label=$1 spec=$2 dir="/mnt/darwinkit/arms/$1"
+            local spec=$2 dir="/mnt/darwinkit/arms/$1"
             mkdir -p "$dir/bin"
             if [[ "$spec" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
               curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/download/$spec/SHA256SUMS" -o "$dir/SHA256SUMS"
@@ -223,7 +223,7 @@ jobs:
           bash scripts/apple-inputs/cleanup.sh
           rm -rf /mnt/darwinkit/arms /mnt/darwinkit/data-arm_a /mnt/darwinkit/data-arm_b /mnt/darwinkit/cache-arm_a /mnt/darwinkit/cache-arm_b
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: smoothness-benchmark-results

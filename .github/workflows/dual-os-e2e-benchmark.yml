@@ -48,7 +48,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -199,7 +199,7 @@ jobs:
 
           cat "$OUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bench-download-sizes
           path: ${{ runner.temp }}/bench-download-sizes.json
@@ -216,7 +216,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -232,12 +232,13 @@ jobs:
           $REC run --out "$OUT" --key d1_apt_llvm18_hfsprogs_cold_s -- \
             bash -c "sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends clang-18 lld-18 lld llvm-18 squashfs-tools zstd zip unzip python3-yaml hfsprogs >/dev/null"
 
-          # Measure public v1.2.6 AppImage download + unsquashfs + rcodesign + macos-pkg-tools
+          # Measure public v1.2.6 AppImage download + SHA-256 verification + unsquashfs + rcodesign + macos-pkg-tools
           TDIR="$RUNNER_TEMP/dk-d1"
           mkdir -p "$TDIR/bin" "$TDIR/pkg"
           $REC run --out "$OUT" --key d1_appimage_download_cold_s -- \
             curl -fsSL --retry 3 -o "$TDIR/pkg/darwinkit-1.2.6-x86_64.AppImage" \
             "https://github.com/ios-linux/darwinkit/releases/download/v1.2.6/darwinkit-1.2.6-x86_64.AppImage"
+          printf '51436637dd8a847eedb2cfaa566b9da6fa26f3648dd79321f8affd10b47c3523  %s\n' "$TDIR/pkg/darwinkit-1.2.6-x86_64.AppImage" | sha256sum -c -
           $REC dirsize --out "$OUT" --key linux_appimage_compressed --path "$TDIR/pkg/darwinkit-1.2.6-x86_64.AppImage"
 
           OFF=$(python3 scripts/appimage-offset.py "$TDIR/pkg/darwinkit-1.2.6-x86_64.AppImage")
@@ -527,7 +528,7 @@ jobs:
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks" "$RUNNER_TEMP"/d4-pkg.*
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: bench-linux-macos
@@ -545,7 +546,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -862,7 +863,7 @@ jobs:
         run: |
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'ios-on-linux-sdks'), 'D:\dk-bench-d1', 'D:\dk-bench-d4'
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: bench-windows-macos
@@ -883,7 +884,7 @@ jobs:
     env:
       XCODE_APP: /mnt/darwinkit/Xcode.app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -1147,7 +1148,7 @@ jobs:
           bash scripts/apple-inputs/cleanup.sh
           rm -rf -- "$RUNNER_TEMP/dk-xdg-cfg" "$RUNNER_TEMP/d7-work" examples/HelloIOSLinux/.build examples/HelloIOSLinux/xtool
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: bench-linux-ios-build
@@ -1173,7 +1174,7 @@ jobs:
       XDG_DATA_HOME: D:\dk-d5\data
       XDG_CACHE_HOME: D:\dk-d5\cache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -1526,7 +1527,7 @@ jobs:
           & python scripts/apple-inputs/cleanup.py D:\dk D:\dk-d5 D:\dk-d7-work
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk, D:\dk-d5, D:\dk-d7-work, examples\HelloIOSLinux\.build, examples\HelloIOSLinux\xtool
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: bench-windows-ios-build
@@ -1549,7 +1550,7 @@ jobs:
     env:
       XCODE_APP: /mnt/darwinkit/Xcode.app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -1578,6 +1579,7 @@ jobs:
         env:
           GRADLE_INPUTS: ${{ steps.gradle-archive.outputs.directory }}
           KONAN_HOST_INPUTS: ${{ steps.konan-host.outputs.directory }}
+          KOTLIN_RELEASE_INPUTS: ${{ steps.kotlin-release.outputs.directory }}
           DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
           DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
           GH_TOKEN: ${{ github.token }}
@@ -1602,7 +1604,7 @@ jobs:
 
           $REC dirsize --out "$OUT" --key linux_gradle_unpacked --path "$dir/gradle-$GRADLE_VERSION"
           $REC dirsize --out "$OUT" --key linux_konan_host_archives_compressed --path "$KONAN_HOST_INPUTS"
-          $REC dirsize --out "$OUT" --key linux_kotlin_release_archives_compressed --path "${{ steps.kotlin-release.outputs.directory }}"
+          $REC dirsize --out "$OUT" --key linux_kotlin_release_archives_compressed --path "$KOTLIN_RELEASE_INPUTS"
 
           $REC run --out "$OUT" --key d8_build_patched_utils_s -- env KOTLIN_VERSION="$KOTLIN_VERSION" XTOOL_WORK="$dir/patch" bash integrations/kotlin-linux-apple/scripts/build-fast.sh
           cp "$dir/patch/patched-utils.jar" "$dir/patched-utils.jar"
@@ -1696,7 +1698,7 @@ jobs:
           bash scripts/apple-inputs/cleanup.sh
           sudo -n rm -rf --one-file-system -- "$RUNNER_TEMP/kmp-bench" tests/kotlin-swift-export/.build tests/kotlin-swift-export/shared/build 2>/dev/null || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: bench-linux-kmp
@@ -1725,7 +1727,7 @@ jobs:
       XDG_DATA_HOME: D:\dk-kmp\data
       XDG_CACHE_HOME: D:\dk-kmp\cache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -1887,7 +1889,7 @@ jobs:
           & python scripts/apple-inputs/cleanup.py D:\dk D:\dk-kmp\tc D:\dk-kmp\config D:\dk-kmp\work
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk, D:\dk-kmp, tests\kotlin-swift-export\.build, tests\kotlin-swift-export\shared\build
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: bench-windows-kmp
@@ -1918,14 +1920,14 @@ jobs:
       X86SIM_DIRECT_VKMTL: backboardd,Qualification
       MTLVK_DIAG: none
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Prepare writable /mnt/darwinkit workspace before setup-toolchain
         run: sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/darwinkit/x86sim/data /mnt/darwinkit/x86sim/cache
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: bench-linux-ios-build
           path: ${{ runner.temp }}/dl-app
@@ -2014,7 +2016,10 @@ jobs:
           # Verify native dyldcache XPC extraction (no ipsw fallback)
           BOOT_LOG=$(find "$X86SIM_CACHE" "$X86SIM_DATA" -maxdepth 3 -name '*boot*bench-dev*.log' 2>/dev/null | head -n 1 || true)
           grep -Fq 'extracted /System/Library/Frameworks/Metal.framework/Metal from the dyld cache' "$BOOT_LOG"
-          ! grep -Fq 'falling back to ipsw' "$BOOT_LOG"
+          if grep -Fq 'falling back to ipsw' "$BOOT_LOG"; then
+            echo "::error::unexpected ipsw fallback in $BOOT_LOG"
+            exit 1
+          fi
           $REC record --out "$OUT" --section metrics --key dyldcache_native_xpc_ok --value "true"
 
           # 2. Warm Boot #2 (stop -> start + wait home)
@@ -2119,7 +2124,7 @@ jobs:
           if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
           bash scripts/apple-inputs/cleanup.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: bench-linux-sim
@@ -2150,11 +2155,11 @@ jobs:
       X86SIM_DARLING_MODE: userns
       WSLENV: X86SIM_DIRECT_VKMTL/u:MTLVK_DIAG/u:X86SIM_NO_AUTO_AOT/u:X86SIM_APP_AOT/u:A64_BOOTWATCH/u:A64_DROP/u
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: bench-windows-ios-build
           path: D:\dk-sim-dl
@@ -2388,7 +2393,7 @@ jobs:
           & python scripts/apple-inputs/cleanup.py D:\dk D:\dk-sim-ev D:\dk-metal D:\dk-sim-dl
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk, D:\dk-sim-ev, D:\dk-metal, D:\dk-sim-dl
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: bench-windows-sim

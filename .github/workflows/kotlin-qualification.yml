@@ -52,7 +52,7 @@ jobs:
       matrix:
         bundle: [gradle-9.6.1, konan-linux-x64, kotlin-2.2.21, kotlin-2.4.10, kotlin-2.4.21, kotlin-2.5.0]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - uses: ./.github/actions/public-tool-inputs
@@ -72,7 +72,7 @@ jobs:
       matrix:
         version: ${{ fromJSON(inputs.kotlin_versions || '["2.2.21","2.4.10","2.4.21","2.5.0"]') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Build the versioned Kotlin native-utils class overlay
@@ -80,7 +80,7 @@ jobs:
           KOTLIN_VERSION: ${{ matrix.version }}
           XTOOL_WORK: ${{ runner.temp }}/patch
         run: integrations/kotlin-linux-apple/scripts/build-fast.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-apple-utils-${{ matrix.version }}
           path: ${{ runner.temp }}/patch/patched-utils.jar
@@ -119,7 +119,7 @@ jobs:
       A64_STALL_HOME: '300'
       A64_STALL_IDLE: '45'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Restore the pinned public Gradle distribution
@@ -165,7 +165,7 @@ jobs:
             echo "LLVM_HOME=/usr/lib/llvm-20"
             echo "GRADLE_BIN=$dir/gradle-$GRADLE_VERSION/bin/gradle"
           } >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: linux-apple-utils-${{ matrix.version }}
           path: ${{ env.XTOOL_WORK }}
@@ -265,7 +265,7 @@ jobs:
           bash scripts/apple-inputs/cleanup.sh
           sudo -n rm -rf --one-file-system -- "$RUNNER_TEMP"/xtool-cinterop.* tests/kotlin-swift-export/.build \
             tests/kotlin-swift-export/shared/build 2>/dev/null || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: kotlin-${{ matrix.version }}-${{ matrix.target }}

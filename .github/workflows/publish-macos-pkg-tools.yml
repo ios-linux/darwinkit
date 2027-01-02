@@ -8,14 +8,16 @@ on:
         type: string
         default: macos-pkg-tools-v1
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   build-and-publish:
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
     name: Build & publish hfsplus, dmg, mkbom, lsbom on Ubuntu 24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - name: Install build dependencies
         run: |

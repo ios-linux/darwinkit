@@ -30,16 +30,35 @@ concurrency:
 permissions: {}
 jobs:
   build:
-    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    # Trusted main-only build: only main pushes / main dispatches may publish to GHCR or seed darwinkit-darling-cache.
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/engine-build.yml
     with:
-      pack: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.appimage) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'appimage')) }}
+      pack: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.appimage) }}
       zstd-level: "9"
       fresh: ${{ github.event_name == 'workflow_dispatch' && inputs.fresh }}
-      publish-ghcr: ${{ github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.appimage)) }}
+      publish-ghcr: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.appimage) }}
+      seed-ghcr-cache: true
+      verify-ghcr-cache: true
+
+  build-pr:
+    # Untrusted PR / non-main branch build: strictly read-only packages permission (prevents GHCR cache poisoning).
+    if: (github.event_name == 'pull_request' || github.repository != 'ios-linux/darwinkit' || github.ref != 'refs/heads/main') && (github.event.action != 'labeled' || github.event.label.name == 'appimage')
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/engine-build.yml
+    with:
+      pack: ${{ (github.event_name == 'workflow_dispatch' && inputs.appimage) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'appimage')) }}
+      zstd-level: "9"
+      fresh: ${{ github.event_name == 'workflow_dispatch' && inputs.fresh }}
+      publish-ghcr: false
+      seed-ghcr-cache: false
+      verify-ghcr-cache: true
+
   web:
     # the hub's page (Rust → WebAssembly): its committed build (tools/launcher/core/src/share/dist) is what its source builds
     if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
@@ -47,10 +66,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Rust toolchain of the page (tools/launcher/web/rust-toolchain.toml)
         run: cd engine/tools/launcher/web && rustup show active-toolchain
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cache/x86sim/web-tools
@@ -66,19 +87,21 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Install Rust stable
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             engine/tools/launcher/target
-          key: ci-launcher-cargo-${{ runner.os }}-${{ hashFiles('engine/tools/launcher/Cargo.lock') }}
-          restore-keys: ci-launcher-cargo-${{ runner.os }}-
+          key: ci-launcher-tests-${{ runner.os }}-${{ hashFiles('engine/tools/launcher/Cargo.lock') }}
+          restore-keys: |
+            ci-launcher-tests-${{ runner.os }}-
+            ci-launcher-cargo-${{ runner.os }}-
       - name: Run launcher, pkgtools & shim unit tests and bin checks
         run: |
           cd engine/tools/launcher
@@ -97,19 +120,22 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Install Rust stable
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             engine/tools/launcher/target
-          key: ci-launcher-cargo-${{ runner.os }}-${{ hashFiles('engine/tools/launcher/Cargo.lock') }}
-          restore-keys: ci-launcher-cargo-${{ runner.os }}-
+          key: ci-launcher-avahi-${{ runner.os }}-${{ hashFiles('engine/tools/launcher/Cargo.lock') }}
+          restore-keys: |
+            ci-launcher-avahi-${{ runner.os }}-
+            ci-launcher-tests-${{ runner.os }}-
+            ci-launcher-cargo-${{ runner.os }}-
       - name: avahi-daemon and a LAN peer's service
         run: |
           sudo apt-get update -qq
@@ -129,7 +155,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Initialize metal2vulkan submodule over HTTPS
@@ -138,7 +164,7 @@ jobs:
           git submodule update --init --depth 1 engine/external/metal2vulkan
       - name: Install Rust stable
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -185,10 +211,10 @@ jobs:
       run:
         working-directory: engine/xtool
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/xtool/.build/linux/repositories
           key: xtool-swiftpm-repos-v1-${{ hashFiles('engine/xtool/Package.resolved', 'engine/xtool/Package.swift', 'engine/xtool/Dockerfile') }}

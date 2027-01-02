@@ -28,6 +28,14 @@ on:
         description: publish the open-source AppImage + SHA256SUMS to GHCR (ghcr.io/ios-linux/darwinkit-engine-ci; darwinkit main only)
         type: boolean
         default: false
+      seed-ghcr-cache:
+        description: seed immutable GHCR Darling OCI cache on miss (requires packages:write; trusted main pushes/dispatches only)
+        type: boolean
+        default: false
+      verify-ghcr-cache:
+        description: require GHCR Darling OCI manifest provenance (ios-linux/darwinkit main commit in history) before restoring
+        type: boolean
+        default: false
     outputs:
       name:
         description: the AppImage file name
@@ -46,7 +54,7 @@ jobs:
     outputs:
       version: ${{ steps.key.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Key
@@ -59,13 +67,13 @@ jobs:
       - name: Cached xtool AppDir
         id: cache
         if: ${{ !inputs.fresh }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: xtool-appdir.tar.zst
           key: ${{ steps.key.outputs.key }}
       - name: SwiftPM repositories
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/xtool/.build/linux/repositories
           key: xtool-swiftpm-repos-v1-${{ hashFiles('engine/xtool/Package.resolved', 'engine/xtool/Package.swift', 'engine/xtool/Dockerfile') }}
@@ -93,17 +101,18 @@ jobs:
           # xtool and actool must run on their own RUNPATH, never on LD_LIBRARY_PATH (libnghttp2 conflict with host git/curl)
           # shellcheck disable=SC2016  # the literal string $ORIGIN
           readelf -d "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool" | grep -E 'R(UN)?PATH' | grep -F '$ORIGIN'
+          # shellcheck disable=SC2016  # the literal string $ORIGIN
           readelf -d "$RUNNER_TEMP/xtool-appdir/usr/bin/actool" | grep -E 'R(UN)?PATH' | grep -F '$ORIGIN'
           env -u LD_LIBRARY_PATH "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool" --version
           env -u LD_LIBRARY_PATH "$RUNNER_TEMP/xtool-appdir/usr/bin/actool" --version
           tar -C "$RUNNER_TEMP/xtool-appdir" -cf - . | zstd -T0 -10 -o "$GITHUB_WORKSPACE/xtool-appdir.tar.zst"
       - name: Save xtool AppDir
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: xtool-appdir.tar.zst
           key: ${{ steps.key.outputs.key }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: xtool-appdir
           path: xtool-appdir.tar.zst
@@ -127,10 +136,11 @@ jobs:
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPRESS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           submodules: false
+          persist-credentials: false
 
       - name: Component keys
         id: keys
@@ -140,7 +150,7 @@ jobs:
       - name: Cached Darling + arm64host
         id: darling
         if: ${{ !inputs.fresh }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             engine/build/release/out/destdir
@@ -148,7 +158,7 @@ jobs:
           key: ${{ steps.keys.outputs.darling }}
 
       - name: Setup ORAS for Darling GHCR fallback or seed
-        if: ${{ (!inputs.fresh && steps.darling.outputs.cache-hit != 'true') || (github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main') }}
+        if: ${{ (!inputs.fresh && steps.darling.outputs.cache-hit != 'true') || (inputs.seed-ghcr-cache && github.event_name != 'pull_request' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main') }}
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
         with:
           version: 1.4.0
@@ -158,47 +168,84 @@ jobs:
         if: ${{ !inputs.fresh && steps.darling.outputs.cache-hit != 'true' }}
         env:
           DARLING_KEY: ${{ steps.keys.outputs.darling }}
+          VERIFY_GHCR_CACHE: ${{ inputs.verify-ghcr-cache && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           OWNER=$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
-          REF="ghcr.io/${OWNER}/darwinkit-darling-cache:${DARLING_KEY}"
+          REPO_REF="ghcr.io/${OWNER}/darwinkit-darling-cache"
+          REF="${REPO_REF}:${DARLING_KEY}"
           tmp="$RUNNER_TEMP/darling-ghcr"
           rm -rf "$tmp" && mkdir -p "$tmp"
-          if ! oras pull "$REF" -o "$tmp" >/dev/null 2>&1; then
+          logged_in=0
+          cleanup_oras() {
+            if [ "$logged_in" = 1 ]; then oras logout ghcr.io >/dev/null 2>&1 || true; fi
+            rm -rf "$tmp"
+          }
+          trap cleanup_oras EXIT
+          digest=""
+          if ! digest=$(oras resolve "$REF" 2>/dev/null); then
             if [ -n "${GH_TOKEN:-}" ]; then
               printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null 2>&1 || true
-              oras pull "$REF" -o "$tmp" >/dev/null 2>&1 || { oras logout ghcr.io >/dev/null 2>&1 || true; echo "hit=false" >> "$GITHUB_OUTPUT"; exit 0; }
-              oras logout ghcr.io >/dev/null 2>&1 || true
+              logged_in=1
+              if ! digest=$(oras resolve "$REF" 2>/dev/null); then
+                echo "hit=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
             else
               echo "hit=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::warning::Refusing GHCR Darling cache ${REF}: unexpected OCI digest (${digest:-empty}); rebuilding from source."
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Pin to immutable digest for both manifest provenance inspection and pull (prevents mutable-tag TOCTOU).
+          DIGEST_REF="${REPO_REF}@${digest}"
+          if ! manifest=$(oras manifest fetch "$DIGEST_REF" 2>/dev/null); then
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Verify OCI manifest provenance annotations (source repo + commit revision is an ancestor of HEAD).
+          src_anno=$(jq -r '.annotations["org.opencontainers.image.source"] // ""' <<< "$manifest" | tr '[:upper:]' '[:lower:]')
+          rev_anno=$(jq -r '.annotations["org.opencontainers.image.revision"] // ""' <<< "$manifest")
+          expected_src="https://github.com/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          if [ "$VERIFY_GHCR_CACHE" = "true" ] || [ -n "$src_anno" ]; then
+            if [ "$src_anno" != "$expected_src" ] || [[ ! "$rev_anno" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$rev_anno" HEAD 2>/dev/null; then
+              echo "::warning::Refusing GHCR Darling cache ${DIGEST_REF}: unverified manifest provenance (source=${src_anno:-missing}, revision=${rev_anno:-missing}); rebuilding from source."
+              echo "hit=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if ! oras pull "$DIGEST_REF" -o "$tmp" >/dev/null 2>&1; then
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           (cd "$tmp" && sha256sum -c darling-cache.sha256)
           mkdir -p "$OUT"
           zstd -dc "$tmp/darling-cache.tar.zst" | tar -C "$OUT" -xf -
-          rm -rf "$tmp"
-          echo "Restored ${DARLING_KEY} from immutable GHCR cache (${REF})!"
+          echo "Restored ${DARLING_KEY} from immutable GHCR cache (${DIGEST_REF}, rev=${rev_anno:-legacy})!"
           echo "hit=true" >> "$GITHUB_OUTPUT"
       - name: Cached arm64jit
         id: arm64jit
         if: ${{ !inputs.fresh }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/arm64jit
           key: ${{ steps.keys.outputs.arm64jit }}
       - name: Cached mtlvk
         id: mtlvk
         if: ${{ !inputs.fresh }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/mtlvk
           key: ${{ steps.keys.outputs.mtlvk }}
       - name: Cached launcher
         id: launcher
         if: ${{ !inputs.fresh }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/launcher
           key: ${{ steps.keys.outputs.launcher }}
@@ -206,7 +253,7 @@ jobs:
       - name: Cached lavapipe
         id: lavapipe
         if: ${{ !inputs.fresh }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/lavapipe
           key: ${{ steps.keys.outputs.lavapipe }}
@@ -281,8 +328,10 @@ jobs:
       - name: Packages
         if: steps.plan.outputs.any == 'true' || inputs.pack
         timeout-minutes: 15   # ~1 min normally; a hung mirror fails the run instead of holding it for hours
+        env:
+          PLAN_ANY: ${{ steps.plan.outputs.any }}
         run: |
-          if [ "${{ steps.plan.outputs.any }}" = true ]; then sudo build/release/deps-ubuntu.sh
+          if [ "$PLAN_ANY" = true ]; then sudo build/release/deps-ubuntu.sh
           else sudo build/release/deps-ubuntu.sh --pack; fi
 
       - name: Rust
@@ -292,7 +341,7 @@ jobs:
       - name: ccache
         id: ccache
         if: steps.plan.outputs.cc == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/.ccache
           key: ccache-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}
@@ -300,7 +349,7 @@ jobs:
 
       - name: Cargo cache
         if: steps.plan.outputs.rust == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -320,7 +369,7 @@ jobs:
           df -h /
       - name: Save Darling + arm64host
         if: steps.plan.outputs.darling == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             engine/build/release/out/destdir
@@ -328,7 +377,7 @@ jobs:
           key: ${{ steps.keys.outputs.darling }}
 
       - name: Seed immutable GHCR Darling OCI cache (main only, zero-Apple checked)
-        if: ${{ github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && steps.darling_ghcr.outputs.hit != 'true' }}
+        if: ${{ inputs.seed-ghcr-cache && github.event_name != 'pull_request' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.darling_ghcr.outputs.hit != 'true' }}
         env:
           DARLING_KEY: ${{ steps.keys.outputs.darling }}
           GH_TOKEN: ${{ github.token }}
@@ -361,40 +410,48 @@ jobs:
 
       - name: Stage cached components (${{ steps.plan.outputs.hits }})
         if: steps.plan.outputs.hits != ''
-        run: for c in ${{ steps.plan.outputs.hits }}; do build/release/ci.sh stage $c; done
+        env:
+          PLAN_HITS: ${{ steps.plan.outputs.hits }}
+        run: |
+          for c in $PLAN_HITS; do
+            build/release/ci.sh stage "$c"
+          done
 
       - name: Build ${{ steps.plan.outputs.rest }}
         if: steps.plan.outputs.rest != ''
         env:
           DARWINKIT_VERSION: ${{ inputs.version }}
+          PLAN_REST: ${{ steps.plan.outputs.rest }}
         run: |
-          DARWINKIT_VERSION="${DARWINKIT_VERSION#v}" STEPS="${{ steps.plan.outputs.rest }}" JOBS=$(nproc) build/release/build.sh
-          for c in ${{ steps.plan.outputs.rest }}; do build/release/ci.sh collect $c; done
+          DARWINKIT_VERSION="${DARWINKIT_VERSION#v}" STEPS="$PLAN_REST" JOBS=$(nproc) build/release/build.sh
+          for c in $PLAN_REST; do
+            build/release/ci.sh collect "$c"
+          done
           rm -rf build/release/out/lavapipe-build   # Mesa's source and build tree: room for packing
           ccache -s 2>/dev/null || true
           df -h /
 
       - name: Save arm64jit
         if: steps.plan.outputs.arm64jit == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/arm64jit
           key: ${{ steps.keys.outputs.arm64jit }}
       - name: Save mtlvk
         if: steps.plan.outputs.mtlvk == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/mtlvk
           key: ${{ steps.keys.outputs.mtlvk }}
       - name: Save launcher
         if: steps.plan.outputs.launcher == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/launcher
           key: ${{ steps.keys.outputs.launcher }}
       - name: Save lavapipe
         if: steps.plan.outputs.lavapipe == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/lavapipe
           key: ${{ steps.keys.outputs.lavapipe }}
@@ -405,19 +462,19 @@ jobs:
 
       - name: Save ccache (also after a failure, so a retry doesn't rebuild Darling from scratch)
         if: always() && steps.ccache.outcome == 'success'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/.ccache
           key: ccache-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}
 
       - name: AppImage downloads (pinned tools, the Web Inspector package)
         if: inputs.pack
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/downloads
           key: appimage-dl-${{ hashFiles('engine/build/release/appimage.sh', 'engine/build/webinspector.sh') }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: inputs.pack
         with:
           name: xtool-appdir
@@ -440,7 +497,7 @@ jobs:
           VERSION=$V XTOOL_APPDIR="$RUNNER_TEMP/xtool-appdir" build/release/appimage.sh
           echo "name=darwinkit-${V#v}-x86_64.AppImage" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: inputs.pack
         with:
           name: darwinkit-appimage

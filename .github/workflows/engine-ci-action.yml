@@ -14,14 +14,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: shellcheck
         working-directory: engine
         run: shellcheck -x ci/x86sim-ci.sh
-      - name: actionlint
+      - name: actionlint (SHA-256 verified, all workflows)
         run: |
-          bash <(curl -fsSL --max-time 60 https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12 "$RUNNER_TEMP"
-          "$RUNNER_TEMP/actionlint" -color .github/workflows/engine-*.yml .github/workflows/release.yml
+          set -euo pipefail
+          al_dir="$RUNNER_TEMP/actionlint"
+          mkdir -p "$al_dir"
+          curl -fsSL --max-time 60 --retry 3 -o "$al_dir/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          printf '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  %s\n' "$al_dir/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$al_dir/actionlint.tar.gz" -C "$al_dir" actionlint
+          "$al_dir/actionlint" -color .github/workflows/*.yml
       - name: the steps that need no device (dry run)
         env:
           X86SIM_CI_DRY: "1"

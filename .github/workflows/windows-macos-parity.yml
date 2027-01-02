@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -38,7 +38,7 @@ jobs:
           python3 scripts/check-free-runner-policy.py
           python3 scripts/validate-repo-contracts.py
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -242,7 +242,9 @@ jobs:
       - name: Compile & package Linux nosdk universal binary
         run: |
           mkdir -p "$RUNNER_TEMP/nosdk-bin"
+          # shellcheck disable=SC2086  # exported flag strings are word lists
           clang-18 $CFLAGS_aarch64_apple_darwin -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o "$RUNNER_TEMP/nosdk-bin/hello-arm64"
+          # shellcheck disable=SC2086  # exported flag strings are word lists
           clang-18 $CFLAGS_x86_64_apple_darwin -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o "$RUNNER_TEMP/nosdk-bin/hello-x86_64"
           python3 scripts/verify-macho.py "$RUNNER_TEMP/nosdk-bin/hello-arm64" "$RUNNER_TEMP/nosdk-bin/hello-x86_64"
 
@@ -263,11 +265,11 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~\.cargo\registry\index\
@@ -287,7 +289,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\engine\tools\pkgtools\target\release\darwinkit-pkgtools.exe --version
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: darwinkit-pkgtools-windows-x86_64
           path: engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe
@@ -299,11 +301,11 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: darwinkit-pkgtools-windows-x86_64
           path: ${{ runner.temp }}/pkgtools-bin
@@ -484,11 +486,11 @@ jobs:
     env:
       EXAMPLE: examples/HelloSwiftMacOS
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: darwinkit-pkgtools-windows-x86_64
           path: ${{ runner.temp }}/pkgtools-bin
