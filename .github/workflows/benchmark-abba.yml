@@ -1,67 +1,113 @@
-name: Benchmark — Paired 150s ABBA x86sim Graphics Harness Template
+name: Benchmark — Unified Paired 150s ABBA x86sim SFBR Graphics Harness
 
-# Validates a paired ABBA benchmark request against darwinkit's own engine builds (no GHCR, no legacy release
-# mirrors): each arm is a darwinkit release tag (vX.Y.Z, its SHA256SUMS verified) or an engine-ci / release run id on
-# main (its darwinkit-appimage artifact). Prints the canonical parameters for the paired harness
-# (qualification/.github/workflows/mtlvk-paired-ab.yml is the reference implementation).
+# Canonical matched-CPU 150s ABBA paired benchmark on free GitHub-hosted ubuntu-24.04:
+#   - Resolves Arm A (baseline) and Arm B (candidate) from pinned darwinkit release tags (SHA256SUMS verified)
+#     or successful main engine-ci / release workflow runs (darwinkit-appimage artifact).
+#   - Enforces AGENTS.md Rule 5 strictly:
+#       * arm_b_direct_vkmtl=backboardd,Qualification (hard-rejects `all`)
+#       * mtlvk_diag=none (locked)
+#       * Matched-CPU serial ABBA execution (A1 -> B1 -> B2 -> A2) on the exact same runner
+#       * SFBR ring cadence & oscillation telemetry via scripts/bench-sim-smoothness.py + matched-CPU B - A deltas
+#       * Strict 0-fault gate (0 kernel/dmesg faults, 0 renderer/mtlvk faults across 1x & fast, 0 guest CrashReporter
+#         reports, 0 oscillation events, 0 swipe errors, non-zero frames rendered)
+#   - Zero Apple SDK/runtime files are ever uploaded; scripts/apple-inputs/cleanup.sh scrubs everything in if: always().
 on:
   workflow_dispatch:
     inputs:
       arm_a:
-        description: Arm A baseline — darwinkit release tag (vX.Y.Z) or engine-ci run id on main (default the pinned release)
+        description: Arm A baseline — darwinkit release tag (vX.Y.Z) or engine-ci/release run id on main (default pinned release)
         type: string
         default: ''
       arm_b:
-        description: Arm B candidate — darwinkit release tag (vX.Y.Z) or engine-ci run id on main
+        description: Arm B candidate — darwinkit release tag (vX.Y.Z) or engine-ci/release run id on main
         type: string
         required: true
       fidelity:
-        description: Simulator fidelity (fast = 2x Retina 804x1748, 1x = 402x874 Fast CI)
+        description: Primary comparison fidelity (fast = 2x Retina 804x1748, 1x = 402x874 Fast CI)
         type: choice
         options:
           - fast
           - 1x
         default: fast
       duration_sec:
-        description: Measurement window per leg in seconds (canonical = 150)
+        description: Measurement window per leg in seconds (canonical = 150; 30..150 for ABBA, 30..600 for AB/BA)
         type: string
         default: '150'
+      order:
+        description: Paired leg execution order on one matched-CPU runner (canonical = ABBA)
+        type: choice
+        options:
+          - ABBA
+          - AB
+          - BA
+        default: ABBA
       arm_b_direct_vkmtl:
-        description: Processes receiving direct vkmtl (MUST be backboardd,Qualification — never all)
+        description: Processes receiving direct vkmtl on Arm B (MUST be backboardd,Qualification — `all` is strictly rejected)
         type: string
         default: backboardd,Qualification
+      ios_build:
+        description: Apple iOS Simulator runtime build ID
+        type: string
+        default: '24B8117'
+      mode:
+        description: execute = run full matched-CPU ABBA harness on ubuntu-24.04; validate-only = verify arms & parameters only
+        type: choice
+        options:
+          - execute
+          - validate-only
+        default: execute
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  validate-and-dispatch-guide:
-    name: Validate ABBA inputs and resolve both darwinkit AppImages
+  validate:
+    name: Validate canonical 150s ABBA inputs & resolve both darwinkit AppImages
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
       actions: read
+    outputs:
+      arm_a: ${{ steps.check.outputs.arm_a }}
+      arm_b: ${{ steps.check.outputs.arm_b }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Validate canonical 150s ABBA parameters and resolve the arms
+        id: check
         env:
           ARM_A: ${{ inputs.arm_a }}
           ARM_B: ${{ inputs.arm_b }}
           DIRECT: ${{ inputs.arm_b_direct_vkmtl }}
           DURATION: ${{ inputs.duration_sec }}
+          ORDER: ${{ inputs.order }}
           FIDELITY: ${{ inputs.fidelity }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ "$DIRECT" == "all" ]]; then
-            echo "::error::arm_b_direct_vkmtl=all is forbidden; use backboardd,Qualification."
+          if [[ "$DIRECT" == "all" || ",$DIRECT," == *",all,"* ]]; then
+            echo "::error::arm_b_direct_vkmtl=all is strictly forbidden (AGENTS.md Rule 5); use backboardd,Qualification."
             exit 1
           fi
+          [[ "$DIRECT" =~ ^(none|[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*)$ ]] || {
+            echo "::error::invalid arm_b_direct_vkmtl allowlist: $DIRECT"
+            exit 1
+          }
+          [[ "$FIDELITY" == "fast" || "$FIDELITY" == "1x" ]] || {
+            echo "::error::fidelity must be 'fast' (2x) or '1x' (got: $FIDELITY)"
+            exit 1
+          }
           [[ "$DURATION" =~ ^[0-9]+$ ]] || { echo "::error::duration_sec must be an integer"; exit 1; }
+          if (( DURATION < 30 || DURATION > 600 )); then
+            echo "::error::duration_sec must be in [30, 600] (got $DURATION)"
+            exit 1
+          fi
+          if [[ "$ORDER" == "ABBA" ]] && (( DURATION > 150 )); then
+            echo "::error::ABBA order caps duration_sec at 150s (got $DURATION)"
+            exit 1
+          fi
           if [[ -z "$ARM_A" ]]; then
             ARM_A=$(python3 -c 'import yaml; print(yaml.safe_load(open("actions/setup-toolchain/action.yml"))["inputs"]["darwinkit_release_url"]["default"].rsplit("/", 1)[1])')
           fi
@@ -82,11 +128,328 @@ jobs:
           }
           a=$(resolve "$ARM_A"); b=$(resolve "${ARM_B:?}")
           [[ -n "$a" && -n "$b" ]] || { echo "::error::an arm did not resolve to a darwinkit AppImage"; exit 1; }
+          {
+            echo "arm_a=$ARM_A"
+            echo "arm_b=$ARM_B"
+          } >> "$GITHUB_OUTPUT"
           cat <<EOF | tee -a "$GITHUB_STEP_SUMMARY"
-          ABBA inputs validated.
-            Arm A: $ARM_A ($a)
-            Arm B: $ARM_B ($b)
-            fidelity=$FIDELITY duration_sec=$DURATION order=ABBA arm_b_direct_vkmtl=$DIRECT mtlvk_diag=none
-          Run both arms with the paired harness (reference: qualification/.github/workflows/mtlvk-paired-ab.yml) on
-          matched CPUs and report B - A deltas with a strict 0-fault gate.
+          ### Canonical ABBA Validation Passed
+          - **Arm A (baseline):** \`$ARM_A\` ($a)
+          - **Arm B (candidate):** \`$ARM_B\` ($b)
+          - **Config:** \`fidelity=$FIDELITY\` \`duration_sec=$DURATION\` \`order=$ORDER\` \`arm_b_direct_vkmtl=$DIRECT\` \`mtlvk_diag=none\`
+          - **Gate:** Matched-CPU \`B - A\` SFBR deltas + strict \`0\`-fault gate.
           EOF
+
+  paired-abba-linux:
+    needs: [validate]
+    if: >-
+      !cancelled() && needs.validate.result == 'success'
+      && inputs.mode == 'execute'
+      && github.repository == 'ios-linux/darwinkit'
+      && github.ref == 'refs/heads/main'
+    name: Matched-CPU ${{ inputs.duration_sec }}s ${{ inputs.order }} SFBR Paired Benchmark (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      actions: read
+    env:
+      XCODE_APP: /mnt/darwinkit/Xcode.app
+      X86SIM_SHARED_DATA: /mnt/darwinkit/x86sim/data
+      X86SIM_APPLESIM: /mnt/darwinkit/x86sim/data/applesim
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      A64_DROP: com.apple.PosterBoard
+      MTLVK_DIAG: none
+      ARM_A: ${{ needs.validate.outputs.arm_a }}
+      ARM_B: ${{ needs.validate.outputs.arm_b }}
+      FIDELITY: ${{ inputs.fidelity }}
+      DURATION: ${{ inputs.duration_sec }}
+      ORDER: ${{ inputs.order }}
+      ARM_B_DIRECT_VKMTL: ${{ inputs.arm_b_direct_vkmtl }}
+      IOS_BUILD: ${{ inputs.ios_build }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Stage both verified AppImages & shared Apple simulator runtime on matched CPU
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/darwinkit/x86sim/data /mnt/darwinkit/x86sim/cache /mnt/darwinkit/arms
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends iproute2 libvulkan1 unzip zstd python3-pil >/dev/null
+          bash qualification/scripts/setup/x86sim-userns.sh
+
+          fetch_arm() {
+            local slot=$1 spec=$2
+            local dir="/mnt/darwinkit/arms/$slot"
+            mkdir -p "$dir/bin"
+            if [[ "$spec" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-pre[0-9]+)?$ ]]; then
+              curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/download/$spec/SHA256SUMS" -o "$dir/SHA256SUMS"
+              local appimg sha
+              appimg=$(awk '$2 ~ /^darwinkit-.*-x86_64\.AppImage$/ {print $2; exit}' "$dir/SHA256SUMS")
+              sha=$(awk '$2 ~ /^darwinkit-.*-x86_64\.AppImage$/ {print $1; exit}' "$dir/SHA256SUMS")
+              curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/download/$spec/$appimg" -o "$dir/$appimg"
+              printf '%s  %s\n' "$sha" "$dir/$appimg" | sha256sum -c -
+              chmod +x "$dir/$appimg"
+              (cd "$dir" && "./$appimg" --appimage-extract >/dev/null)
+              rm -f "$dir/$appimg"
+            elif [[ "$spec" =~ ^[0-9]+$ ]]; then
+              gh run download "$spec" --repo "$GITHUB_REPOSITORY" --name darwinkit-appimage --dir "$dir/dl"
+              local appimg
+              appimg=$(find "$dir/dl" -maxdepth 1 -name '*.AppImage' -type f | head -n 1)
+              test -f "$appimg"
+              if [[ -f "$dir/dl/SHA256SUMS" ]]; then
+                (cd "$dir/dl" && grep -F "  $(basename "$appimg")" SHA256SUMS | sha256sum -c -)
+              fi
+              chmod +x "$appimg"
+              (cd "$dir" && "$appimg" --appimage-extract >/dev/null)
+              rm -rf "$dir/dl"
+            else
+              echo "::error::Invalid arm spec: $spec"
+              exit 1
+            fi
+            printf '#!/bin/sh\nexec "%s/squashfs-root/AppRun" x86sim "$@"\n' "$dir" > "$dir/bin/x86sim"
+            chmod 755 "$dir/bin/x86sim"
+          }
+
+          fetch_arm a "$ARM_A"
+          fetch_arm b "$ARM_B"
+
+          export X86SIM_DATA="$X86SIM_SHARED_DATA"
+          export X86SIM_CACHE="/mnt/darwinkit/x86sim/cache"
+          export PATH="/mnt/darwinkit/arms/a/bin:$PATH"
+          bash scripts/apple-inputs/stage-xcode.sh
+          x86sim ctl xip applesim /mnt/darwinkit/inputs/XcodeSystemResources.pkg --out "$X86SIM_APPLESIM"
+          rm -f /mnt/darwinkit/inputs/XcodeSystemResources.pkg
+          x86sim runtime fetch "$IOS_BUILD"
+
+      - name: Execute serial matched-CPU ABBA SFBR legs, compute B - A deltas & enforce strict 0-fault gate
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/abba-out"
+          mkdir -p "$OUT_DIR"
+
+          case "$ORDER" in
+            ABBA) legs=("a:1" "b:1" "b:2" "a:2") ;;
+            AB)   legs=("a:1" "b:1") ;;
+            BA)   legs=("b:1" "a:1") ;;
+            *)    echo "::error::Unsupported order: $ORDER"; exit 1 ;;
+          esac
+
+          count_dmesg_faults() {
+            local n
+            n=$( (sudo -n dmesg 2>/dev/null || true) | grep -iE 'segfault|out of memory|oom.kill|general protection|vk_error_device_lost|mtlvk.*(fault|hang|trap)' | wc -l || true )
+            printf '%s\n' "${n:-0}"
+          }
+
+          sudo -n dmesg -C 2>/dev/null || true
+
+          for leg in "${legs[@]}"; do
+            arm="${leg%%:*}"
+            rep="${leg##*:}"
+            leg_id="${arm}${rep}"
+            arm_dir="/mnt/darwinkit/arms/$arm"
+            root="$arm_dir/squashfs-root"
+            lvp=$(find "$root" -name 'libvulkan_lvp.so' -type f | head -n 1 || true)
+            if [[ -n "$lvp" ]]; then
+              lvp_icd="$(dirname "$lvp")/lvp_icd.json"
+              lvp_api="1.4.304"
+              if [[ -f "$lvp_icd" ]]; then
+                lvp_api=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ICD"].get("api_version","1.4.304"))' "$lvp_icd")
+              fi
+              sudo mkdir -p /etc/vulkan/icd.d
+              printf '{"file_format_version":"1.0.0","ICD":{"library_path":"%s","api_version":"%s"}}\n' "$lvp" "$lvp_api" \
+                | sudo tee /etc/vulkan/icd.d/lvp_icd.darwinkit.json >/dev/null
+            fi
+            arm_data="/mnt/darwinkit/data-$leg_id"
+            arm_cache="/mnt/darwinkit/cache-$leg_id"
+            rm -rf "$arm_data" "$arm_cache" && mkdir -p "$arm_data" "$arm_cache"
+            ln -sfn "$X86SIM_SHARED_DATA/runtimes" "$arm_data/runtimes"
+            ln -sfn "$X86SIM_APPLESIM" "$arm_data/applesim"
+
+            direct_val=""
+            arm_label="$ARM_A"
+            if [[ "$arm" == "b" ]]; then
+              arm_label="$ARM_B"
+              if [[ "$ARM_B_DIRECT_VKMTL" != "none" ]]; then
+                direct_val="$ARM_B_DIRECT_VKMTL"
+              fi
+            fi
+
+            echo "::group::ABBA Leg $leg_id (arm=$arm label=$arm_label direct=${direct_val:-none} mtlvk_diag=none)"
+            dmesg_before=$(count_dmesg_faults)
+            # Scrub all M3 renderer/instrumentation env vars between legs so Arm A and Arm B stay strictly isolated
+            env \
+              -u X86SIM_DIRECT_VKMTL \
+              -u LP_NATIVE_VECTOR_WIDTH \
+              -u LP_NUM_THREADS \
+              -u MTLVK_VRAM_TARGETS \
+              -u MTLVK_VRAM_MIN_PIXELS \
+              -u MTLVK_TIMING \
+              -u MTLVK_DRAW_STATS \
+              -u MTLVK_LOG_PASSES \
+              -u X86SIM_VKMTL_PROBE_CAPS \
+              -u MTLVK_QUAD_DIAG \
+              -u SIMFB_FILE_WRITE \
+              -u SIMFB_RING \
+              -u SIMFB_RING_LINUX \
+              -u X86SIM_METAL \
+              -u X86SIM_OS_LOG \
+              -u X86SIM_A64_PERFMAP \
+              ${direct_val:+X86SIM_DIRECT_VKMTL="$direct_val"} \
+              MTLVK_DIAG=none \
+              X86SIM_DATA="$arm_data" \
+              X86SIM_CACHE="$arm_cache" \
+              X86SIM_BIN="$arm_dir/bin/x86sim" \
+              PATH="$arm_dir/bin:$PATH" \
+              python3 scripts/bench-sim-smoothness.py \
+                --arm-label "${arm_label}:${leg_id}" \
+                --dev "abba-$leg_id" \
+                --ios-build "$IOS_BUILD" \
+                --secs "$DURATION" \
+                --out "$OUT_DIR/leg-${leg_id}.json"
+            dmesg_after=$(count_dmesg_faults)
+            dmesg_delta=$(( dmesg_after > dmesg_before ? dmesg_after - dmesg_before : 0 ))
+            printf '%s\n' "$dmesg_delta" > "$OUT_DIR/leg-${leg_id}.dmesg_faults"
+
+            # Secondary post-run scan for any residual CrashReporter files (primary count is captured pre-delete in leg JSON)
+            crash_count=$(find "$arm_data" \( -path '*/Library/Logs/DiagnosticReports/*' -o -path '*/Library/Logs/CrashReporter/*' \) \( -name '*.ips' -o -name '*.crash' \) 2>/dev/null | wc -l || true)
+            printf '%s\n' "${crash_count:-0}" > "$OUT_DIR/leg-${leg_id}.crashes"
+
+            rm -rf "$arm_data" "$arm_cache"
+            echo "::endgroup::"
+          done
+
+          python3 - "$OUT_DIR" "$FIDELITY" "$ORDER" "$DURATION" "$ARM_A" "$ARM_B" "$ARM_B_DIRECT_VKMTL" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, statistics, sys
+
+          out_dir = pathlib.Path(sys.argv[1])
+          fidelity, order, duration, arm_a, arm_b, direct_b = sys.argv[2:]
+          if fidelity not in ("1x", "fast"):
+              sys.exit(f"Unsupported fidelity {fidelity!r}: expected '1x' or 'fast'")
+          cad_key = "cadence_1x" if fidelity == "1x" else "cadence_fast"
+
+          legs_a, legs_b = [], []
+          fault_failures = []
+          for p in sorted(out_dir.glob("leg-*.json")):
+              leg_id = p.stem.replace("leg-", "")
+              data = json.loads(p.read_text(encoding="utf-8"))
+              dmesg_f = int((out_dir / f"leg-{leg_id}.dmesg_faults").read_text(encoding="utf-8").strip() or "0")
+              crashes_file = out_dir / f"leg-{leg_id}.crashes"
+              post_crashes = int(crashes_file.read_text(encoding="utf-8").strip() or "0") if crashes_file.is_file() else 0
+              json_crashes = int(data.get("guest_crashes", 0) or 0)
+              guest_crashes = max(json_crashes, post_crashes)
+
+              # Inspect BOTH cadence_1x and cadence_fast for renderer faults, oscillation, swipe errors, and frozen output
+              total_r_faults = 0
+              total_osc = 0
+              total_swipes_err = 0
+              zero_frame_modes = []
+              for mk in ("cadence_1x", "cadence_fast"):
+                  mc = data.get(mk) or {}
+                  f_top = int(mc.get("faults", 0) or 0)
+                  f_nested = int(((mc.get("mtlvk") or {}).get("faults", 0)) or 0)
+                  total_r_faults += max(f_top, f_nested)
+                  total_osc += int(mc.get("oscillation_events", 0) or 0)
+                  total_swipes_err += int(mc.get("swipes_err", 0) or 0)
+                  if int(mc.get("total_frames", 0) or 0) <= 0:
+                      zero_frame_modes.append(mk)
+
+              if dmesg_f > 0 or total_r_faults > 0 or guest_crashes > 0 or total_osc > 0 or total_swipes_err > 0 or zero_frame_modes:
+                  fault_failures.append(
+                      f"{leg_id}: dmesg_faults={dmesg_f}, renderer_faults={total_r_faults}, "
+                      f"guest_crashes={guest_crashes}, oscillation_events={total_osc}, "
+                      f"swipes_err={total_swipes_err}, zero_frame_modes={zero_frame_modes}"
+                  )
+
+              cad = data.get(cad_key) or {}
+              entry = {
+                  "leg": leg_id,
+                  "cpu_model": (data.get("cpu") or {}).get("model", "unknown"),
+                  "simfb_hz": float(cad.get("simfb_hz", 0.0)),
+                  "p50_ms": float(cad.get("p50_ms", 0.0)),
+                  "p95_ms": float(cad.get("p95_ms", 0.0)),
+                  "p99_ms": float(cad.get("p99_ms", 0.0)),
+                  "max_stall_ms": float(cad.get("max_stall_ms", 0.0)),
+                  "hitches_gt_100ms": float(cad.get("hitches_gt_100ms", 0.0)),
+                  "hitches_gt_250ms": float(cad.get("hitches_gt_250ms", 0.0)),
+                  "oscillation_events": total_osc,
+                  "dmesg_faults": dmesg_f,
+                  "renderer_faults": total_r_faults,
+                  "guest_crashes": guest_crashes,
+              }
+              if leg_id.startswith("a"):
+                  legs_a.append(entry)
+              else:
+                  legs_b.append(entry)
+
+          def med(items, k):
+              return statistics.median([x[k] for x in items])
+
+          metrics = [
+              ("SFBR active FPS (simfb_hz)", "simfb_hz", "+"),
+              ("SFBR frame p50 (ms)", "p50_ms", "-"),
+              ("SFBR frame p95 (ms)", "p95_ms", "-"),
+              ("SFBR frame p99 (ms)", "p99_ms", "-"),
+              ("SFBR max stall (ms)", "max_stall_ms", "-"),
+              ("Hitches >100ms", "hitches_gt_100ms", "-"),
+              ("Hitches >250ms", "hitches_gt_250ms", "-"),
+          ]
+          cpu_model = legs_a[0]["cpu_model"] if legs_a else "unknown"
+          summary = {
+              "order": order,
+              "fidelity": fidelity,
+              "duration_sec": int(duration),
+              "arm_a": arm_a,
+              "arm_b": arm_b,
+              "arm_b_direct_vkmtl": direct_b,
+              "mtlvk_diag": "none",
+              "cpu_model": cpu_model,
+              "legs_a": legs_a,
+              "legs_b": legs_b,
+              "deltas_b_minus_a": {},
+              "zero_fault_gate_passed": len(fault_failures) == 0,
+              "fault_failures": fault_failures,
+          }
+
+          print(f"## Matched-CPU {duration}s {order} SIMFB Smoothness Benchmark ({cpu_model})\n")
+          print(f"- **Arm A:** `{arm_a}` | **Arm B:** `{arm_b}` (`X86SIM_DIRECT_VKMTL={direct_b}`, `MTLVK_DIAG=none`, `fidelity={fidelity}`)")
+          print(f"- **Strict 0-Fault Gate:** `{'PASS' if not fault_failures else 'FAIL'}`\n")
+          print("| Metric | Arm A median | Arm B median | Delta (B - A) |")
+          print("|---|---:|---:|---:|")
+          for label, key, _dir in metrics:
+              va = med(legs_a, key)
+              vb = med(legs_b, key)
+              delta = vb - va
+              summary["deltas_b_minus_a"][key] = round(delta, 4)
+              print(f"| {label} | `{va:.2f}` | `{vb:.2f}` | `{delta:+.2f}` |")
+
+          (out_dir / "abba-summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+          if fault_failures:
+              sys.stderr.write("STRICT 0-FAULT GATE FAILED:\n  - " + "\n  - ".join(fault_failures) + "\n")
+              sys.exit(1)
+          PY
+
+      - name: Restore userns & scrub Apple inputs
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
+          bash scripts/apple-inputs/cleanup.sh
+          rm -rf /mnt/darwinkit/arms /mnt/darwinkit/data-* /mnt/darwinkit/cache-*
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: abba-sfbr-benchmark-results
+          path: ${{ runner.temp }}/abba-out
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,6 +1,6 @@
 # darwinkit engine CI (imported from ios-linux/x86sim@1938d6aa55 ci.yml): build engine/ on every push to main and every
 # pull request touching it (artifact only, no release). Docs-only changes skip it.
-# Every component comes from its cache unless its inputs changed (build.yml). The AppImage is packed for pushes to main
+# Every component comes from its cache unless its inputs changed (engine-build.yml). The AppImage is packed for pushes to main
 # and manual runs; a pull request packs one only while it carries the `appimage` label (adding the label starts a run).
 # A manual run (Actions > ci > Run workflow, or `gh workflow run ci --ref <branch>`) can skip packing or rebuild all.
 name: engine-ci
@@ -60,7 +60,7 @@ jobs:
       verify-ghcr-cache: true
 
   web:
-    # the hub's page (Rust → WebAssembly): its committed build (tools/launcher/core/src/share/dist) is what its source builds
+    # the hub's page (Rust -> WebAssembly): its committed build (tools/launcher/core/src/share/dist) is what its source builds
     if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
     runs-on: ubuntu-24.04
     permissions:
@@ -80,6 +80,7 @@ jobs:
           key: web-${{ runner.os }}-${{ hashFiles('engine/tools/launcher/web/Cargo.lock', 'engine/tools/launcher/web/rust-toolchain.toml', 'engine/build/web.sh') }}
       - run: build/web.sh --check
         working-directory: engine
+
   rust-launcher-tests:
     if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
     runs-on: ubuntu-24.04
@@ -90,6 +91,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Check guest shim .src.sha256 freshness (fail-closed once stamped)
+        run: |
+          set -euo pipefail
+          if [[ -f engine/build/release/check-shim-freshness.py ]]; then
+            if [[ -n "$(find engine/host engine/tests -name '*.src.sha256' -print -quit 2>/dev/null || true)" ]]; then
+              python3 engine/build/release/check-shim-freshness.py --check
+            else
+              python3 engine/build/release/check-shim-freshness.py --check || echo "::notice::Guest shim .src.sha256 sidecars not yet stamped; run build-guest-shims.yml to commit initial stamps."
+            fi
+          fi
       - name: Install Rust stable
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -112,6 +123,110 @@ jobs:
           cargo test -- --nocapture
           cd ../shim
           cargo test -- --nocapture
+
+  rust-frontier-crates-tests:
+    # Unit tests for Wave Q-T standalone Rust crates (darwinkit-metalc, darwinkit-cache, mlrt, win-tools)
+    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/tools/metalc/target
+            engine/tools/cache-sidecar/target
+            engine/tools/win-tools/target
+            engine/linux/mlrt/target
+            engine/tests/fuzz/target
+          key: ci-frontier-crates-${{ runner.os }}-${{ hashFiles('engine/tools/metalc/Cargo.*', 'engine/tools/cache-sidecar/Cargo.*', 'engine/tools/win-tools/Cargo.*', 'engine/linux/mlrt/Cargo.*', 'engine/tests/fuzz/Cargo.*') }}
+          restore-keys: |
+            ci-frontier-crates-${{ runner.os }}-
+      - name: Run darwinkit-metalc, darwinkit-cache, win-tools, mlrt & Rust fuzz smoke unit tests
+        run: |
+          set -euo pipefail
+          tested=0
+          for manifest in \
+            engine/tools/metalc/Cargo.toml \
+            engine/tools/cache-sidecar/Cargo.toml \
+            engine/tools/win-tools/Cargo.toml \
+            engine/linux/mlrt/Cargo.toml \
+            engine/tests/fuzz/Cargo.toml
+          do
+            if [[ -f "$manifest" ]]; then
+              echo "::group::cargo test $manifest"
+              cargo test --manifest-path "$manifest" -- --nocapture
+              echo "::endgroup::"
+              tested=$((tested + 1))
+            else
+              echo "::notice::Crate manifest not yet present on this branch: $manifest"
+            fi
+          done
+          echo "Tested $tested frontier Rust crates."
+
+  cpp-frontier-tests:
+    # CTest & ASan/UBSan C/C++ suites for Wave O2/R/S/T (arm64jit, ipc_bench, fuzz --smoke, a64native, a64diff, simhw storekit_jws)
+    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Run standalone C/C++ CTest & ASan/UBSan suites (arm64jit, ipc_bench, fuzz, a64native, a64diff, simhw)
+        run: |
+          set -euo pipefail
+          suites=()
+          for dir in \
+            engine/tests/arm64jit \
+            engine/tests/ipc_bench \
+            engine/tests/fuzz \
+            engine/linux/a64native \
+            engine/tools/a64diff
+          do
+            if [[ -f "$dir/CMakeLists.txt" ]]; then
+              suites+=("$dir")
+            fi
+          done
+          has_simhw="false"
+          if [[ -f engine/tests/simhw/storekit_jws_test.c && -f engine/host/simhw/simhw_jws.c ]]; then
+            has_simhw="true"
+          fi
+          if (( ${#suites[@]} == 0 )) && [[ "$has_simhw" != "true" ]]; then
+            echo "::notice::No standalone Wave R/S/T C/C++ test suites present on this branch yet."
+            exit 0
+          fi
+          if (( ${#suites[@]} > 0 )); then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
+            for dir in "${suites[@]}"; do
+              bdir="$RUNNER_TEMP/ctest-$(basename "$dir")"
+              echo "::group::CTest $dir"
+              cmake -S "$dir" -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+              ninja -C "$bdir" -j"$(nproc)"
+              ctest --test-dir "$bdir" --output-on-failure
+              echo "::endgroup::"
+            done
+          fi
+          if [[ "$has_simhw" == "true" ]]; then
+            echo "::group::simhw storekit_jws_test (ASan+UBSan)"
+            cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+              -o "$RUNNER_TEMP/storekit_jws_test" \
+              engine/tests/simhw/storekit_jws_test.c engine/host/simhw/simhw_jws.c -lm
+            "$RUNNER_TEMP/storekit_jws_test"
+            echo "::endgroup::"
+          fi
+
   mdns-wire-avahi:
     # ios-linux/ios-on-linux#17: the phone's Bonjour on the host's network (X86SIM_MDNS_WIRE), both ways, against a real
     # mDNS stack on this runner (avahi-daemon; the published service stands in for an Android NSD peer)
@@ -149,6 +264,7 @@ jobs:
         run: |
           cd engine/tools/launcher
           cargo test --lib wire_bridge_against_avahi -- --ignored --nocapture
+
   rust-mtlvk-tests:
     if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
     runs-on: ubuntu-24.04
@@ -209,6 +325,7 @@ jobs:
             -o "$RUNNER_TEMP/simfb_swap_composite_test" \
             engine/tests/simfb/swap_composite_test.c -lm
           "$RUNNER_TEMP/simfb_swap_composite_test"
+
   xtool-tests:
     # engine/xtool: build and the Swift test suite in xtool's own Linux container (as ios-linux/xtool's CI ran it),
     # including the SDK filter (#27), original-host compile arguments (#20/#16), Metal (#15) and Swift Export (#41) units
@@ -227,7 +344,11 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/xtool/.build/linux/repositories
-          key: xtool-swiftpm-repos-v1-${{ hashFiles('engine/xtool/Package.resolved', 'engine/xtool/Package.swift', 'engine/xtool/Dockerfile') }}
+          key: xtool-swiftpm-repos-test-v1-${{ hashFiles('engine/xtool/Package.resolved', 'engine/xtool/Package.swift', 'engine/xtool/Dockerfile') }}
+          restore-keys: |
+            xtool-swiftpm-repos-test-v1-
+            xtool-swiftpm-repos-build-v1-
+            xtool-swiftpm-repos-v1-
       - name: swift build + swift test (xtool container)
         run: |
           set -euo pipefail

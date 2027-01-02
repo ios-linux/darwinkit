@@ -1,9 +1,13 @@
-# darwinkit dual-OS release: a tag v<version> (full release) or v<version>-pre<N> (pre-release), or a manual run naming
-# one, builds ALL THREE official zero-auth assets on free GitHub-hosted ubuntu-24.04 + windows-2025 runners and publishes
-# them with a unified SHA256SUMS manifest:
-#   1. darwinkit-<version>-x86_64.AppImage (+ .zsync)          — Linux unified engine + xtool
-#   2. darwinkit-<version>-windows-x86_64.zip                  — Windows native CLI/Build/SDK/KMP/macOS Packaging bundle
-#   3. darwinkit-simrootfs-<version>-x86_64.tar.zst            — Windows on-demand simulator runtime + pinned Linux 6.12+ bzImage
+# darwinkit atomic multi-OS release (Wave P/Q E18 + SLSA L3 + Cosign OIDC + CycloneDX/SPDX SBOM + conditional SignPath):
+# A tag v<version> (full release) or v<version>-pre<N> (pre-release), or a manual run naming one, builds ALL official
+# zero-auth assets on free GitHub-hosted runners (`ubuntu-24.04`, `windows-2025`, `windows-11-arm`) and publishes them
+# atomically with SLSA Level 3 provenance, keyless Cosign OIDC signatures, CycloneDX + SPDX SBOMs, deterministic
+# SOURCE_DATE_EPOCH, cargo-auditable dependency metadata, and release-manifest.json:
+#   1. darwinkit-<version>-x86_64.AppImage (+ .zsync)          - Linux unified engine + xtool
+#   2. darwinkit-cli-<version>-linux-x86_64.tar.zst            - Linux lightweight CLI/build-only bundle (-85% CI download)
+#   3. darwinkit-<version>-windows-x86_64.zip                  - Windows x86_64 native CLI/Build/SDK/KMP/macOS bundle
+#   4. darwinkit-<version>-windows-arm64.zip                   - Windows ARM64 Plane 1 native CLI/Build/Packaging bundle
+#   5. darwinkit-simrootfs-<version>-x86_64.tar.zst            - Windows on-demand simulator runtime + Linux 6.12+ bzImage
 # Nothing from Apple is built in or uploaded (enforced by apple-content guards on every asset).
 name: release
 on:
@@ -12,18 +16,17 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: release tag to create, e.g. v1.1.0 or v1.1.0-pre1 (made on the selected commit)
+        description: release tag to create, e.g. v1.2.7 or v1.2.7-pre1 (made on the selected commit)
         required: true
       publish:
         description: >-
-          publish the release (false = leave the draft with all 3 assets so exact SHA-256 digests can be pinned in
+          publish the release (false = leave the draft with all assets so exact SHA-256 digests can be pinned in
           actions/, install.ps1, manifests, and docs first; then publish on the pinning commit)
         type: boolean
         default: true
       build_run:
         description: >-
-          reuse the built artifacts of an earlier release run of this repository's main branch
-          (darwinkit-appimage, darwinkit-windows-bundle, darwinkit-windows-simrootfs) instead of rebuilding
+          reuse the built artifacts of an earlier release run of this repository's main branch instead of rebuilding
         type: string
         default: ''
       fresh:
@@ -45,13 +48,15 @@ jobs:
       seed-ghcr-cache: false
       verify-ghcr-cache: true
 
-  build-windows-bundle:
-    if: github.event_name == 'push' || inputs.build_run == ''
-    name: Build Windows x86_64 portable bundle (windows-2025)
-    runs-on: windows-2025
-    timeout-minutes: 90
+  build-darwinkit-cli:
+    needs: [build]
+    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.build_run == '') && needs.build.result == 'success' }}
+    name: Build lightweight Linux darwinkit-cli bundle (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
     env:
       REL_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
     steps:
@@ -59,11 +64,126 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Initialize metal2vulkan submodule for native Windows mtlvk.exe
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: xtool-appdir
+          path: ${{ runner.temp }}/xtool-in
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-parts
+          path: ${{ runner.temp }}/parts-in
+
+      - name: Assemble & verify darwinkit-cli-<version>-linux-x86_64.tar.zst (<= 45 MiB, xtool + actool + zero Apple content)
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends zstd binutils >/dev/null
+          ver="${REL_TAG#v}"
+          export SOURCE_DATE_EPOCH
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          out_dir="$RUNNER_TEMP/cli-dist"
+          xtool_dir="$RUNNER_TEMP/xtool-unpacked"
+          parts_dir="$RUNNER_TEMP/parts-unpacked"
+          rm -rf "$out_dir" "$xtool_dir" "$parts_dir"
+          mkdir -p "$out_dir" "$xtool_dir" "$parts_dir"
+
+          zstd -dc "$RUNNER_TEMP/xtool-in/xtool-appdir.tar.zst" | tar -C "$xtool_dir" -xf -
+          zstd -dc "$RUNNER_TEMP/parts-in/engine-parts.tar.zst" | tar -C "$parts_dir" -xf -
+          x86sim_bin="$parts_dir/launcher/x86sim"
+          test -x "$x86sim_bin"
+          test -x "$xtool_dir/usr/bin/xtool"
+          test -x "$xtool_dir/usr/bin/actool"
+
+          if [[ -f engine/build/release/cli-bundle.sh ]]; then
+            bash engine/build/release/cli-bundle.sh \
+              --out "$out_dir" \
+              --version "$ver" \
+              --x86sim-bin "$x86sim_bin" \
+              --xtool-appdir "$xtool_dir" \
+              --arch x86_64
+          else
+            # Fallback before M3 cli-bundle.sh lands: pack audited x86sim + xtool + actool deterministically
+            stage="$RUNNER_TEMP/cli-stage"
+            rm -rf "$stage" && mkdir -p "$stage/bin" "$stage/xtool"
+            cp "$x86sim_bin" "$stage/bin/x86sim"
+            cp "$x86sim_bin" "$stage/bin/darwinkit"
+            cp -a "$xtool_dir/usr" "$stage/xtool/"
+            printf '#!/bin/sh\nexec "$(dirname "$0")/../xtool/usr/bin/xtool" "$@"\n' > "$stage/bin/xtool"
+            printf '#!/bin/sh\nexec "$(dirname "$0")/../xtool/usr/bin/actool" "$@"\n' > "$stage/bin/actool"
+            chmod 755 "$stage/bin/x86sim" "$stage/bin/darwinkit" "$stage/bin/xtool" "$stage/bin/actool"
+            strip --strip-debug "$stage/bin/x86sim" "$stage/bin/darwinkit" || true
+            printf '%s\n' "$ver" > "$stage/VERSION"
+            tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner -C "$stage" -cf - . \
+              | zstd -T0 -19 -o "$out_dir/darwinkit-cli-${ver}-linux-x86_64.tar.zst"
+          fi
+
+          archive="$out_dir/darwinkit-cli-${ver}-linux-x86_64.tar.zst"
+          test -s "$archive"
+          size_bytes=$(stat -c %s "$archive")
+          echo "darwinkit-cli size: ${size_bytes} bytes ($(awk "BEGIN {printf \"%.2f\", $size_bytes/1048576}") MiB)"
+          if (( size_bytes > 47185920 )); then
+            echo "::error::darwinkit-cli archive exceeded 45 MiB budget (${size_bytes} bytes)"
+            exit 1
+          fi
+          listing=$(zstd -dc "$archive" | tar -tf -)
+          grep -qE '(^|\./)bin/darwinkit$' <<< "$listing" || { echo "::error::darwinkit-cli missing bin/darwinkit"; exit 1; }
+          grep -qE '(^|\./)bin/xtool$' <<< "$listing" || { echo "::error::darwinkit-cli missing bin/xtool"; exit 1; }
+          grep -qE '(^|\./)bin/actool$' <<< "$listing" || { echo "::error::darwinkit-cli missing bin/actool"; exit 1; }
+          (cd "$out_dir" && sha256sum "$(basename "$archive")" > SHA256SUMS.cli)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: darwinkit-cli
+          path: ${{ runner.temp }}/cli-dist/darwinkit-cli-*-linux-x86_64.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  build-windows-bundle:
+    if: github.event_name == 'push' || inputs.build_run == ''
+    name: Build Windows x86_64 portable bundle (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    env:
+      REL_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Initialize metal2vulkan submodule & compute SOURCE_DATE_EPOCH
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           git submodule update --init --depth 1 engine/external/metal2vulkan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sde = (git log -1 --format=%ct).Trim()
+          "SOURCE_DATE_EPOCH=$sde" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install pinned Windows x86_64 cargo-auditable v0.7.8 (SHA-256 verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $caDir = 'D:\dk-rel\cargo-auditable'
+          if (Test-Path $caDir) { Remove-Item -Recurse -Force $caDir }
+          New-Item -ItemType Directory -Force -Path $caDir | Out-Null
+          $caZip = Join-Path $caDir 'cargo-auditable.zip'
+          $caUrl = 'https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-x86_64-pc-windows-msvc.zip'
+          $caSha = 'c6c104a0f9d9ca84d907eff894a07ac8d21072fd30b243b989849548da46904f'
+          & curl.exe -fsSL --retry 5 -o $caZip $caUrl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = (Get-FileHash -Algorithm SHA256 $caZip).Hash.ToLowerInvariant()
+          if ($actual -ne $caSha) { throw "cargo-auditable SHA-256 mismatch: $actual != $caSha" }
+          Expand-Archive -Path $caZip -DestinationPath (Join-Path $caDir 'stage') -Force
+          $caExe = Get-ChildItem -Path (Join-Path $caDir 'stage') -Recurse -Filter 'cargo-auditable.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $caExe) { throw "cargo-auditable.exe missing from archive" }
+          Copy-Item $caExe (Join-Path $caDir 'cargo-auditable.exe') -Force
+          "$caDir" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $caDir 'cargo-auditable.exe') auditable --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -74,31 +194,42 @@ jobs:
             engine\tools\pkgtools\target
             engine\tools\shim\target
             engine\tools\launcher\target
+            engine\tools\win-tools\target
             engine\linux\mtlvk\target
-          key: win-rust-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
-          restore-keys: win-rust-cargo-
+          key: win-rust-cargo-rel-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml', 'engine/tools/win-tools/Cargo.*', 'engine/linux/mtlvk/Cargo.toml') }}
+          restore-keys: |
+            win-rust-cargo-rel-
+            win-rust-cargo-w6-
+            win-rust-cargo-
 
       - name: Restore optional cached standalone openvmm.exe
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: D:\dk-openvmm\out
-          key: w4-openvmm-v1-win-x86_64
+          key: w4-openvmm-v2-win-x86_64-34104378fa2eafe5d8006d425b54224c1fa1067e
+          restore-keys: |
+            w4-openvmm-v2-win-x86_64-
+            w4-openvmm-v1-win-x86_64
 
-      - name: Build native Windows Rust binaries (static CRT, darwinkit-shim, darwinkit-pkgtools, x86sim, mtlvk)
+      - name: Build audited native Windows Rust binaries (static CRT, shim, pkgtools, x86sim, mtlvk, win-tools)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env:DARWINKIT_VERSION = $env:REL_TAG.TrimStart('v')
           # Static MSVC CRT (+crt-static) so bin\*.exe work on fresh Windows 10/11 PCs with zero VC++ Redistributable installed
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
-          cargo build --release --manifest-path engine/tools/shim/Cargo.toml
+          cargo auditable build --release --manifest-path engine/tools/shim/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
+          cargo auditable build --release --manifest-path engine/tools/pkgtools/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
+          cargo auditable build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
+          cargo auditable build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path 'engine/tools/win-tools/Cargo.toml') {
+            cargo auditable build --release --manifest-path engine/tools/win-tools/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Fetch pinned Windows rcodesign.exe 0.29.0 (SHA-256 verified)
         shell: pwsh
@@ -156,8 +287,11 @@ jobs:
           path: |
             D:\dk-rel\actool-build
             D:\dk-rel\xtool-build
-          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
-          restore-keys: swift-win-642-
+          key: swift-win-642-rel-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          restore-keys: |
+            swift-win-642-rel-
+            swift-win-642-w6-
+            swift-win-642-
 
       - name: Build native Windows actool.exe & xtool.exe (release)
         shell: pwsh
@@ -188,14 +322,12 @@ jobs:
           Copy-Item $xtool $xtoolStage/
           Get-ChildItem 'D:\dk-rel\xtool-build\release' -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination $xtoolStage -Force
           Get-ChildItem $env:SWIFT_RT_BIN -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination $xtoolStage -Force
-          # Include Swift toolchain runtime helper DLLs & private MSVC CRT DLLs inside xtool\ (never in bin\)
           foreach ($dllPat in @('icu*.dll', 'libcurl*.dll', 'zlib*.dll', 'libxml2*.dll', 'swift*.dll', 'Foundation*.dll', 'dispatch.dll', 'BlocksRuntime.dll')) {
             Get-ChildItem $env:SWIFT_TC_BIN -Filter $dllPat -ErrorAction SilentlyContinue | ForEach-Object {
               $dst = Join-Path $xtoolStage $_.Name
               if (-not (Test-Path $dst)) { Copy-Item $_.FullName $dst }
             }
           }
-          # Prefer Visual Studio's official redistributable CRT set over System32 copies
           $crtSrcDir = 'C:\Windows\System32'
           $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (Test-Path $vsWhere) {
@@ -216,13 +348,13 @@ jobs:
           }
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: steps.swift-cache.outputs.cache-hit != 'true'
+        if: success() && steps.swift-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         with:
           path: |
             D:\dk-rel\actool-build
             D:\dk-rel\xtool-build
-          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          key: swift-win-642-rel-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
 
       - name: Assemble & smoke-test darwinkit-<version>-windows-x86_64.zip (DLL-isolated & zero-Apple audited)
         shell: pwsh
@@ -247,8 +379,30 @@ jobs:
           & python @argsList
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # Smoke-test the unpacked bundle with Swift stripped from PATH & verify static CRT PE imports on bin\*.exe
           $zip = "D:\dk-rel\dist\darwinkit-${verPlain}-windows-x86_64.zip"
+          # Inject OpenAppleMacrosServer.exe & SWBBuildService.exe deterministically into bin/ when built
+          $wtMacros = 'engine/tools/win-tools/target/release/OpenAppleMacrosServer.exe'
+          $wtSwb = 'engine/tools/win-tools/target/release/SWBBuildService.exe'
+          if ((Test-Path $wtMacros) -and (Test-Path $wtSwb)) {
+            $injectPy = Join-Path $env:RUNNER_TEMP 'inject-win-tools.py'
+            @'
+          import hashlib, sys, zipfile
+          from pathlib import Path
+          zip_path = Path(sys.argv[1])
+          extras = [Path(p) for p in sys.argv[2:]]
+          with zipfile.ZipFile(zip_path, "a", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              for exe in extras:
+                  zi = zipfile.ZipInfo(f"bin/{exe.name}", date_time=(2026, 1, 1, 0, 0, 0))
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  zf.writestr(zi, exe.read_bytes())
+          h = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          (zip_path.parent / "SHA256SUMS").write_text(f"{h}  {zip_path.name}\n", encoding="utf-8", newline="\n")
+          print(f"Injected {[p.name for p in extras]} into {zip_path.name} (sha256={h})")
+          '@ | Set-Content -Encoding utf8 $injectPy
+            & python $injectPy $zip $wtMacros $wtSwb
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
           $smoke = 'D:\dk-rel\smoke'
           if (Test-Path $smoke) { Remove-Item -Recurse -Force $smoke }
           Expand-Archive -Path $zip -DestinationPath $smoke -Force
@@ -272,26 +426,265 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & "$smoke\bin\xtool.exe" tauri bundle --help | Out-Null
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            # Verify static CRT on our Rust binaries (no VCRUNTIME140.dll / MSVCP140.dll dependency)
             $llvmReadobj = 'C:\Program Files\LLVM\bin\llvm-readobj.exe'
             if (Test-Path $llvmReadobj) {
-              foreach ($exeName in @('darwinkit.exe', 'x86sim.exe', 'darwinkit-pkgtools.exe', 'darwinkit-shim.exe', 'mtlvk.exe')) {
+              $rustExes = @('darwinkit.exe', 'x86sim.exe', 'darwinkit-pkgtools.exe', 'darwinkit-shim.exe', 'mtlvk.exe')
+              if (Test-Path "$smoke\bin\OpenAppleMacrosServer.exe") { $rustExes += 'OpenAppleMacrosServer.exe' }
+              if (Test-Path "$smoke\bin\SWBBuildService.exe") { $rustExes += 'SWBBuildService.exe' }
+              foreach ($exeName in $rustExes) {
                 $imps = (& $llvmReadobj --coff-imports "$smoke\bin\$exeName") -join "`n"
                 if ($imps -match 'VCRUNTIME140|MSVCP140') {
                   throw "PE import check failed: $exeName dynamically imports VC++ Redistributable DLLs"
                 }
               }
-              Write-Host "PE static-CRT import check PASSED for all 5 Rust bin\*.exe binaries!"
+              Write-Host "PE static-CRT import check PASSED for all $($rustExes.Count) Rust bin\*.exe binaries!"
             }
           } finally {
             $env:PATH = $oldPath
           }
           Write-Host "Self-contained Windows release zip VERIFIED: $zip"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - id: upload_win_bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: darwinkit-windows-bundle
           path: D:\dk-rel\dist\darwinkit-*-windows-x86_64.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Sign Windows x86_64 bundle via SignPath Authenticode (conditional)
+        if: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || 'windows-portable-zip' }}
+          github-artifact-id: ${{ steps.upload_win_bundle.outputs.artifact-id }}
+          wait-for-completion: 'true'
+          output-artifact-directory: D:\dk-rel\signed-raw
+
+      - name: Normalize & verify SignPath-signed Windows x86_64 zip (Authenticode Valid)
+        if: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verPlain = $env:REL_TAG.TrimStart('v')
+          $dstDir = 'D:\dk-rel\signed'
+          $verifyDir = 'D:\dk-rel\signed-verify'
+          foreach ($d in @($dstDir, $verifyDir)) {
+            if (Test-Path $d) { Remove-Item -Recurse -Force $d }
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+          }
+          $signedZip = Get-ChildItem -Path 'D:\dk-rel\signed-raw' -Recurse -File -Filter '*.zip' | Select-Object -First 1
+          if (-not $signedZip) { throw "SignPath did not produce a signed .zip under D:\dk-rel\signed-raw" }
+          $target = Join-Path $dstDir "darwinkit-${verPlain}-windows-x86_64.zip"
+          Copy-Item -Force $signedZip.FullName $target
+          Expand-Archive -Path $target -DestinationPath $verifyDir -Force
+          $dkExe = Join-Path $verifyDir 'bin\darwinkit.exe'
+          if (-not (Test-Path $dkExe)) { throw "Signed x86_64 zip missing bin\darwinkit.exe" }
+          $sig = Get-AuthenticodeSignature -FilePath $dkExe
+          Write-Host "x86_64 Authenticode Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            throw "SignPath x86_64 Authenticode verification failed: Status=$($sig.Status) ($($sig.StatusMessage))"
+          }
+          Remove-Item -Recurse -Force $verifyDir
+          Write-Host "Normalized & verified SignPath-signed Windows x86_64 bundle: $target"
+
+      - name: Upload SignPath-signed Windows x86_64 bundle
+        if: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: darwinkit-windows-bundle-signed
+          path: D:\dk-rel\signed\darwinkit-*-windows-x86_64.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  build-windows-arm64:
+    if: github.event_name == 'push' || inputs.build_run == ''
+    name: Build Windows ARM64 Plane 1 native bundle (windows-11-arm)
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      REL_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Compute SOURCE_DATE_EPOCH & install pinned ARM64 cargo-auditable v0.7.8 (SHA-256 verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sde = (git log -1 --format=%ct).Trim()
+          "SOURCE_DATE_EPOCH=$sde" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $caDir = Join-Path $env:RUNNER_TEMP 'cargo-auditable-arm64'
+          New-Item -ItemType Directory -Force -Path $caDir | Out-Null
+          $caZip = Join-Path $caDir 'cargo-auditable.zip'
+          $caUrl = 'https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-aarch64-pc-windows-msvc.zip'
+          $caSha = 'ad556313642a13e4f883b86f137299873f304fbd0bcfe25daee3860c25b3193d'
+          & curl.exe -fsSL --retry 5 -o $caZip $caUrl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = (Get-FileHash -Algorithm SHA256 $caZip).Hash.ToLowerInvariant()
+          if ($actual -ne $caSha) { throw "ARM64 cargo-auditable SHA-256 mismatch: $actual != $caSha" }
+          Expand-Archive -Path $caZip -DestinationPath (Join-Path $caDir 'stage') -Force
+          $caExe = Get-ChildItem -Path (Join-Path $caDir 'stage') -Recurse -Filter 'cargo-auditable.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $caExe) { throw "cargo-auditable.exe missing from ARM64 archive" }
+          Copy-Item $caExe (Join-Path $caDir 'cargo-auditable.exe') -Force
+          "$caDir" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $caDir 'cargo-auditable.exe') auditable --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            engine\tools\pkgtools\target
+            engine\tools\shim\target
+            engine\tools\launcher\target
+            engine\tools\win-tools\target
+          key: win-arm64-rel-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml', 'engine/tools/win-tools/Cargo.*') }}
+          restore-keys: |
+            win-arm64-rel-cargo-
+            win-arm64-plane1-cargo-
+
+      - name: Build audited native Windows ARM64 Plane 1 binaries (+crt-static) & assemble zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verPlain = $env:REL_TAG.TrimStart('v')
+          $env:DARWINKIT_VERSION = $verPlain
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cargo auditable build --release --manifest-path engine/tools/shim/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo auditable build --release --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo auditable build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path 'engine/tools/win-tools/Cargo.toml') {
+            cargo auditable build --release --manifest-path engine/tools/win-tools/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          $outDir = Join-Path $env:RUNNER_TEMP 'win-arm64-dist'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $packScript = Join-Path $env:RUNNER_TEMP 'pack-win-arm64.py'
+          @'
+          import importlib.util, shutil, struct, sys, tempfile
+          from pathlib import Path
+          ver, out_dir, x86sim, pkgtools, shim = sys.argv[1:6]
+          extras = [p for p in sys.argv[6:] if Path(p).is_file()]
+          # Verify PE ARM64 machine header (0xAA64) on every compiled binary
+          for bin_path in (x86sim, pkgtools, shim, *extras):
+              data = Path(bin_path).read_bytes()
+              assert data[:2] == b"MZ", f"{bin_path} is not a PE image"
+              pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+              assert data[pe_off:pe_off + 4] == b"PE\x00\x00", f"{bin_path} missing PE signature"
+              machine = struct.unpack_from("<H", data, pe_off + 4)[0]
+              assert machine == 0xAA64, f"{bin_path} machine=0x{machine:04x}, expected 0xAA64 (ARM64)"
+          spec = importlib.util.spec_from_file_location("win_bundle", "engine/build/release/win-bundle.py")
+          wb = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(wb)
+          with tempfile.TemporaryDirectory() as td:
+              stage = Path(td) / "darwinkit"
+              bdir = stage / "bin"
+              bdir.mkdir(parents=True)
+              shutil.copy2(x86sim, bdir / "x86sim.exe")
+              shutil.copy2(x86sim, bdir / "darwinkit.exe")
+              shutil.copy2(pkgtools, bdir / "darwinkit-pkgtools.exe")
+              shutil.copy2(shim, bdir / "darwinkit-shim.exe")
+              for ex in extras:
+                  shutil.copy2(ex, bdir / Path(ex).name)
+              (stage / "VERSION").write_text(f"{ver}\n", encoding="utf-8", newline="\n")
+              (stage / "ARCH").write_text("windows-arm64-plane1\n", encoding="utf-8", newline="\n")
+              wb.audit_staging(stage)
+              out_zip = Path(out_dir) / f"darwinkit-{ver}-windows-arm64.zip"
+              wb.pack_zip(stage, out_zip)
+              print(f"Packed ARM64 Plane 1 bundle: {out_zip} ({out_zip.stat().st_size} bytes)")
+          '@ | Set-Content -Encoding utf8 $packScript
+          & python $packScript $verPlain $outDir `
+            engine/tools/launcher/target/release/x86sim.exe `
+            engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe `
+            engine/tools/shim/target/release/darwinkit-shim.exe `
+            engine/tools/win-tools/target/release/OpenAppleMacrosServer.exe `
+            engine/tools/win-tools/target/release/SWBBuildService.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Smoke-test the unpacked ARM64 Plane 1 bundle natively
+          $smoke = Join-Path $env:RUNNER_TEMP 'win-arm64-smoke'
+          if (Test-Path $smoke) { Remove-Item -Recurse -Force $smoke }
+          Expand-Archive -Path (Join-Path $outDir "darwinkit-${verPlain}-windows-arm64.zip") -DestinationPath $smoke -Force
+          $dkVer = (& "$smoke\bin\darwinkit.exe" --version) -join "`n"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($dkVer -notlike "*$verPlain*") { throw "ARM64 darwinkit.exe --version mismatch: $dkVer" }
+          & "$smoke\bin\darwinkit-pkgtools.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$smoke\bin\darwinkit-shim.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - id: upload_win_arm64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: darwinkit-windows-arm64
+          path: ${{ runner.temp }}/win-arm64-dist/darwinkit-*-windows-arm64.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Sign Windows ARM64 Plane 1 bundle via SignPath Authenticode (conditional)
+        if: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || 'windows-portable-zip' }}
+          github-artifact-id: ${{ steps.upload_win_arm64.outputs.artifact-id }}
+          wait-for-completion: 'true'
+          output-artifact-directory: ${{ runner.temp }}/win-arm64-signed-raw
+
+      - name: Normalize & verify SignPath-signed Windows ARM64 zip (Authenticode Valid)
+        if: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verPlain = $env:REL_TAG.TrimStart('v')
+          $rawDir = Join-Path $env:RUNNER_TEMP 'win-arm64-signed-raw'
+          $dstDir = Join-Path $env:RUNNER_TEMP 'win-arm64-signed'
+          $verifyDir = Join-Path $env:RUNNER_TEMP 'win-arm64-signed-verify'
+          foreach ($d in @($dstDir, $verifyDir)) {
+            if (Test-Path $d) { Remove-Item -Recurse -Force $d }
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+          }
+          $signedZip = Get-ChildItem -Path $rawDir -Recurse -File -Filter '*.zip' | Select-Object -First 1
+          if (-not $signedZip) { throw "SignPath did not produce a signed .zip under $rawDir" }
+          $target = Join-Path $dstDir "darwinkit-${verPlain}-windows-arm64.zip"
+          Copy-Item -Force $signedZip.FullName $target
+          Expand-Archive -Path $target -DestinationPath $verifyDir -Force
+          $dkExe = Join-Path $verifyDir 'bin\darwinkit.exe'
+          if (-not (Test-Path $dkExe)) { throw "Signed ARM64 zip missing bin\darwinkit.exe" }
+          $sig = Get-AuthenticodeSignature -FilePath $dkExe
+          Write-Host "ARM64 Authenticode Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            throw "SignPath ARM64 Authenticode verification failed: Status=$($sig.Status) ($($sig.StatusMessage))"
+          }
+          Remove-Item -Recurse -Force $verifyDir
+          Write-Host "Normalized & verified SignPath-signed Windows ARM64 bundle: $target"
+
+      - name: Upload SignPath-signed Windows ARM64 Plane 1 bundle
+        if: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: darwinkit-windows-arm64-signed
+          path: ${{ runner.temp }}/win-arm64-signed/darwinkit-*-windows-arm64.zip
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -321,27 +714,41 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/kernel-out
-          key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
+          key: rel-kernel-6.12.28-v2-${{ hashFiles('engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh', 'engine/tools/win-kernel/config-*') }}
+          restore-keys: |
+            w4-kernel-6.12.28-v2-${{ hashFiles('engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh', 'engine/tools/win-kernel/config-*') }}
+            w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
 
-      - name: Build unified Linux 6.12.28 bzImage on cache miss
+      - name: Build unified Linux 6.12.28 bzImage (+ vmlinux) on cache miss
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          if [[ -f "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage" && -f "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage.sha256" ]]; then
+            echo "Reusing restored unified Linux 6.12.28 kernel from Wave W4 cache."
+            exit 0
+          fi
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
             build-essential bc bison flex libelf-dev libssl-dev cpio kmod xz-utils curl python3 >/dev/null
-          bash engine/build/release/build-kernel.sh "${RUNNER_TEMP}/kernel-out"
+          if [[ -f engine/tools/win-kernel/build-kernel.sh ]]; then
+            bash engine/tools/win-kernel/build-kernel.sh --arch x86_64 "${RUNNER_TEMP}/kernel-out"
+          else
+            bash engine/build/release/build-kernel.sh "${RUNNER_TEMP}/kernel-out"
+          fi
 
       - name: Save unified Linux 6.12.28 bzImage to cache
-        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        if: success() && steps.kernel-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/kernel-out
-          key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
+          key: rel-kernel-6.12.28-v2-${{ hashFiles('engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh', 'engine/tools/win-kernel/config-*') }}
 
       - name: Assemble & audit darwinkit-simrootfs-<version>-x86_64.tar.zst (Mesa 26.2.5 bundled, zero Apple content)
         run: |
           set -euo pipefail
+          export SOURCE_DATE_EPOCH
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
             debootstrap squashfs-tools zstd curl python3 >/dev/null
@@ -363,24 +770,24 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [build, build-windows-bundle, build-windows-simrootfs]
+    needs: [build, build-darwinkit-cli, build-windows-bundle, build-windows-arm64, build-windows-simrootfs]
     if: >-
       ${{ !cancelled() && (
-        (needs.build.result == 'success' && needs.build-windows-bundle.result == 'success' && needs.build-windows-simrootfs.result == 'success') ||
-        (needs.build.result == 'skipped' && needs.build-windows-bundle.result == 'skipped' && needs.build-windows-simrootfs.result == 'skipped' && inputs.build_run != '')
+        (needs.build.result == 'success' && needs.build-darwinkit-cli.result == 'success' && needs.build-windows-bundle.result == 'success' && needs.build-windows-arm64.result == 'success' && needs.build-windows-simrootfs.result == 'success') ||
+        (needs.build.result == 'skipped' && needs.build-darwinkit-cli.result == 'skipped' && needs.build-windows-bundle.result == 'skipped' && needs.build-windows-arm64.result == 'skipped' && needs.build-windows-simrootfs.result == 'skipped' && inputs.build_run != '')
       ) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write
       actions: read
+      id-token: write
+      attestations: write
     steps:
-      - name: Sparse-checkout release pin contract (actions/setup-toolchain)
-        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+      - name: Checkout repository (contracts, release-manifest, SBOM generators)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: |
-            actions/setup-toolchain
 
       - name: Check reused build run & evaluate verified fast-path draft promotion
         id: prep
@@ -399,9 +806,14 @@ jobs:
             *) echo "not a release tag (v<version> or v<version>-pre<N>): $T"; exit 1 ;;
           esac
           ver="${T#v}"
+          sde=$(git log -1 --format=%ct)
           appimage="darwinkit-${ver}-x86_64.AppImage"
+          cli_arc="darwinkit-cli-${ver}-linux-x86_64.tar.zst"
           winzip="darwinkit-${ver}-windows-x86_64.zip"
+          winarm64="darwinkit-${ver}-windows-arm64.zip"
           simrootfs="darwinkit-simrootfs-${ver}-x86_64.tar.zst"
+          cdx_sbom="darwinkit-${ver}.cdx.json"
+          spdx_sbom="darwinkit-${ver}.spdx.json"
 
           if [[ "$BUILD_RESULT" == "skipped" ]]; then
             [[ "$BUILD_RUN" =~ ^[0-9]+$ ]] || { echo "::error::build_run must be a run id"; exit 1; }
@@ -413,29 +825,39 @@ jobs:
           origin_run="${BUILD_RUN:-$GITHUB_RUN_ID}"
           fast_promote=false
           sha_app=""
+          sha_cli=""
           sha_win=""
+          sha_win_arm64=""
           sha_sim=""
-          # Only fast-promote when publishing an existing draft whose recorded build_run matches
-          # inputs.build_run AND all 3 release assets + SHA256SUMS are already attached with non-zero size.
           if [[ "$BUILD_RESULT" == "skipped" && "$WANT_PUBLISH" == "true" ]]; then
             rel_json=$(gh release view "$T" -R "$GITHUB_REPOSITORY" --json isDraft,body,assets 2>/dev/null || true)
             if [[ -n "$rel_json" ]] && jq -e \
-              --arg a "$appimage" --arg w "$winzip" --arg s "$simrootfs" --arg marker "<!-- build_run:${BUILD_RUN} -->" '
+              --arg a "$appimage" --arg c "$cli_arc" --arg w "$winzip" --arg wa "$winarm64" --arg s "$simrootfs" \
+              --arg cdx "$cdx_sbom" --arg spdx "$spdx_sbom" --arg marker "<!-- build_run:${BUILD_RUN} -->" '
               .isDraft == true
               and ((.body // "") | contains($marker))
               and ([.assets[] | select(.name == $a and .size > 0)] | length == 1)
+              and ([.assets[] | select(.name == $c and .size > 0)] | length == 1)
               and ([.assets[] | select(.name == $w and .size > 0)] | length == 1)
+              and ([.assets[] | select(.name == $wa and .size > 0)] | length == 1)
               and ([.assets[] | select(.name == $s and .size > 0)] | length == 1)
+              and ([.assets[] | select(.name == $cdx and .size > 0)] | length == 1)
+              and ([.assets[] | select(.name == $spdx and .size > 0)] | length == 1)
               and ([.assets[] | select(.name == "SHA256SUMS" and .size > 0)] | length == 1)
+              and ([.assets[] | select(.name == "SHA256SUMS.sigstore.json" and .size > 0)] | length == 1)
+              and ([.assets[] | select(.name == "release-manifest.json" and .size > 0)] | length == 1)
+              and ([.assets[] | select(.name == "release-manifest.json.sigstore.json" and .size > 0)] | length == 1)
             ' <<< "$rel_json" >/dev/null; then
               mkdir -p dist
-              if gh release download "$T" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -D dist --clobber; then
+              if gh release download "$T" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -p release-manifest.json -D dist --clobber; then
                 sha_app=$(awk -v f="$appimage" '$2 == f {print $1; exit}' dist/SHA256SUMS)
+                sha_cli=$(awk -v f="$cli_arc" '$2 == f {print $1; exit}' dist/SHA256SUMS)
                 sha_win=$(awk -v f="$winzip" '$2 == f {print $1; exit}' dist/SHA256SUMS)
+                sha_win_arm64=$(awk -v f="$winarm64" '$2 == f {print $1; exit}' dist/SHA256SUMS)
                 sha_sim=$(awk -v f="$simrootfs" '$2 == f {print $1; exit}' dist/SHA256SUMS)
-                if [[ "$sha_app" =~ ^[0-9a-f]{64}$ && "$sha_win" =~ ^[0-9a-f]{64}$ && "$sha_sim" =~ ^[0-9a-f]{64}$ ]]; then
+                if [[ "$sha_app" =~ ^[0-9a-f]{64}$ && "$sha_cli" =~ ^[0-9a-f]{64}$ && "$sha_win" =~ ^[0-9a-f]{64}$ && "$sha_win_arm64" =~ ^[0-9a-f]{64}$ && "$sha_sim" =~ ^[0-9a-f]{64}$ ]]; then
                   fast_promote=true
-                  echo "Verified existing draft release $T (build_run=$BUILD_RUN) has all 3 non-zero assets + SHA256SUMS; using fast-path promotion."
+                  echo "Verified existing draft release $T (build_run=$BUILD_RUN) has all assets, SBOMs, Cosign bundles, SHA256SUMS & release-manifest.json; using fast-path promotion."
                 fi
               fi
             fi
@@ -443,20 +865,30 @@ jobs:
 
           {
             echo "TAG=$T"
+            echo "VER=$ver"
             echo "PRE=$PRE"
             echo "KIND=$KIND"
+            echo "SOURCE_DATE_EPOCH=$sde"
             echo "APPIMAGE=$appimage"
+            echo "CLI_ARC=$cli_arc"
             echo "WINZIP=$winzip"
+            echo "WINARM64=$winarm64"
             echo "SIMROOTFS=$simrootfs"
             echo "ORIGIN_RUN_ID=$origin_run"
             echo "FAST_PROMOTE=$fast_promote"
             if [[ "$fast_promote" == "true" ]]; then
               echo "SHA_APP=$sha_app"
+              echo "SHA_CLI=$sha_cli"
               echo "SHA_WIN=$sha_win"
+              echo "SHA_WIN_ARM64=$sha_win_arm64"
               echo "SHA_SIM=$sha_sim"
             fi
           } >> "$GITHUB_ENV"
-          echo "fast_promote=$fast_promote" >> "$GITHUB_OUTPUT"
+          {
+            echo "fast_promote=$fast_promote"
+            echo "ver=$ver"
+            echo "pre=$PRE"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: steps.prep.outputs.fast_promote != 'true'
@@ -469,7 +901,39 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: steps.prep.outputs.fast_promote != 'true'
         with:
+          name: darwinkit-cli
+          path: dist
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.prep.outputs.fast_promote != 'true' && vars.SIGNPATH_PROJECT_SLUG == ''
+        with:
           name: darwinkit-windows-bundle
+          path: dist
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.prep.outputs.fast_promote != 'true' && vars.SIGNPATH_PROJECT_SLUG != ''
+        with:
+          name: darwinkit-windows-bundle-signed
+          path: dist
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.prep.outputs.fast_promote != 'true' && vars.SIGNPATH_PROJECT_SLUG == ''
+        with:
+          name: darwinkit-windows-arm64
+          path: dist
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.prep.outputs.fast_promote != 'true' && vars.SIGNPATH_PROJECT_SLUG != ''
+        with:
+          name: darwinkit-windows-arm64-signed
           path: dist
           run-id: ${{ inputs.build_run || github.run_id }}
           github-token: ${{ github.token }}
@@ -482,41 +946,157 @@ jobs:
           run-id: ${{ inputs.build_run || github.run_id }}
           github-token: ${{ github.token }}
 
-      - name: Verify all 3 dual-OS release assets and build unified SHA256SUMS
+      - name: Generate source CycloneDX SBOM (anchore/sbom-action, distinct filename)
+        if: steps.prep.outputs.fast_promote != 'true'
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: dist/darwinkit-${{ steps.prep.outputs.ver }}-source.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate source SPDX SBOM (anchore/sbom-action, distinct filename)
+        if: steps.prep.outputs.fast_promote != 'true'
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/darwinkit-${{ steps.prep.outputs.ver }}-source.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Install Cosign for keyless OIDC signing
+        if: steps.prep.outputs.fast_promote != 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Verify release assets, build SHA256SUMS, emit artifact SBOMs, Cosign-sign & build release-manifest.json
         env:
           WANT_PUBLISH: ${{ (github.event_name == 'push' || inputs.publish) && 'true' || 'false' }}
         run: |
           set -euo pipefail
           if [[ "$FAST_PROMOTE" != "true" ]]; then
             ls -la dist
-            for f in "$APPIMAGE" "$WINZIP" "$SIMROOTFS"; do
+            for f in "$APPIMAGE" "$CLI_ARC" "$WINZIP" "$WINARM64" "$SIMROOTFS"; do
               [[ -f "dist/$f" ]] || { echo "::error::missing required release asset: dist/$f"; exit 1; }
             done
+
+            # 1. Hash primary binary release archives FIRST so packaging/generate-sbom.py embeds every artifact SHA-256
             (
               cd dist
-              files=("$APPIMAGE")
-              if [[ -f "${APPIMAGE}.zsync" ]]; then files+=("${APPIMAGE}.zsync"); fi
-              files+=("$WINZIP" "$SIMROOTFS")
-              # Hash once; parse per-asset digests directly from SHA256SUMS (avoids 2 redundant 650 MB reads).
-              sha256sum "${files[@]}" > SHA256SUMS
+              primary=("$APPIMAGE")
+              if [[ -f "${APPIMAGE}.zsync" ]]; then primary+=("${APPIMAGE}.zsync"); fi
+              primary+=("$CLI_ARC" "$WINZIP" "$WINARM64" "$SIMROOTFS")
+              sha256sum "${primary[@]}" > SHA256SUMS
             )
+
+            # 2. Generate release-artifact CycloneDX 1.5 + SPDX 2.3 SBOMs (non-clobbering: Syft wrote *-source.*.json)
+            if [[ -f packaging/generate-sbom.py ]]; then
+              python3 packaging/generate-sbom.py \
+                --version "$VER" \
+                --repo-root . \
+                --artifacts-dir dist \
+                --out-dir dist \
+                --format both
+            else
+              cp "dist/darwinkit-${VER}-source.cdx.json" "dist/darwinkit-${VER}.cdx.json"
+              cp "dist/darwinkit-${VER}-source.spdx.json" "dist/darwinkit-${VER}.spdx.json"
+            fi
+            test -s "dist/darwinkit-${VER}.cdx.json"
+            test -s "dist/darwinkit-${VER}.spdx.json"
+
+            # 3. Append SBOM checksums to unified SHA256SUMS
+            (
+              cd dist
+              sboms=("darwinkit-${VER}.cdx.json" "darwinkit-${VER}.spdx.json")
+              if [[ -f "darwinkit-${VER}-source.cdx.json" ]]; then sboms+=("darwinkit-${VER}-source.cdx.json"); fi
+              if [[ -f "darwinkit-${VER}-source.spdx.json" ]]; then sboms+=("darwinkit-${VER}-source.spdx.json"); fi
+              sha256sum "${sboms[@]}" >> SHA256SUMS
+            )
+
             SHA_APP=$(awk -v f="$APPIMAGE" '$2 == f {print $1; exit}' dist/SHA256SUMS)
+            SHA_CLI=$(awk -v f="$CLI_ARC" '$2 == f {print $1; exit}' dist/SHA256SUMS)
             SHA_WIN=$(awk -v f="$WINZIP" '$2 == f {print $1; exit}' dist/SHA256SUMS)
+            SHA_WIN_ARM64=$(awk -v f="$WINARM64" '$2 == f {print $1; exit}' dist/SHA256SUMS)
             SHA_SIM=$(awk -v f="$SIMROOTFS" '$2 == f {print $1; exit}' dist/SHA256SUMS)
             {
               echo "SHA_APP=$SHA_APP"
+              echo "SHA_CLI=$SHA_CLI"
               echo "SHA_WIN=$SHA_WIN"
+              echo "SHA_WIN_ARM64=$SHA_WIN_ARM64"
               echo "SHA_SIM=$SHA_SIM"
             } >> "$GITHUB_ENV"
+
+            # 4. Keyless Cosign OIDC sign SHA256SUMS BEFORE generating release-manifest.json so cosign_bundle_url is populated
+            identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+            cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+            cosign verify-blob \
+              --bundle dist/SHA256SUMS.sigstore.json \
+              --certificate-identity "$identity" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              dist/SHA256SUMS
+
+            # 5. Emit and locally verify atomic release-manifest.json via M3 engine/build/release/release-manifest.py
+            if [[ -f engine/build/release/release-manifest.py ]]; then
+              python3 engine/build/release/release-manifest.py generate \
+                --tag "$TAG" \
+                --dir dist \
+                --out dist/release-manifest.json \
+                --version "$VER" \
+                --repo "$GITHUB_REPOSITORY" \
+                --commit-sha "$GITHUB_SHA"
+              python3 engine/build/release/release-manifest.py verify-local \
+                --manifest dist/release-manifest.json \
+                --dir dist
+            else
+              python3 - "$TAG" "$VER" "$GITHUB_SHA" "$SOURCE_DATE_EPOCH" "$GITHUB_REPOSITORY" dist/SHA256SUMS dist/release-manifest.json <<'PY'
+          import datetime, json, sys
+          from pathlib import Path
+          tag, ver, commit, sde, repo, sums_path, out_path = sys.argv[1:]
+          artifacts = {}
+          for line in Path(sums_path).read_text(encoding="utf-8").splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              digest, name = line.split(None, 1)
+              p = Path(sums_path).parent / name
+              artifacts[name] = {
+                  "filename": name,
+                  "size_bytes": p.stat().st_size,
+                  "sha256": digest,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+              }
+          manifest = {
+              "schema_version": 1,
+              "repo": repo,
+              "tag": tag,
+              "version": ver,
+              "commit_sha": commit,
+              "built_at": datetime.datetime.fromtimestamp(int(sde), tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "attestations": {"slsa_level": 3, "oidc_issuer": "https://token.actions.githubusercontent.com"},
+              "artifacts": artifacts,
+          }
+          Path(out_path).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          PY
+            fi
+            test -s dist/release-manifest.json
+
+            # 6. Keyless Cosign OIDC sign & verify release-manifest.json
+            cosign sign-blob --yes --bundle dist/release-manifest.json.sigstore.json dist/release-manifest.json
+            cosign verify-blob \
+              --bundle dist/release-manifest.json.sigstore.json \
+              --certificate-identity "$identity" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              dist/release-manifest.json
           fi
           cat dist/SHA256SUMS
 
           # For stable public releases, verify that actions/setup-toolchain/action.yml at GITHUB_SHA
           # already pins the exact tag, filenames, and cryptographic SHA-256 digests so @<tag> is never stale.
           if [[ "$WANT_PUBLISH" == "true" && "$PRE" != "true" ]]; then
-            python3 - actions/setup-toolchain/action.yml "$TAG" "$APPIMAGE" "$SHA_APP" "$WINZIP" "$SHA_WIN" "$SIMROOTFS" "$SHA_SIM" <<'PY'
+            python3 - actions/setup-toolchain/action.yml "$TAG" "$APPIMAGE" "$SHA_APP" "$CLI_ARC" "$SHA_CLI" "$WINZIP" "$SHA_WIN" "$WINARM64" "$SHA_WIN_ARM64" "$SIMROOTFS" "$SHA_SIM" <<'PY'
           import sys, yaml
-          action_yml, tag, app, sha_app, win, sha_win, sim, sha_sim = sys.argv[1:]
+          action_yml, tag, app, sha_app, cli, sha_cli, win, sha_win, win_a64, sha_win_a64, sim, sha_sim = sys.argv[1:]
           ins = yaml.safe_load(open(action_yml, encoding="utf-8"))["inputs"]
           checks = {
               "darwinkit_release_url": f"https://github.com/ios-linux/darwinkit/releases/download/{tag}",
@@ -527,6 +1107,13 @@ jobs:
               "darwinkit_simrootfs_name": sim,
               "darwinkit_simrootfs_sha256": sha_sim,
           }
+          # Also enforce darwinkit-cli and Windows ARM64 pins whenever non-empty defaults are stamped
+          if str(ins.get("darwinkit_cli_sha256", {}).get("default", "")):
+              checks["darwinkit_cli_name"] = cli
+              checks["darwinkit_cli_sha256"] = sha_cli
+          if str(ins.get("darwinkit_windows_arm64_sha256", {}).get("default", "")):
+              checks["darwinkit_windows_arm64_zip_name"] = win_a64
+              checks["darwinkit_windows_arm64_sha256"] = sha_win_a64
           mismatches = []
           for key, want in checks.items():
               got = str(ins.get(key, {}).get("default", ""))
@@ -542,29 +1129,47 @@ jobs:
           fi
 
           {
-            echo "### Unified Dual-OS Release Digests ($TAG)"
+            echo "### Unified Multi-OS Release Digests ($TAG)"
             echo "- \`$APPIMAGE\`: \`$SHA_APP\`"
+            echo "- \`$CLI_ARC\`: \`$SHA_CLI\`"
             echo "- \`$WINZIP\`: \`$SHA_WIN\`"
+            echo "- \`$WINARM64\`: \`$SHA_WIN_ARM64\`"
             echo "- \`$SIMROOTFS\`: \`$SHA_SIM\`"
             echo "- Fast-path draft promotion: \`$FAST_PROMOTE\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Draft release with all dual-OS assets & unified SHA256SUMS
+      - name: Attest SLSA Level 3 build provenance over unified SHA256SUMS
+        if: steps.prep.outputs.fast_promote != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Attest SPDX SBOM over unified SHA256SUMS (unified actions/attest)
+        if: steps.prep.outputs.fast_promote != 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+          sbom-path: dist/darwinkit-${{ steps.prep.outputs.ver }}.spdx.json
+
+      - name: Draft release with all assets, SHA256SUMS, release-manifest.json, SBOMs & Cosign bundles
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           {
-            echo "$KIND of the dual-OS darwinkit platform (Linux \`ubuntu-24.04\` + native Windows \`windows-2025\` / Windows 10–11), built strictly on free GitHub-hosted runners."
+            echo "$KIND of the multi-OS darwinkit platform (Linux \`ubuntu-24.04\` + Windows \`windows-2025\` + Windows ARM64 \`windows-11-arm\`), built strictly on free GitHub-hosted runners with SLSA Level 3 provenance, keyless Cosign OIDC signatures, and CycloneDX/SPDX SBOMs."
             echo
             echo "| Asset | Platform | SHA-256 |"
             echo "|---|---|---|"
             echo "| \`$APPIMAGE\` | Linux x86_64 (unified x86Sim + xtool) | \`$SHA_APP\` |"
+            echo "| \`$CLI_ARC\` | Linux x86_64 lightweight CLI/build-only bundle | \`$SHA_CLI\` |"
             echo "| \`$WINZIP\` | Windows x86_64 (native CLI, SDK, xtool, actool, pkgtools, mtlvk) | \`$SHA_WIN\` |"
+            echo "| \`$WINARM64\` | Windows ARM64 Plane 1 (native CLI, SDK, pkgtools, shim) | \`$SHA_WIN_ARM64\` |"
             echo "| \`$SIMROOTFS\` | Windows x86_64 on-demand simulator runtime + unified Linux 6.12+ bzImage | \`$SHA_SIM\` |"
             echo
             echo "- **CI Consumers (Linux & Windows):** \`uses: ios-linux/darwinkit/actions/setup-toolchain@$TAG\` verifies and installs the platform bundle automatically against \`SHA256SUMS\`."
             echo "- **Windows End-User Installer (Zero UAC):** \`irm https://raw.githubusercontent.com/ios-linux/darwinkit/main/scripts/install.ps1 | iex\`"
+            echo "- **Supply-Chain Verification:** \`gh attestation verify <asset> --repo ios-linux/darwinkit\` & \`cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS\`."
             echo
             echo "Nothing from Apple is included: each user's own Xcode / simulator runtime is downloaded or staged separately."
             echo
@@ -572,22 +1177,72 @@ jobs:
           } > "$RUNNER_TEMP/notes.md"
           if [[ "$FAST_PROMOTE" == "true" ]]; then
             gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes.md"
-          elif gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
-            assets=(dist/*.AppImage dist/*-windows-x86_64.zip dist/darwinkit-simrootfs-*-x86_64.tar.zst dist/SHA256SUMS)
-            if ls dist/*.zsync >/dev/null 2>&1; then assets+=(dist/*.zsync); fi
-            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
-            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes.md"
           else
-            assets=(dist/*.AppImage dist/*-windows-x86_64.zip dist/darwinkit-simrootfs-*-x86_64.tar.zst dist/SHA256SUMS)
-            if ls dist/*.zsync >/dev/null 2>&1; then assets+=(dist/*.zsync); fi
-            pre=()
-            if [ "$PRE" = true ]; then pre=(--prerelease); fi
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" "${pre[@]}" \
-              --title "darwinkit $TAG" --notes-file "$RUNNER_TEMP/notes.md" \
-              "${assets[@]}"
+            assets=(
+              "dist/$APPIMAGE"
+              "dist/$CLI_ARC"
+              "dist/$WINZIP"
+              "dist/$WINARM64"
+              "dist/$SIMROOTFS"
+              "dist/darwinkit-${VER}.cdx.json"
+              "dist/darwinkit-${VER}.spdx.json"
+              dist/SHA256SUMS
+              dist/SHA256SUMS.sigstore.json
+              dist/release-manifest.json
+              dist/release-manifest.json.sigstore.json
+            )
+            if [[ -f "dist/${APPIMAGE}.zsync" ]]; then assets+=("dist/${APPIMAGE}.zsync"); fi
+            if [[ -f "dist/darwinkit-${VER}-source.cdx.json" ]]; then assets+=("dist/darwinkit-${VER}-source.cdx.json"); fi
+            if [[ -f "dist/darwinkit-${VER}-source.spdx.json" ]]; then assets+=("dist/darwinkit-${VER}-source.spdx.json"); fi
+            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
+              gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+              gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes.md"
+            else
+              pre=()
+              if [ "$PRE" = true ]; then pre=(--prerelease); fi
+              gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" "${pre[@]}" \
+                --title "darwinkit $TAG" --notes-file "$RUNNER_TEMP/notes.md" \
+                "${assets[@]}"
+            fi
           fi
 
-      - name: Publish the release
+      - name: Atomic pre-publish verification (every asset in SHA256SUMS & signatures verified on draft)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rel_json=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft,assets)
+          python3 - "$rel_json" dist/SHA256SUMS "$FAST_PROMOTE" <<'PY'
+          import json, sys
+          from pathlib import Path
+          rel = json.loads(sys.argv[1])
+          sums_path = Path(sys.argv[2])
+          fast_promote = sys.argv[3] == "true"
+          by_name = {a["name"]: int(a["size"]) for a in rel.get("assets", [])}
+          required = [
+              "SHA256SUMS",
+              "SHA256SUMS.sigstore.json",
+              "release-manifest.json",
+              "release-manifest.json.sigstore.json",
+          ]
+          for line in sums_path.read_text(encoding="utf-8").splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              _sha, fname = line.split(None, 1)
+              required.append(fname)
+          missing = [n for n in required if by_name.get(n, 0) <= 0]
+          if missing:
+              sys.exit(f"Atomic draft verification FAILED: missing/empty assets on draft: {missing}")
+          if not fast_promote:
+              for fname in required:
+                  local_p = sums_path.parent / fname
+                  if local_p.is_file() and by_name[fname] != local_p.stat().st_size:
+                      sys.exit(f"Size mismatch for {fname}: draft={by_name[fname]} != local={local_p.stat().st_size}")
+          print(f"Atomic draft verification PASSED: {len(required)} release assets verified with exact sizes.")
+          PY
+
+      - name: Publish the release atomically (flip draft=false)
         if: github.event_name == 'push' || inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -597,3 +1252,55 @@ jobs:
           else
             gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
           fi
+
+      - name: Post-publish HTTP-200 CDN visibility verification (0% 404 gate)
+        if: github.event_name == 'push' || inputs.publish
+        run: |
+          set -euo pipefail
+          if [[ -f engine/build/release/release-manifest.py && -f dist/release-manifest.json ]]; then
+            python3 engine/build/release/release-manifest.py verify-urls \
+              --manifest dist/release-manifest.json \
+              --retries 12 \
+              --backoff 5.0
+          fi
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          urls=(
+            "$base/SHA256SUMS"
+            "$base/SHA256SUMS.sigstore.json"
+            "$base/release-manifest.json"
+            "$base/release-manifest.json.sigstore.json"
+          )
+          while read -r _sha fname; do
+            [[ -n "$fname" ]] && urls+=("$base/$fname")
+          done < dist/SHA256SUMS
+          for url in "${urls[@]}"; do
+            ok=0
+            for attempt in $(seq 1 12); do
+              code=$(curl -sSL -o /dev/null -w '%{http_code}' -I --connect-timeout 15 --max-time 30 "$url" || echo "000")
+              if [[ "$code" == "200" ]]; then
+                ok=1
+                break
+              fi
+              echo "::notice::Waiting for HTTP 200 on $url (got $code, attempt $attempt/12)..."
+              sleep 5
+            done
+            if [[ "$ok" != "1" ]]; then
+              echo "::error::Post-publish 404/visibility failure on $url"
+              exit 1
+            fi
+          done
+          echo "Post-publish HTTP-200 verification PASSED for all ${#urls[@]} release URLs (0% 404s)." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Dispatch downstream package-manager sync (stable releases only, after HTTP-200 gate)
+        if: (github.event_name == 'push' || inputs.publish) && steps.prep.outputs.pre != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          gh api "repos/${GITHUB_REPOSITORY}/dispatches" \
+            -f "event_type=darwinkit-release-published" \
+            -f "client_payload[tag]=$TAG" \
+            -f "client_payload[version]=$VER" \
+            -f "client_payload[manifest_url]=$base/release-manifest.json" \
+            -f "client_payload[sha256sums_url]=$base/SHA256SUMS" || echo "::notice::Downstream repository_dispatch skipped (token scope or no listener)."

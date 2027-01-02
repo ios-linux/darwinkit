@@ -238,16 +238,36 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/kernel-out
-          key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
+          key: w4-kernel-6.12.28-v2-${{ hashFiles('engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh', 'engine/tools/win-kernel/config-*') }}
+          restore-keys: |
+            rel-kernel-6.12.28-v2-${{ hashFiles('engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh', 'engine/tools/win-kernel/config-*') }}
+            w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
       - id: rootfs-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/simrootfs-out
-          key: w4-simrootfs-1.2.6-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+          key: w5-simrootfs-1.2.6-v2-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh') }}
+          restore-keys: |
+            w4-simrootfs-1.2.6-v2-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh') }}
+            w4-simrootfs-1.2.6-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
       - name: Assemble darwinkit-simrootfs on cache miss
         if: steps.rootfs-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          if [[ -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.2.6-win-x86_64.tar.zst" ]]; then
+            echo "Reusing restored darwinkit-simrootfs from Wave W4 cache."
+            exit 0
+          fi
+          if [[ ! -f "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage" ]]; then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+              bc bison flex build-essential libelf-dev libssl-dev cpio xz-utils zstd curl >/dev/null
+            if [[ -f engine/tools/win-kernel/build-kernel.sh ]]; then
+              bash engine/tools/win-kernel/build-kernel.sh --arch x86_64 "${RUNNER_TEMP}/kernel-out"
+            else
+              bash engine/build/release/build-kernel.sh "${RUNNER_TEMP}/kernel-out"
+            fi
+          fi
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
             debootstrap squashfs-tools zstd curl python3 >/dev/null
@@ -262,11 +282,12 @@ jobs:
             "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage"
           rm -f "$appimage"
       - name: Save assembled darwinkit-simrootfs to cache
-        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        if: success() && steps.rootfs-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/simrootfs-out
-          key: w4-simrootfs-1.2.6-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+          key: w5-simrootfs-1.2.6-v2-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh') }}
       - name: Verify staged simrootfs
         run: |
           test -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.2.6-win-x86_64.tar.zst"
@@ -314,8 +335,10 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             engine\tools\launcher\target
-          key: win-rust-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
-          restore-keys: win-rust-cargo-
+          key: win-rust-cargo-w5-${{ hashFiles('engine/tools/launcher/Cargo.lock') }}
+          restore-keys: |
+            win-rust-cargo-w5-
+            win-rust-cargo-
 
       - name: Build x86sim.exe & verify Win32 desktop plumbing unit tests (GetExtendedTcpTable + audio)
         shell: pwsh

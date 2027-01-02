@@ -1,0 +1,309 @@
+# Wave R/T Free-Runner ARM64 Silicon Verification (`E16` a64diff, `E3` a64native, `E13` darwinkit-metalc):
+# Runs strictly on free GitHub-hosted `ubuntu-24.04-arm` (native ARM64 silicon) + `ubuntu-24.04` (x86_64 dynarmic).
+name: ARM64 Silicon Verification (E16 a64diff, E3 a64native, E13 metalc)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'engine/linux/arm64jit/**'
+      - 'engine/linux/a64native/**'
+      - 'engine/tools/a64diff/**'
+      - 'engine/tools/metalc/**'
+      - 'engine/external/dynarmic'
+      - '.github/workflows/arm64-silicon-verify.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'engine/linux/arm64jit/**'
+      - 'engine/linux/a64native/**'
+      - 'engine/tools/a64diff/**'
+      - 'engine/tools/metalc/**'
+      - 'engine/external/dynarmic'
+      - '.github/workflows/arm64-silicon-verify.yml'
+  schedule:
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      a64diff_blocks:
+        description: Number of randomized ARM64 instruction blocks for E16 differential fuzzing
+        type: string
+        default: '100000'
+      a64diff_seed:
+        description: Deterministic PRNG seed for E16 a64diff corpus
+        type: string
+        default: '42'
+
+concurrency:
+  group: arm64-silicon-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e16-a64diff-arm64-oracle:
+    name: E16 a64diff — Native ARM64 Silicon Oracle (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Verify native aarch64 silicon runner
+        run: |
+          set -euo pipefail
+          arch=$(uname -m)
+          echo "Runner arch: $arch ($(nproc) vCPU)"
+          [[ "$arch" == "aarch64" ]] || { echo "::error::Expected aarch64 silicon runner, got $arch"; exit 1; }
+
+      - name: Build & execute E16 a64diff oracle on native ARM64 silicon (<180s execution gate)
+        env:
+          BLOCKS: ${{ inputs.a64diff_blocks || '100000' }}
+          SEED: ${{ inputs.a64diff_seed || '42' }}
+        run: |
+          set -euo pipefail
+          [[ "$BLOCKS" =~ ^[0-9]+$ ]] || { echo "::error::a64diff_blocks must be an integer"; exit 1; }
+          [[ "$SEED" =~ ^[0-9]+$ ]] || { echo "::error::a64diff_seed must be an integer"; exit 1; }
+          out_dir="$RUNNER_TEMP/a64diff-oracle"
+          mkdir -p "$out_dir"
+
+          if [[ ! -f engine/tools/a64diff/CMakeLists.txt ]]; then
+            echo "::notice::engine/tools/a64diff/CMakeLists.txt not yet present on this branch (merged from M5)."
+            printf '{"status":"not_present","arch":"aarch64"}\n' > "$out_dir/oracle-meta.json"
+            exit 0
+          fi
+
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
+          bdir="$RUNNER_TEMP/a64diff-build"
+          cmake -S engine/tools/a64diff -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++
+          ninja -C "$bdir" -j"$(nproc)"
+          ctest --test-dir "$bdir" --output-on-failure
+
+          bin="$bdir/a64diff"
+          test -x "$bin"
+          # Time ONLY actual a64diff execution (after apt-get, cmake, ninja & ctest)
+          t0=$(date +%s)
+          "$bin" record --count "$BLOCKS" --seed "$SEED" --out "$out_dir/oracle.bin" | tee "$out_dir/oracle.log"
+          elapsed=$(( $(date +%s) - t0 ))
+          echo "E16 ARM64 silicon oracle recorded ${BLOCKS} blocks in ${elapsed}s (execution gate < 180s)." | tee -a "$GITHUB_STEP_SUMMARY"
+          if (( elapsed >= 180 )); then
+            echo "::error::E16 a64diff ARM64 oracle exceeded 180s execution gate (${elapsed}s)"
+            exit 1
+          fi
+          test -s "$out_dir/oracle.bin"
+          printf '{"status":"ok","arch":"aarch64","blocks":%s,"seed":%s,"elapsed_s":%s}\n' \
+            "$BLOCKS" "$SEED" "$elapsed" > "$out_dir/oracle-meta.json"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e16-a64diff-arm64-oracle
+          path: ${{ runner.temp }}/a64diff-oracle
+          if-no-files-found: error
+          retention-days: 7
+
+  e16-a64diff-x86-dynarmic:
+    name: E16 a64diff — x86_64 dynarmic Differential Comparison (ubuntu-24.04)
+    needs: [e16-a64diff-arm64-oracle]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: e16-a64diff-arm64-oracle
+          path: ${{ runner.temp }}/a64diff-oracle
+
+      - name: Build a64diff with dynarmic & verify ARM64 silicon trace (<180s execution gate, 0 mismatches)
+        env:
+          BLOCKS: ${{ inputs.a64diff_blocks || '100000' }}
+          SEED: ${{ inputs.a64diff_seed || '42' }}
+        run: |
+          set -euo pipefail
+          oracle_dir="$RUNNER_TEMP/a64diff-oracle"
+          if [[ ! -f engine/tools/a64diff/CMakeLists.txt ]]; then
+            echo "::notice::engine/tools/a64diff/CMakeLists.txt not yet present on this branch (merged from M5)."
+            exit 0
+          fi
+
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync
+          # submodules.sh cd's into engine/, so submodule path is relative to engine/
+          engine/build/submodules.sh --depth 1 --jobs 8 external/dynarmic
+
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
+          bdir="$RUNNER_TEMP/a64diff-x86-build"
+          cmake -S engine/tools/a64diff -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DA64DIFF_WITH_DYNARMIC=ON
+          grep -q '^A64DIFF_WITH_DYNARMIC:BOOL=ON$' "$bdir/CMakeCache.txt" \
+            || { echo "::error::CMakeCache.txt did not enable A64DIFF_WITH_DYNARMIC=ON"; exit 1; }
+          ninja -C "$bdir" -j"$(nproc)"
+          ctest --test-dir "$bdir" --output-on-failure
+
+          bin="$bdir/a64diff"
+          test -x "$bin"
+          test -s "$oracle_dir/oracle.bin"
+          out_dir="$RUNNER_TEMP/a64diff-report"
+          mkdir -p "$out_dir"
+          # Time ONLY actual differential verification (after apt-get, submodules, cmake, ninja & ctest)
+          t0=$(date +%s)
+          "$bin" verify --trace "$oracle_dir/oracle.bin" --require-dynarmic --nan-mode canonical --out "$out_dir/diff-report-canonical.json" \
+            | tee "$out_dir/a64diff-canonical.log"
+          "$bin" verify --trace "$oracle_dir/oracle.bin" --require-dynarmic --nan-mode strict --out "$out_dir/diff-report-strict.json" \
+            | tee "$out_dir/a64diff-strict.log"
+          elapsed=$(( $(date +%s) - t0 ))
+          echo "E16 x86_64 dynarmic verified ${BLOCKS} silicon blocks (canonical + strict NaN, --require-dynarmic) in ${elapsed}s (execution gate < 180s, 0 mismatches)." | tee -a "$GITHUB_STEP_SUMMARY"
+          if (( elapsed >= 180 )); then
+            echo "::error::E16 a64diff x86_64 verification exceeded 180s execution gate (${elapsed}s)"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: e16-a64diff-report
+          path: ${{ runner.temp }}/a64diff-report
+          if-no-files-found: warn
+          retention-days: 14
+
+  e3-a64native-micro-runner:
+    name: E3 a64native — Zero-JIT ARM64 Micro-Runner Benchmark (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build, CTest & benchmark E3 a64native micro-runner (SUD <3us, native loop >=5x)
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == "aarch64" ]] || { echo "::error::Expected aarch64 runner"; exit 1; }
+          out_dir="$RUNNER_TEMP/a64native-e3"
+          mkdir -p "$out_dir"
+          if [[ ! -f engine/linux/a64native/CMakeLists.txt ]]; then
+            echo "::notice::engine/linux/a64native/CMakeLists.txt not yet present on this branch (merged from M5)."
+            printf '{"status":"not_present","arch":"aarch64"}\n' > "$out_dir/e3-summary.json"
+            exit 0
+          fi
+
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
+          bdir="$RUNNER_TEMP/a64native-build"
+          cmake -S engine/linux/a64native -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          ninja -C "$bdir" -j"$(nproc)"
+          ctest --test-dir "$bdir" --output-on-failure
+
+          bench="$bdir/a64native_microbench"
+          test -x "$bench"
+          "$bench" --json --out "$out_dir/e3-summary.json" | tee "$out_dir/e3-stdout.json"
+          if [[ ! -s "$out_dir/e3-summary.json" && -s "$out_dir/e3-stdout.json" ]]; then
+            cp "$out_dir/e3-stdout.json" "$out_dir/e3-summary.json"
+          fi
+          test -s "$out_dir/e3-summary.json"
+          # Strictly enforce E3 ARM64 performance & correctness gates (microbench exits 0 even if perf gates fail!)
+          python3 - "$out_dir/e3-summary.json" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, sys
+          d = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print("## E3 a64native ARM64 Micro-Runner Gate\n")
+          print(f"- Summary: `{json.dumps(d)}`")
+          failures = []
+          if d.get("checksum_match") is not True:
+              failures.append(f"checksum_match={d.get('checksum_match')!r} != True")
+          if d.get("speedup_gate_ge_5x") is not True:
+              failures.append(f"speedup_gate_ge_5x={d.get('speedup_gate_ge_5x')!r} (speedup_x={d.get('speedup_x')})")
+          if d.get("sud_supported") is not True:
+              failures.append(f"sud_supported={d.get('sud_supported')!r} != True on ubuntu-24.04-arm")
+          if d.get("sud_correct") is not True:
+              failures.append(f"sud_correct={d.get('sud_correct')!r} != True")
+          if d.get("sud_gate_lt_3us") is not True:
+              failures.append(f"sud_gate_lt_3us={d.get('sud_gate_lt_3us')!r} (sud_median_us={d.get('sud_median_us')})")
+          if failures:
+              sys.exit("E3 a64native gate FAILED: " + "; ".join(failures))
+          print("E3 a64native ARM64 gates PASSED (checksum_match, speedup >= 5x, SUD supported/correct/< 3us).")
+          PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e3-a64native-results
+          path: ${{ runner.temp }}/a64native-e3
+          if-no-files-found: warn
+          retention-days: 14
+
+  e13-metalc-arm64-native:
+    name: E13 darwinkit-metalc — Native Linux ARM64 Build, Test & <=100ms Shader Compile (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/tools/metalc/target
+          key: arm64-metalc-e13-${{ hashFiles('engine/tools/metalc/Cargo.*') }}
+          restore-keys: |
+            arm64-metalc-e13-
+
+      - name: Build, test & compile Tier-1 MTLB+DKSV shader natively on ubuntu-24.04-arm (<=100ms/shader, 0 Darling)
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == "aarch64" ]] || { echo "::error::Expected aarch64 runner"; exit 1; }
+          if [[ ! -f engine/tools/metalc/Cargo.toml ]]; then
+            echo "::notice::engine/tools/metalc/Cargo.toml not yet present on this branch (merged from M6)."
+            exit 0
+          fi
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cargo test --manifest-path engine/tools/metalc/Cargo.toml -- --nocapture
+          cargo build --release --manifest-path engine/tools/metalc/Cargo.toml
+          metalc_bin="engine/tools/metalc/target/release/darwinkit-metalc"
+          test -x "$metalc_bin"
+          "$metalc_bin" --version
+
+          # Compile a real Tier-1 vertex+fragment .metal shader natively and verify <=100ms & valid MTLB+DKSV output
+          cat > "$RUNNER_TEMP/e13_sample.metal" <<'MSL'
+          #include <metal_stdlib>
+          using namespace metal;
+          vertex float4 vs_main(uint vid [[vertex_id]]) {
+              return float4(0.0, 0.0, 0.0, 1.0);
+          }
+          fragment float4 fs_main() {
+              return float4(1.0, 0.5, 0.25, 1.0);
+          }
+          MSL
+          python3 - "$metalc_bin" "$RUNNER_TEMP/e13_sample.metal" "$RUNNER_TEMP/e13_sample.metallib" <<'PY'
+          import json, subprocess, sys, time
+          from pathlib import Path
+          bin_p, src_p, out_p = sys.argv[1:]
+          t0 = time.perf_counter()
+          subprocess.run([bin_p, "compile", src_p, "-o", out_p], check=True)
+          elapsed_ms = (time.perf_counter() - t0) * 1000.0
+          raw = Path(out_p).read_bytes()
+          assert raw[:4] == b"MTLB", f"Expected MTLB magic, got {raw[:4]!r}"
+          assert b"DKSV" in raw, "Expected DKSV SPIR-V payload inside MTLB"
+          insp = subprocess.run([bin_p, "inspect", out_p, "--json"], check=True, capture_output=True, text=True)
+          meta = json.loads(insp.stdout)
+          print(f"E13 ARM64 metalc compile: {elapsed_ms:.2f} ms, bytes={len(raw)}, inspect={meta}")
+          assert elapsed_ms <= 100.0, f"E13 latency gate exceeded: {elapsed_ms:.2f} ms > 100.0 ms"
+          PY
+          echo "E13 darwinkit-metalc native ARM64 verification PASSED (<=100ms, valid MTLB+DKSV, 0 Darling)." | tee -a "$GITHUB_STEP_SUMMARY"
