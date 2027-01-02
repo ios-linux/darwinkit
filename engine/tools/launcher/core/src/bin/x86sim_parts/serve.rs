@@ -21,7 +21,9 @@ Serves every phone to a browser: a dashboard (live thumbnails, start / stop, sha
   --cf-access-team TEAM --cf-access-aud AUD --cf-access-email ME@...
                 the owner signs in through Cloudflare Access in front of a named tunnel (no token needed)
   --bg          run in the background (stop with `x86sim serve stop`)
-Anything not from this machine's own browser needs the token in the link; view links (--view in `link`) only watch.
+All local and remote clients authenticate with a token (the printed `?t=` link sets an HttpOnly session cookie for the
+browser, CLI tools send `Authorization: Bearer` from the 0600 runtime state file; Tailscale Serve / Cloudflare Access
+can sign in the owner unless `--require-token` is set); view links (--view in `link`) only watch.
 MCP for AI agents elsewhere is at <address>/mcp (Streamable HTTP) with `Authorization: Bearer <token>`: the main control
 token or an agent link's (`link --agent`, revocable, at most 30 days), which act on this machine as you do; or a
 devices-only agent link's (`link --agent --devices [--phone NAME]`): the device tools only. MCP clients that sign in
@@ -321,7 +323,10 @@ fn run(opts: Options, phone: Option<String>, open: bool) {
     opts.listen = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
     let tunnels = std::mem::take(&mut opts.tunnels);
     let srv = share::server::Server::new(opts, port);
-    srv.write_state();
+    if let Err(e) = srv.write_state() {
+        eprintln!("x86sim serve: failed to write runtime state: {e}");
+        std::process::exit(1);
+    }
     unsafe {
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
@@ -339,7 +344,9 @@ fn run(opts: Options, phone: Option<String>, open: bool) {
     for k in tunnels {
         srv.add_tunnel(k);
     }
-    srv.write_state();
+    if let Err(e) = srv.write_state() {
+        eprintln!("x86sim serve: failed to update runtime state: {e}");
+    }
     let st = srv.state();
     // SAFETY: plain libc call
     let to_file = unsafe { libc::isatty(1) } == 0;
@@ -357,7 +364,9 @@ fn run(opts: Options, phone: Option<String>, open: bool) {
         n += 1;
         // the state file is how the other tools find us: put it back if something removed it
         if n.is_multiple_of(25) && share::status().is_none() {
-            srv.write_state();
+            if let Err(e) = srv.write_state() {
+                eprintln!("x86sim serve: failed to restore runtime state: {e}");
+            }
         }
         if let Some(e) = st.expires {
             if share::now_s() >= e {

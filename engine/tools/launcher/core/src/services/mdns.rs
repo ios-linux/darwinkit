@@ -16,11 +16,11 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -54,6 +54,7 @@ const LOOPBACK_IFINDEX: u32 = 1; // Linux lo
 const PRIMARY_TXT_REG_INDEX: u32 = 0xffff_ffff;
 const CONN_QUEUE_CAP: usize = 256;
 const BROKER_MAX_LINE: usize = 65_536;
+const MAX_BROKER_PEERS: usize = 64;
 
 /// enumeration_reply_op (64) .. addrinfo_reply_op (72)
 fn reply_op(op: u32) -> u32 {
@@ -1581,18 +1582,49 @@ struct BrokerState {
     regs: HashMap<(String, u64), BrokerReg>,
 }
 
+/// RAII slot bounding concurrent broker peer threads against FD/thread exhaustion.
+struct BrokerPeerSlot(Arc<AtomicUsize>);
+
+impl BrokerPeerSlot {
+    fn try_acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+        let mut cur = active.load(Ordering::Relaxed);
+        loop {
+            if cur >= MAX_BROKER_PEERS {
+                return None;
+            }
+            match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => return Some(Self(active.clone())),
+                Err(next) => cur = next,
+            }
+        }
+    }
+}
+
+impl Drop for BrokerPeerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Starts a broker on an already-bound `TcpListener` (used by `run_broker` and unit tests).
 pub fn serve_broker(listener: TcpListener, token: Option<String>) -> std::io::Result<()> {
     let state = Arc::new(Mutex::new(BrokerState::default()));
     let next_conn = Arc::new(AtomicU64::new(1));
+    let active_peers = Arc::new(AtomicUsize::new(0));
     let token = Arc::new(token);
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { continue };
+        let Some(slot) = BrokerPeerSlot::try_acquire(&active_peers) else {
+            continue;
+        };
         let _ = stream.set_nodelay(true);
         let state = state.clone();
         let token = token.clone();
         let conn_id = next_conn.fetch_add(1, Ordering::Relaxed);
-        std::thread::spawn(move || handle_broker_peer(conn_id, stream, state, token));
+        std::thread::spawn(move || {
+            let _slot = slot;
+            handle_broker_peer(conn_id, stream, state, token);
+        });
     }
     Ok(())
 }
@@ -1746,18 +1778,61 @@ pub fn run_broker(listen_addr: &str, token: Option<String>) -> std::io::Result<(
     serve_broker(listener, token)
 }
 
-/// `x86sim ctl mdnsresponder PATH`: serves until killed
-pub fn run(path: &Path) -> std::io::Result<()> {
-    let ifindex = default_ifindex();
+fn peer_uid_ok(c: &UnixStream) -> bool {
+    let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: cred and len are valid out-parameters for SO_PEERCRED
+    let r = unsafe {
+        libc::getsockopt(
+            c.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    r == 0 && len as usize == std::mem::size_of::<libc::ucred>() && cred.uid == unsafe { libc::geteuid() }
+}
+
+fn ensure_private_socket_dir(d: &Path) -> std::io::Result<()> {
+    if let Err(e) = std::fs::symlink_metadata(d) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+        } else {
+            return Err(e);
+        }
+    }
+    let m = std::fs::symlink_metadata(d)?;
+    let uid = unsafe { libc::geteuid() };
+    if !m.file_type().is_dir() || m.file_type().is_symlink() || m.uid() != uid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("unsafe socket directory {}", d.display()),
+        ));
+    }
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn bind_mdns_socket(path: &Path) -> std::io::Result<UnixListener> {
+    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        ensure_private_socket_dir(d)?;
+    }
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(d)?;
-    }
     let l = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(l)
+}
+
+/// `x86sim ctl mdnsresponder PATH`: serves until killed
+pub fn run(path: &Path) -> std::io::Result<()> {
+    let ifindex = default_ifindex();
+    let l = bind_mdns_socket(path)?;
     let srv = Server::new(ifindex, BrokerConfig::from_env());
     if let Some(types) = wire::WireTypes::from_env() {
         wire::start(&srv, types);
@@ -1765,6 +1840,9 @@ pub fn run(path: &Path) -> std::io::Result<()> {
     debug!("listening on {} default interface {ifindex}", path.display());
     for c in l.incoming() {
         let Ok(c) = c else { continue };
+        if !peer_uid_ok(&c) {
+            continue;
+        }
         let Ok(w) = c.try_clone() else { continue };
         let conn = Conn::new(srv.next.fetch_add(1, Ordering::SeqCst), w);
         let mut sess = Session { srv: srv.clone(), conn, shared: false };
@@ -2254,5 +2332,31 @@ mod tests {
         do_query(&srv, &conn_h, ctx_h, F_TIMEOUT | F_RETURN_INTERMEDIATES, 0, (host, T_TXT, 1), true);
         let (hop, hflags, hifindex, herr, _hbody) = read_reply(&mut hr);
         assert_eq!((hop, hflags, hifindex, herr), (reply_op(QUERY), 0, 2, ERR_NOSUCHRECORD));
+    }
+
+    #[test]
+    fn mdns_socket_uses_private_0600_mode_and_bounds_broker_peers() {
+        let dir = std::env::temp_dir().join(format!("x86sim-mdns-sock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sock = dir.join("mDNSResponder");
+        let _l = bind_mdns_socket(&sock).unwrap();
+        assert_eq!(std::fs::symlink_metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::symlink_metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
+        let (a, _b) = UnixStream::pair().unwrap();
+        assert!(peer_uid_ok(&a));
+        let link = std::env::temp_dir().join(format!("x86sim-mdns-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(bind_mdns_socket(&link.join("mDNSResponder")).is_err());
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let slots: Vec<_> = (0..MAX_BROKER_PEERS).map(|_| BrokerPeerSlot::try_acquire(&active).unwrap()).collect();
+        assert!(BrokerPeerSlot::try_acquire(&active).is_none());
+        drop(slots);
+        assert!(BrokerPeerSlot::try_acquire(&active).is_some());
     }
 }

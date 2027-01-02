@@ -6,7 +6,8 @@
 //! lldb connects with `process connect --plugin gdb-remote unix-connect://<socket>`.
 //!
 //! The MCP server's session (--start / --cmd / --stop) is a background process that drives lldb-dap (the Debug
-//! Adapter Protocol: JSON over stdio) and answers one command per connection on <device>/data/tmp/x86sim-lldb.sock.
+//! Adapter Protocol: JSON over stdio) and answers one command per connection on a host-only 0700 socket under
+//! `rundir::run_dir()/x86sim-lldb/`.
 use crate::macho;
 use crate::profile::linux_pid;
 use crate::simctl::{self as sc, Dev};
@@ -14,7 +15,7 @@ use crate::swiftlldb::{self, SwiftLldb};
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -22,6 +23,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const SYSTEM_LLDB: &str = "/usr/bin/lldb";
+const MAX_DAP_FRAME: usize = 16 * 1024 * 1024;
+const MAX_DAP_HEADERS: usize = 64;
+const MAX_DAP_HEADER_LINE: u64 = 4096;
+const MAX_SESSION_LINE: u64 = 64 * 1024;
 
 // ---- the process and its stub ---------------------------------------------------------------------------------------
 
@@ -107,6 +112,52 @@ fn macho_platform(exe: &Path) -> &'static str {
     }
 }
 
+/// Rejects control characters, path separators, quotes, and LLDB command metacharacters in `CFBundleExecutable`.
+fn validate_executable_name(name: &str) -> Result<&str> {
+    anyhow::ensure!(!name.is_empty() && name != "." && name != "..", "invalid CFBundleExecutable {name:?}");
+    anyhow::ensure!(
+        !name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | '"' | '\'' | ';' | '`' | '$')),
+        "unsafe character in CFBundleExecutable {name:?}"
+    );
+    Ok(name)
+}
+
+/// Validates a host path before embedding it into an LLDB attach command string.
+fn validate_lldb_path<'a>(label: &str, p: &'a Path, allow_spaces: bool) -> Result<&'a str> {
+    let s = p.to_str().ok_or_else(|| anyhow!("non-UTF-8 {label} path"))?;
+    anyhow::ensure!(!s.is_empty(), "empty {label} path");
+    anyhow::ensure!(
+        !s.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '"' | '\'' | '\\' | ';' | '`' | '$')
+                || (!allow_spaces && c.is_whitespace())
+        }),
+        "unsafe character in {label} path {s:?}"
+    );
+    Ok(s)
+}
+
+/// Builds the LLDB attachCommands list after validating every interpolated path against command injection.
+fn build_setup_commands(plat: &str, sdk: Option<&Path>, exe: Option<&Path>, syms: Option<&Path>, sock: &Path) -> Result<Vec<String>> {
+    anyhow::ensure!(matches!(plat, "ios" | "tvos" | "watchos" | "xros"), "unsupported platform {plat:?}");
+    let mut setup = vec!["settings set target.load-script-from-symbol-file false".to_string(), "platform select remote-ios".into()];
+    if let Some(sdk) = sdk {
+        let s = validate_lldb_path("SDK", sdk, true)?;
+        setup.push(format!("settings set -g target.sdk-path \"{s}\""));
+    }
+    if let Some(e) = exe {
+        let es = validate_lldb_path("executable", e, true)?;
+        setup.push(format!("target create --arch arm64-apple-{plat}-simulator \"{es}\""));
+        if let Some(sym) = syms {
+            let ss = validate_lldb_path("symbols", sym, true)?;
+            setup.push(format!("target symbols add \"{ss}\""));
+        }
+    }
+    let socks = validate_lldb_path("debug socket", sock, false)?;
+    setup.push(format!("process connect --plugin gdb-remote unix-connect://{socks}"));
+    Ok(setup)
+}
+
 /// (Darwin pid, executable's Linux path) of a bundle id or pid; launches stopped or waits as asked
 fn resolve(dev: &Dev, udid: &str, target: &str, launch: bool, wait: bool) -> Result<(i32, Option<PathBuf>)> {
     if let Ok(gpid) = target.parse::<i32>() {
@@ -114,7 +165,8 @@ fn resolve(dev: &Dev, udid: &str, target: &str, launch: bool, wait: bool) -> Res
         return Ok((gpid, exe));
     }
     let app = sc::app_info(dev, target)?;
-    let exe = Path::new(&crate::appstate::linux_path(app["Path"].as_str().unwrap_or_default())).join(app["CFBundleExecutable"].as_str().unwrap_or_default());
+    let exe_name = validate_executable_name(app["CFBundleExecutable"].as_str().unwrap_or_default())?;
+    let exe = Path::new(&crate::appstate::linux_path(app["Path"].as_str().unwrap_or_default())).join(exe_name);
     if launch {
         // the stub parks the main thread before dyld_sim runs (X86SIM_A64_DEBUG=wait) until the debugger continues
         let mut l = sc::Launch { bundle: target.into(), terminate: true, ..Default::default() };
@@ -245,38 +297,150 @@ pub fn prepare(dev: &Dev, r: &Request, ll: &Lldb) -> Result<Attach> {
     let exe = exe.filter(|e| e.exists());
     let syms = find_symbols(exe.as_deref(), r.symbols);
     let plat = exe.as_deref().map_or("ios", macho_platform);
-    let mut setup = vec!["settings set target.load-script-from-symbol-file false".to_string(), "platform select remote-ios".into()];
-    if ll.swift.as_ref().is_some_and(|s| s.resource_dir.is_some()) {
+    let sdk = if ll.swift.as_ref().is_some_and(|s| s.resource_dir.is_some()) {
         // po / expression compile against the SDK the app was built with: another copy would define every shim twice.
         // Global (-g): lldb-dap selects a target of its own first, and new targets copy the global value
         let files: Vec<&Path> = syms.iter().chain(exe.iter()).map(|p| p.as_path()).collect();
-        if let Some(sdk) = recorded_sdk(&files).or_else(|| swiftlldb::sim_sdk(plat)) {
-            setup.push(format!("settings set -g target.sdk-path \"{}\"", sdk.display()));
-        }
-    }
-    if let Some(e) = &exe {
-        setup.push(format!("target create --arch arm64-apple-{plat}-simulator \"{}\"", e.display()));
-        if let Some(s) = &syms {
-            setup.push(format!("target symbols add \"{}\"", s.display()));
-        }
-    }
-    setup.push(format!("process connect --plugin gdb-remote unix-connect://{}", sock.display()));
+        recorded_sdk(&files)
+            .filter(|p| validate_lldb_path("SDK", p, true).is_ok())
+            .or_else(|| swiftlldb::sim_sdk(plat))
+    } else {
+        None
+    };
+    let setup = build_setup_commands(plat, sdk.as_deref(), exe.as_deref(), syms.as_deref(), &sock)?;
     Ok(Attach { gpid, exe, sock, setup })
 }
 
 // ---- the session (lldb-dap) ----------------------------------------------------------------------------------------
 
+fn session_dir() -> PathBuf {
+    crate::rundir::run_dir().join("x86sim-lldb")
+}
+
+fn ensure_private_dir(d: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(d) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            if let Some(p) = d.parent() {
+                let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p);
+            }
+            if let Err(e2) = std::fs::DirBuilder::new().mode(0o700).create(d) {
+                if e2.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(e2).with_context(|| d.display().to_string());
+                }
+            }
+        }
+    }
+    let m = std::fs::symlink_metadata(d).with_context(|| d.display().to_string())?;
+    let uid = unsafe { libc::geteuid() };
+    anyhow::ensure!(m.file_type().is_dir() && !m.file_type().is_symlink() && m.uid() == uid, "unsafe runtime dir {}", d.display());
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).with_context(|| d.display().to_string())?;
+    }
+    Ok(())
+}
+
+fn session_key(dev: &Dev) -> String {
+    use sha2::Digest;
+    use std::os::unix::ffi::OsStrExt;
+    let canon = std::fs::canonicalize(&dev.dir).unwrap_or_else(|_| dev.dir.clone());
+    let h = sha2::Sha256::digest(canon.as_os_str().as_bytes());
+    crate::hex(&h[..8])
+}
+
 pub fn session_sock(dev: &Dev) -> PathBuf {
-    dev.data().join("tmp/x86sim-lldb.sock")
+    session_dir().join(format!("{}.sock", session_key(dev)))
 }
 
 fn pidfile(dev: &Dev) -> PathBuf {
-    PathBuf::from(format!("{}.pid", session_sock(dev).display()))
+    session_dir().join(format!("{}.pid", session_key(dev)))
+}
+
+fn logfile(dev: &Dev) -> PathBuf {
+    session_dir().join(format!("{}.log", session_key(dev)))
+}
+
+fn peer_cred(c: &UnixStream) -> Option<libc::ucred> {
+    use std::os::unix::io::AsRawFd;
+    let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: cred and len are valid out-parameters for SO_PEERCRED
+    let r = unsafe {
+        libc::getsockopt(
+            c.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    (r == 0 && len as usize == std::mem::size_of::<libc::ucred>()).then_some(cred)
+}
+
+fn same_host_ns(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    for ns in ["pid", "mnt", "user"] {
+        let Ok(mine) = std::fs::read_link(format!("/proc/self/ns/{ns}")) else {
+            return false;
+        };
+        let Ok(theirs) = std::fs::read_link(format!("/proc/{pid}/ns/{ns}")) else {
+            return false;
+        };
+        if mine != theirs {
+            return false;
+        }
+    }
+    true
+}
+
+/// Verifies the connecting Unix peer has our effective UID and lives in the host namespaces (not a Darling guest).
+fn peer_allowed(c: &UnixStream) -> bool {
+    let Some(cred) = peer_cred(c) else { return false };
+    cred.uid == unsafe { libc::geteuid() } && same_host_ns(cred.pid)
+}
+
+fn bind_session_socket(path: &Path) -> Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(parent) = path.parent() {
+        ensure_private_dir(parent)?;
+    }
+    let _ = std::fs::remove_file(path);
+    let ls = UnixListener::bind(path).with_context(|| path.display().to_string())?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).with_context(|| path.display().to_string())?;
+    Ok(ls)
+}
+
+fn read_session_line(r: impl Read) -> Result<String> {
+    let mut line = String::new();
+    let mut br = BufReader::new(r.take(MAX_SESSION_LINE + 1));
+    br.read_line(&mut line).context("reading debug session command")?;
+    anyhow::ensure!(line.len() as u64 <= MAX_SESSION_LINE, "debug session command exceeds {MAX_SESSION_LINE} bytes");
+    Ok(line)
 }
 
 pub fn session_alive(dev: &Dev) -> bool {
     let pid = std::fs::read_to_string(pidfile(dev)).ok().and_then(|s| s.trim().parse::<i32>().ok());
     pid.is_some_and(|p| unsafe { libc::kill(p, 0) } == 0) && session_sock(dev).exists()
+}
+
+fn open_private_file(path: &Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        std::fs::remove_file(path).with_context(|| path.display().to_string())?;
+    }
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .with_context(|| path.display().to_string())?;
+    anyhow::ensure!(f.metadata()?.is_file(), "unsafe non-regular file {}", path.display());
+    f.set_permissions(std::fs::Permissions::from_mode(0o600)).with_context(|| path.display().to_string())?;
+    Ok(f)
 }
 
 /// Starts the background session (`x86sim ctl debug --serve-session`): its first answer (setup, state, threads)
@@ -285,15 +449,19 @@ pub fn start(dev: &Dev, a: &Attach, ll: &Lldb, extra: &[String]) -> Result<Value
         return Err(anyhow!("a debug session is already running on this device (x86sim debug --stop)"));
     }
     let dap = ll.dap.as_ref().ok_or_else(|| anyhow!("no lldb-dap next to {} (the session needs it)", ll.lldb.display()))?;
-    let log = dev.data().join("tmp/x86sim-lldb.log");
-    let logf = std::fs::File::create(&log).with_context(|| log.display().to_string())?;
+    ensure_private_dir(&session_dir())?;
+    let log = logfile(dev);
+    let logf = open_private_file(&log)?;
     let cfg = json!({"dap": dap, "setup": a.setup, "extra": extra, "device": dev.dir});
     let mut c = ll.command(&crate::aot::bin());
     c.args(["ctl", "debug", "--serve-session", &cfg.to_string()]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(logf);
     // its own session: it outlives this command (and an MCP call's process group)
     unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || (libc::setsid() >= 0).then_some(()).ok_or_else(std::io::Error::last_os_error)) };
     let mut child = c.spawn().context("starting the session")?;
-    let _ = std::fs::write(pidfile(dev), child.id().to_string());
+    let pf = pidfile(dev);
+    if let Ok(mut f) = open_private_file(&pf) {
+        let _ = f.write_all(child.id().to_string().as_bytes());
+    }
     let mut line = String::new();
     let _ = BufReader::new(child.stdout.take().unwrap()).read_line(&mut line);
     let mut v: Value = serde_json::from_str(line.trim()).map_err(|_| anyhow!("the lldb session ended at once (see {})", log.display()))?;
@@ -429,23 +597,30 @@ impl Dap {
     }
 }
 
-/// One DAP message (Content-Length framed JSON)
+/// One DAP message (Content-Length framed JSON), bounded against memory DoS
 fn read_frame(r: &mut impl BufRead) -> Option<Value> {
     let mut len = None;
-    loop {
+    let mut saw_end = false;
+    for _ in 0..MAX_DAP_HEADERS {
         let mut h = String::new();
-        if r.read_line(&mut h).ok()? == 0 {
+        let n = (&mut *r).take(MAX_DAP_HEADER_LINE + 1).read_line(&mut h).ok()?;
+        if n == 0 || h.len() as u64 > MAX_DAP_HEADER_LINE {
             return None;
         }
         let h = h.trim_end();
         if h.is_empty() {
+            saw_end = true;
             break;
         }
         if let Some((_, v)) = h.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")) {
             len = v.trim().parse::<usize>().ok();
         }
     }
-    let mut b = vec![0; len?];
+    if !saw_end {
+        return None;
+    }
+    let len = len.filter(|&l| l <= MAX_DAP_FRAME)?;
+    let mut b = vec![0; len];
     r.read_exact(&mut b).ok()?;
     serde_json::from_slice(&b).ok()
 }
@@ -519,11 +694,16 @@ pub fn serve(cfg: &Value) -> Result<()> {
         unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&null), 1) };
     }
     let path = session_sock(&dev);
-    let _ = std::fs::remove_file(&path);
-    let ls = UnixListener::bind(&path).with_context(|| path.display().to_string())?;
+    let ls = bind_session_socket(&path)?;
     for c in ls.incoming().flatten() {
-        let mut line = String::new();
-        let _ = BufReader::new(&c).read_line(&mut line);
+        if !peer_allowed(&c) {
+            let _ = writeln!(&c, "{}", json!({"ok": false, "error": "unauthorized peer"}));
+            continue;
+        }
+        let Ok(line) = read_session_line(&c) else {
+            let _ = writeln!(&c, "{}", json!({"ok": false, "error": "command too large"}));
+            continue;
+        };
         let req: Value = serde_json::from_str(&line).unwrap_or_else(|_| json!({}));
         let cmd = req["cmd"].as_str().unwrap_or_default();
         let (ans, stop) = match cmd {
@@ -575,5 +755,79 @@ mod tests {
         std::fs::write(&f, format!("junk\0Simulator\0-sdk\0{}\0more", sdk.display())).unwrap();
         assert_eq!(recorded_sdk(&[&f]), Some(sdk));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn session_socket_lives_in_host_rundir_with_strict_perms_and_peercred() {
+        use std::os::unix::fs::PermissionsExt;
+        let dev = Dev::new(std::env::temp_dir().join(format!("dbg-dev-{}", std::process::id())));
+        let sock = session_sock(&dev);
+        assert!(!sock.starts_with(dev.data().join("tmp")), "socket must not live in guest-writable data/tmp: {}", sock.display());
+        assert!(sock.starts_with(crate::rundir::run_dir()), "socket must live under host run_dir: {}", sock.display());
+        assert!(!pidfile(&dev).starts_with(dev.data().join("tmp")));
+        assert!(!logfile(&dev).starts_with(dev.data().join("tmp")));
+
+        let tmp_dir = std::env::temp_dir().join(format!("dbg-socktest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let test_sock = tmp_dir.join("lldb.sock");
+        let _ls = bind_session_socket(&test_sock).unwrap();
+        assert_eq!(std::fs::symlink_metadata(&tmp_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::symlink_metadata(&test_sock).unwrap().permissions().mode() & 0o777, 0o600);
+        let (a, _b) = UnixStream::pair().unwrap();
+        assert!(peer_allowed(&a));
+
+        // open_private_file unlinks a pre-existing symlink without touching its target and creates a 0600 regular file
+        let victim = tmp_dir.join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        let log_link = tmp_dir.join("session.log");
+        std::os::unix::fs::symlink(&victim, &log_link).unwrap();
+        let mut f = open_private_file(&log_link).unwrap();
+        f.write_all(b"logdata").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        let lm = std::fs::symlink_metadata(&log_link).unwrap();
+        assert!(!lm.file_type().is_symlink());
+        assert_eq!(lm.permissions().mode() & 0o777, 0o600);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn attach_commands_reject_lldb_injection_payloads() {
+        let sock = Path::new("/run/user/1000/x86sim-dbg-u-1.sock");
+        assert!(validate_executable_name("MyApp").is_ok());
+        assert!(validate_executable_name("MyApp\"\nscript __import__('os').system('id')").is_err());
+        assert!(validate_executable_name("MyApp\"; platform shell id").is_err());
+        assert!(validate_executable_name("MyApp`id`").is_err());
+        assert!(validate_executable_name("../escape").is_err());
+        assert!(validate_executable_name("dir/exe").is_err());
+        assert!(validate_executable_name("a\\b").is_err());
+
+        // Safe paths succeed
+        let cmds = build_setup_commands(
+            "ios",
+            Some(Path::new("/opt/sdks/iPhoneSimulator27.2.sdk")),
+            Some(Path::new("/var/apps/My App.app/MyApp")),
+            Some(Path::new("/var/apps/MyApp.app.dSYM/Contents/Resources/DWARF/MyApp")),
+            sock,
+        )
+        .unwrap();
+        assert_eq!(cmds.len(), 6);
+
+        // Injection via executable path, symbols path, SDK path, or socket path fails closed
+        assert!(build_setup_commands("ios", None, Some(Path::new("/tmp/App\"\nplatform shell id")), None, sock).is_err());
+        assert!(build_setup_commands("ios", None, Some(Path::new("/tmp/App")), Some(Path::new("/tmp/sym\"; script import os")), sock).is_err());
+        assert!(build_setup_commands("ios", None, Some(Path::new("/tmp/App")), Some(Path::new("/tmp/sym`id`")), sock).is_err());
+        assert!(build_setup_commands("ios", Some(Path::new("/tmp/sdk\\evil")), None, None, sock).is_err());
+        assert!(build_setup_commands("ios", None, None, None, Path::new("/tmp/s k.sock")).is_err());
+    }
+
+    #[test]
+    fn oversized_dap_frame_and_session_line_are_rejected() {
+        let huge = format!("Content-Length: {}\r\n\r\n{{}}", MAX_DAP_FRAME + 1);
+        let mut cur = std::io::Cursor::new(huge.into_bytes());
+        assert_eq!(read_frame(&mut cur), None);
+
+        let too_long = "a".repeat(MAX_SESSION_LINE as usize + 16) + "\n";
+        assert!(read_session_line(std::io::Cursor::new(too_long.into_bytes())).is_err());
     }
 }

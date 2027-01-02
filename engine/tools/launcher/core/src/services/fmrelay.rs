@@ -7,12 +7,72 @@
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Rejects SSH option injection (leading `-`), control characters, NUL bytes, and whitespace in the Mac target.
+fn validate_mac(mac: &str) -> std::io::Result<()> {
+    if mac.is_empty() || mac.starts_with('-') || mac.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid fmrelay ssh target {mac:?}"),
+        ));
+    }
+    Ok(())
+}
+
+fn peer_uid_ok(c: &UnixStream) -> bool {
+    let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: cred and len are valid out-parameters for SO_PEERCRED
+    let r = unsafe {
+        libc::getsockopt(
+            c.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    r == 0 && len as usize == std::mem::size_of::<libc::ucred>() && cred.uid == unsafe { libc::geteuid() }
+}
+
+fn ensure_private_socket_dir(d: &Path) -> std::io::Result<()> {
+    if let Err(e) = std::fs::symlink_metadata(d) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+        } else {
+            return Err(e);
+        }
+    }
+    let m = std::fs::symlink_metadata(d)?;
+    let uid = unsafe { libc::geteuid() };
+    if !m.file_type().is_dir() || m.file_type().is_symlink() || m.uid() != uid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("unsafe socket directory {}", d.display()),
+        ));
+    }
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn bind_private_socket(sock: &Path) -> std::io::Result<UnixListener> {
+    if let Some(d) = sock.parent().filter(|d| !d.as_os_str().is_empty()) {
+        ensure_private_socket_dir(d)?;
+    }
+    let _ = std::fs::remove_file(sock);
+    let l = UnixListener::bind(sock)?;
+    std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600))?;
+    Ok(l)
+}
 
 const FILES: [&str; 2] = ["xpcwire.h", "fmrelay-mac.c"];
 const RETRY: Duration = Duration::from_secs(30);
@@ -59,7 +119,11 @@ fn quiet(mut c: Command) -> bool {
 impl Relay {
     fn ssh(&self, args: &[&str]) -> Command {
         let mut c = Command::new("ssh");
-        c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o"]).arg(format!("ControlPath={}", self.ctl.display())).args(args).arg(&self.mac);
+        c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o"])
+            .arg(format!("ControlPath={}", self.ctl.display()))
+            .args(args)
+            .arg("--")
+            .arg(&self.mac);
         c
     }
 
@@ -155,14 +219,19 @@ impl Relay {
                 let _ = std::fs::remove_file(&self.sock);
             }
         }
+        if let Some(ctl_dir) = self.ctl.parent() {
+            let _ = std::fs::remove_dir_all(ctl_dir);
+        }
         std::process::exit(0)
     }
 }
 
 /// Relays until a stop signal. `src`: host/mmhost (the Mac end's sources).
 pub fn run(sock: PathBuf, mac: String, src: PathBuf) -> std::io::Result<()> {
-    let d = std::env::temp_dir().join(format!("x86sim-fmrelay.{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
+    validate_mac(&mac)?;
+    let run_dir = crate::rundir::run_dir();
+    ensure_private_socket_dir(run_dir)?;
+    let d = run_dir.join(format!("x86sim-fmrelay-{}-{}", std::process::id(), &crate::share::random_token()[..12]));
     std::fs::DirBuilder::new().mode(0o700).create(&d)?;
     let relay = Arc::new(Relay {
         sock: sock.clone(),
@@ -191,19 +260,74 @@ pub fn run(sock: PathBuf, mac: String, src: PathBuf) -> std::io::Result<()> {
             relay.stop();
         });
     }
-    let _ = std::fs::remove_file(&sock);
-    let l = UnixListener::bind(&sock)?;
+    let l = bind_private_socket(&sock)?;
     if let Ok(m) = std::fs::symlink_metadata(&sock) {
         *relay.sock_id.lock().unwrap() = Some((m.dev(), m.ino()));
     }
-    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o777))?;
     tracing::info!("listening on {} for {}", sock.display(), relay.mac);
     // connect and build ahead of the first request
     let r = relay.clone();
     std::thread::spawn(move || r.ready());
     for c in l.incoming().flatten() {
+        if !peer_uid_ok(&c) {
+            continue;
+        }
         let relay = relay.clone();
         std::thread::spawn(move || relay.serve(c));
     }
+    let _ = std::fs::remove_dir_all(&d);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_target_rejects_option_injection_and_uses_end_of_options() {
+        assert!(validate_mac("alice@mac.local").is_ok());
+        assert!(validate_mac("192.168.1.5").is_ok());
+        assert!(validate_mac("-oProxyCommand=id").is_err());
+        assert!(validate_mac("--version").is_err());
+        assert!(validate_mac("alice@mac -oProxyCommand=id").is_err());
+        assert!(validate_mac("alice@mac\n-oProxyCommand=id").is_err());
+        assert!(validate_mac("").is_err());
+
+        let r = Relay {
+            sock: PathBuf::from("/tmp/s"),
+            sock_id: Mutex::new(None),
+            mac: "alice@mac.local".into(),
+            src: PathBuf::from("/tmp"),
+            ctl: PathBuf::from("/tmp/ctl"),
+            tag: "0123".into(),
+            st: Mutex::default(),
+            master_pid: AtomicI32::new(0),
+        };
+        let cmd = r.ssh(&["-O", "check"]);
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let dash_pos = args.iter().position(|a| a == "--").expect("missing -- option separator");
+        assert_eq!(args.get(dash_pos + 1).map(String::as_str), Some("alice@mac.local"));
+    }
+
+    #[test]
+    fn socket_is_0600_and_checks_peercred() {
+        let dir = std::env::temp_dir().join(format!("x86sim-fmrelay-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Pre-existing 0755 directory is tightened to 0700 before bind
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sock = dir.join("fmrelay.sock");
+        let _l = bind_private_socket(&sock).unwrap();
+        assert_eq!(std::fs::symlink_metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::symlink_metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
+        let (a, _b) = UnixStream::pair().unwrap();
+        assert!(peer_uid_ok(&a));
+        // Symlinked parent directory is rejected
+        let link = std::env::temp_dir().join(format!("x86sim-fmrelay-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(bind_private_socket(&link.join("s.sock")).is_err());
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

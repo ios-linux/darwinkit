@@ -64,10 +64,17 @@ const env = { ...process.env, XDG_RUNTIME_DIR: join(T, "rt"), XDG_CONFIG_HOME: j
 const srv = spawn(x86sim, ["serve", "run", "--listen", `127.0.0.1:${port}`], { env, stdio: ["ignore", "pipe", "pipe"] });
 procs.push(srv);
 const base = `http://127.0.0.1:${port}`;
-for (let i = 0; i < 100; i++) { try { if ((await fetch(base + "/api/me", { headers: { "X-X86sim": "1" } })).ok) break; } catch {} await sleep(100); }
+const stFile = join(T, "rt/x86sim-serve.json");
+let st = null;
+for (let i = 0; i < 100 && !st; i++) {
+  try { st = JSON.parse(readFileSync(stFile, "utf8")); } catch {}
+  if (!st) await sleep(100);
+}
+if (!st?.control_token) { console.error("hub-web: x86sim serve did not write state file"); process.exit(3); }
+const h = { "X-X86sim": "1", Authorization: "Bearer " + st.control_token };
+for (let i = 0; i < 100; i++) { try { if ((await fetch(base + "/api/me", { headers: h })).ok) break; } catch {} await sleep(100); }
 
 console.log("server rules");
-const h = { "X-X86sim": "1" };
 const page = await fetch(base + "/");
 const csp = page.headers.get("content-security-policy") || "";
 ok(csp.includes("script-src 'self' 'wasm-unsafe-eval'") && !csp.includes("unsafe-inline") && !/'unsafe-eval'/.test(csp), "CSP: own scripts and WebAssembly only, no inline code, no eval");
@@ -75,24 +82,25 @@ ok(csp.includes("frame-ancestors 'none'"), "CSP: no framing");
 const wasm = await fetch(base + "/hub_bg.wasm", { headers: { "Accept-Encoding": "gzip" } });
 ok(wasm.ok && (wasm.headers.get("content-type") || "").startsWith("application/wasm"), "the page's WebAssembly is served as application/wasm");
 ok(wasm.headers.get("content-encoding") === "gzip", "…gzip-compressed when the browser takes it");
-ok((await fetch(base + "/api/hub/state", { headers: h })).ok, "the local browser is the owner: hub state");
-// a request through a proxy (as a tunnel's arrive) is not the local browser: no token, no entry
-ok((await fetch(base + "/api/hub/state", { headers: { ...h, "X-Forwarded-For": "1.2.3.4" } })).status === 401, "a forwarded request without a token is refused");
+// unauthenticated loopback TCP must not get owner access (Darling guests share the host netns & UID)
+ok((await fetch(base + "/api/hub/state", { headers: { "X-X86sim": "1" } })).status === 401, "an unauthenticated loopback request without a token is refused");
+ok((await fetch(base + "/api/hub/state", { headers: h })).ok, "the authenticated local owner reaches hub state");
+// a request through a proxy (as a tunnel's arrive) without a token is refused
+ok((await fetch(base + "/api/hub/state", { headers: { "X-X86sim": "1", "X-Forwarded-For": "1.2.3.4" } })).status === 401, "a forwarded request without a token is refused");
 // the view token (a watch-only link) can't reach the hub
-const st = JSON.parse(readFileSync(join(T, "rt/x86sim-serve.json"), "utf8"));
-ok((await fetch(base + "/api/hub/state", { headers: { ...h, Authorization: "Bearer " + st.view_token } })).status === 403, "a view link can't reach the hub API");
+ok((await fetch(base + "/api/hub/state", { headers: { "X-X86sim": "1", Authorization: "Bearer " + st.view_token } })).status === 403, "a view link can't reach the hub API");
 // the control token through a tunnel is the owner, but the Apple Account stays this machine's browser's
-const tun = { ...h, Authorization: "Bearer " + st.control_token, "X-Forwarded-For": "1.2.3.4", "Content-Type": "application/json" };
+const tun = { ...h, "X-Forwarded-For": "1.2.3.4", "Content-Type": "application/json" };
 ok((await fetch(base + "/api/hub/state", { headers: tun })).ok, "the main control token works through a tunnel");
 ok((await fetch(base + "/api/hub/account", { headers: tun })).status === 403, "Apple Account: refused through a tunnel");
 ok((await fetch(base + "/api/hub/account/login", { method: "POST", headers: tun, body: JSON.stringify({ apple_id: "a@b.c", password: "x" }) })).status === 403, "Apple Account sign-in: refused through a tunnel");
 ok((await fetch(base + "/api/hub/setup/darling", { method: "POST", headers: tun, body: "{}" })).status === 403, "Darling install: refused through a tunnel");
-ok((await fetch(base + "/api/hub/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status === 403, "a POST without the X-X86sim header is refused");
+ok((await fetch(base + "/api/hub/settings", { method: "POST", headers: { Authorization: "Bearer " + st.control_token, "Content-Type": "application/json" }, body: "{}" })).status === 403, "a POST without the X-X86sim header is refused");
 const acct = await fetch(base + "/api/hub/account", { headers: h });
 ok(acct.ok, "Apple Account: answered for this machine's browser");
 const set = await fetch(base + "/api/hub/settings", { method: "POST", headers: { ...h, "Content-Type": "application/json" }, body: JSON.stringify({ card_w: 300, nonsense: 1 }) });
 ok(set.ok && (await set.json()).hub.card_w === 300, "hub settings: saved, unknown keys ignored");
-ok((await fetch(base + "/api/phones/nope/install?name=a.ipa", { method: "POST", headers: { ...h, Authorization: "Bearer " + st.view_token }, body: "x".repeat(300 * 1024) })).status === 403, "a big upload from a view link is refused before it is read");
+ok((await fetch(base + "/api/phones/nope/install?name=a.ipa", { method: "POST", headers: { "X-X86sim": "1", Authorization: "Bearer " + st.view_token }, body: "x".repeat(300 * 1024) })).status === 403, "a big upload from a view link is refused before it is read");
 
 console.log("browser");
 const chrome = spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(T, "chrome")}`, "--no-first-run", "--no-default-browser-check", "--window-size=1280,860", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
@@ -127,7 +135,7 @@ const mouse = async (type, x, y, o = {}) => cdp("Input.dispatchMouseEvent", { ty
 const click = async (x, y, o = {}) => { await mouse("mouseMoved", x, y); await mouse("mousePressed", x, y, { button: o.button || "left", buttons: o.button === "right" ? 2 : 1, clickCount: 1, modifiers: o.modifiers }); await mouse("mouseReleased", x, y, { button: o.button || "left", clickCount: 1, modifiers: o.modifiers }); };
 const rectOf = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
 await vp(1280, 860);
-await cdp("Page.navigate", { url: base + "/" });
+await cdp("Page.navigate", { url: `${base}/?t=${st.control_token}` });
 ok(await waitFor("document.body.innerText.includes('logtest')"), "Devices: renders (the fake device)");
 ok(await waitFor("document.body.innerText.includes('Add device')"), "Devices: Add device for the owner");
 ok(await waitFor("!!document.querySelector('a.badge[href$=\"#/settings\"]') && /\\d( of \\d+)? running · [\\d.]+ GB free · load/.test(document.querySelector('a.badge[href=\"/#/settings\"], a.badge[href$=\"#/settings\"]').innerText)"), "Devices: the limits badge (running · free memory · load)");

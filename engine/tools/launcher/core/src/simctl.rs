@@ -1265,6 +1265,122 @@ pub fn icloud_sync(dev: &Dev) -> Result<()> {
     Err(sim_error("BRCloudDocsErrorDomain", 153, &["Simulator device failed to trigger iCloud sync."], Some(("BRCloudDocsErrorDomain", 153, under))))
 }
 
+/// Validates a bundle identifier before using it in `--console` host paths: strict `[A-Za-z0-9._-]+`,
+/// no `..`, no leading `.` or `-`, no path separators, NULs, or control characters.
+pub fn validate_console_bundle_id(bundle: &str) -> Result<()> {
+    anyhow::ensure!(
+        !bundle.is_empty()
+            && !bundle.starts_with(['.', '-'])
+            && !bundle.contains("..")
+            && bundle.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')),
+        "x86sim launch: invalid bundle identifier {bundle:?}"
+    );
+    Ok(())
+}
+
+/// Opens (creating if needed) `<data>/tmp/x86sim-console` using `openat(..., O_DIRECTORY | O_NOFOLLOW)` at every step
+/// so guest-planted symlinks at `tmp` or `x86sim-console` are refused without TOCTOU races.
+pub fn open_console_dir(data: &Path) -> Result<std::os::fd::OwnedFd> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_data = CString::new(data.as_os_str().as_bytes()).context("x86sim launch: invalid device data path")?;
+    // SAFETY: c_data is NUL-terminated
+    let raw = unsafe { libc::open(c_data.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    anyhow::ensure!(raw >= 0, "x86sim launch: {}: {}", data.display(), std::io::Error::last_os_error());
+    // SAFETY: raw >= 0 is exclusively owned by us
+    let data_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+
+    let step = |parent: &OwnedFd, name: &str, display: &Path| -> Result<OwnedFd> {
+        let c = CString::new(name).context("x86sim launch: invalid console dir name")?;
+        // SAFETY: c is NUL-terminated and parent is a valid directory fd
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), c.as_ptr(), 0o755) } != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::EEXIST) {
+                return Err(e).with_context(|| format!("x86sim launch: {}", display.display()));
+            }
+        }
+        // SAFETY: O_DIRECTORY | O_NOFOLLOW refuses symlinks and non-directories atomically
+        let fd = unsafe { libc::openat(parent.as_raw_fd(), c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        anyhow::ensure!(fd >= 0, "x86sim launch: refusing to follow symlink at {}: {}", display.display(), std::io::Error::last_os_error());
+        // SAFETY: fd >= 0 is exclusively owned by us
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    };
+
+    let tmp_fd = step(&data_fd, "tmp", &data.join("tmp"))?;
+    step(&tmp_fd, "x86sim-console", &data.join("tmp/x86sim-console"))
+}
+
+/// Atomically creates or truncates a console log file inside `console_dir` without following symlinks (`O_NOFOLLOW`).
+/// A pre-existing symlink with the same name is unlinked first so its host target is never touched.
+pub fn create_console_file(console_dir: &std::os::fd::OwnedFd, name: &str) -> Result<()> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    anyhow::ensure!(
+        !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0'),
+        "x86sim launch: invalid console file name {name:?}"
+    );
+    let c = CString::new(name).context("x86sim launch: invalid console file name")?;
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: c is NUL-terminated and st is a valid out-parameter
+    if unsafe { libc::fstatat(console_dir.as_raw_fd(), c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0
+        && (st.st_mode & libc::S_IFMT) == libc::S_IFLNK
+    {
+        // SAFETY: unlinks only the symlink entry itself inside console_dir
+        if unsafe { libc::unlinkat(console_dir.as_raw_fd(), c.as_ptr(), 0) } != 0 {
+            return Err(std::io::Error::last_os_error()).with_context(|| format!("x86sim launch: unlinking symlink {name:?}"));
+        }
+    }
+    // SAFETY: O_NOFOLLOW refuses any symlink raced in after unlinkat; O_NONBLOCK prevents blocking on a raced FIFO
+    let fd = unsafe {
+        libc::openat(
+            console_dir.as_raw_fd(),
+            c.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            0o644 as libc::c_uint,
+        )
+    };
+    anyhow::ensure!(fd >= 0, "x86sim launch: {name}: {}", std::io::Error::last_os_error());
+    // SAFETY: fd >= 0 is exclusively owned by us; verify regular file via fstat then close
+    let f = unsafe { std::fs::File::from_raw_fd(fd) };
+    anyhow::ensure!(f.metadata()?.is_file(), "x86sim launch: {name} is not a regular file");
+    Ok(())
+}
+
+/// Reads bytes appended after `*pos` to a console file inside `console_dir`, using `openat(..., O_NOFOLLOW)`
+/// and `fstat` regular-file verification so guest-planted symlinks or FIFOs are never read.
+pub fn read_console_from(console_dir: &std::os::fd::OwnedFd, name: &str, pos: &mut u64) -> Vec<u8> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return vec![];
+    }
+    let Ok(c) = CString::new(name) else { return vec![] };
+    // SAFETY: c is NUL-terminated and console_dir is a valid directory fd; O_NONBLOCK avoids hanging on a FIFO
+    let fd = unsafe {
+        libc::openat(
+            console_dir.as_raw_fd(),
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if fd < 0 {
+        return vec![];
+    }
+    // SAFETY: fd >= 0 is exclusively owned by us
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return vec![];
+    }
+    let mut b = vec![];
+    let _ = f.seek(SeekFrom::Start(*pos)).and_then(|_| f.read_to_end(&mut b));
+    *pos += b.len() as u64;
+    b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1549,5 +1665,67 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!((calls3, restarts3, code(&err3)), (1, 0, 4));
+    }
+
+    #[test]
+    fn launch_console_bundle_id_rejects_traversal_and_control_chars() {
+        assert!(validate_console_bundle_id("com.example.App").is_ok());
+        assert!(validate_console_bundle_id("com.apple.MobileSMS").is_ok());
+        assert!(validate_console_bundle_id("org.my-app_1.Test").is_ok());
+        assert!(validate_console_bundle_id("../../../etc/passwd").is_err());
+        assert!(validate_console_bundle_id("com.example..evil").is_err());
+        assert!(validate_console_bundle_id("com.example/App").is_err());
+        assert!(validate_console_bundle_id("com.example\\App").is_err());
+        assert!(validate_console_bundle_id("-rf").is_err());
+        assert!(validate_console_bundle_id(".hidden").is_err());
+        assert!(validate_console_bundle_id("com.example.App\n").is_err());
+        assert!(validate_console_bundle_id("com.example.App\0").is_err());
+        assert!(validate_console_bundle_id("").is_err());
+    }
+
+    #[test]
+    fn console_dir_and_read_refuse_guest_symlinks() {
+        let root = std::env::temp_dir().join(format!("x86sim-console-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let secret = root.join("host-secret.txt");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(&secret, b"TOP_SECRET").unwrap();
+
+        let dirfd = open_console_dir(&data).unwrap();
+        create_console_file(&dirfd, "com.example.App.stdout").unwrap();
+        let out_file = data.join("tmp/x86sim-console/com.example.App.stdout");
+        std::fs::write(&out_file, b"hello ").unwrap();
+        let mut pos = 0u64;
+        assert_eq!(read_console_from(&dirfd, "com.example.App.stdout", &mut pos), b"hello ");
+        assert_eq!(pos, 6);
+        std::fs::OpenOptions::new().append(true).open(&out_file).unwrap().write_all(b"world").unwrap();
+        assert_eq!(read_console_from(&dirfd, "com.example.App.stdout", &mut pos), b"world");
+        assert_eq!(pos, 11);
+
+        // Guest swaps the console stdout file for a symlink to a host secret: O_NOFOLLOW refuses to read it
+        std::fs::remove_file(&out_file).unwrap();
+        std::os::unix::fs::symlink(&secret, &out_file).unwrap();
+        let mut pos2 = 0u64;
+        assert!(read_console_from(&dirfd, "com.example.App.stdout", &mut pos2).is_empty());
+        assert_eq!(pos2, 0);
+
+        // Re-creating replaces the symlink without truncating or modifying the host secret
+        create_console_file(&dirfd, "com.example.App.stdout").unwrap();
+        assert_eq!(std::fs::read(&secret).unwrap(), b"TOP_SECRET");
+        assert!(!std::fs::symlink_metadata(&out_file).unwrap().file_type().is_symlink());
+
+        // Symlinked tmp or x86sim-console directories are rejected by open_console_dir
+        let data2 = root.join("data2");
+        std::fs::create_dir_all(&data2).unwrap();
+        std::os::unix::fs::symlink(&root, data2.join("tmp")).unwrap();
+        assert!(open_console_dir(&data2).is_err());
+
+        let data3 = root.join("data3/tmp");
+        std::fs::create_dir_all(&data3).unwrap();
+        std::os::unix::fs::symlink(&root, data3.join("x86sim-console")).unwrap();
+        assert!(open_console_dir(&root.join("data3")).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

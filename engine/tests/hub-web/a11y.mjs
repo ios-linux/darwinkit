@@ -83,8 +83,15 @@ const env = { ...process.env, XDG_RUNTIME_DIR: join(T, "rt"), XDG_CONFIG_HOME: j
 const srv = spawn(x86sim, ["serve", "run", "--listen", `127.0.0.1:${port}`], { env, stdio: ["ignore", "pipe", "pipe"] });
 procs.push(srv);
 const base = `http://127.0.0.1:${port}`;
-for (let i = 0; i < 100; i++) { try { if ((await fetch(base + "/api/me", { headers: { "X-X86sim": "1" } })).ok) break; } catch {} await sleep(100); }
-const st = JSON.parse(readFileSync(join(T, "rt/x86sim-serve.json"), "utf8"));
+const stFile = join(T, "rt/x86sim-serve.json");
+let st = null;
+for (let i = 0; i < 100 && !st; i++) {
+  try { st = JSON.parse(readFileSync(stFile, "utf8")); } catch {}
+  if (!st) await sleep(100);
+}
+if (!st?.control_token) { console.error("hub-a11y: x86sim serve did not write state file"); process.exit(3); }
+const authH = { "X-X86sim": "1", Authorization: "Bearer " + st.control_token };
+for (let i = 0; i < 100; i++) { try { if ((await fetch(base + "/api/me", { headers: authH })).ok) break; } catch {} await sleep(100); }
 
 const chrome = spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(T, "chrome")}`, "--no-first-run", "--no-default-browser-check", "--window-size=1280,860", "--force-prefers-no-reduced-motion", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 procs.push(chrome);
@@ -328,6 +335,8 @@ async function dialogCheck(name, opener, o = {}) {
 }
 
 // ---- the pages
+// Establish owner session cookie via ?t= before navigating across pages
+await go(`/?t=${st.control_token}#/`, "document.body.innerText.includes('f-iphone')");
 const PAGES = [["devices", "/#/", "Devices"], ["versions", "/#/versions", "Versions"], ["aot", "/#/aot", "Pre-translate"], ["settings", "/#/settings", "Settings"], ["setup", "/#/setup", "Setup"], ["develop", "/#/develop", "Develop"]];
 for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 390, 844]]) {
   await theme(th);
@@ -358,7 +367,7 @@ ok((await tree()).some((n) => /install\.sh/.test(n.desc + " " + n.name)), "aot: 
 await go("/#/", "document.body.innerText.includes('Add device')");
 await dialogCheck("dialog-add-device", "[...document.querySelectorAll('main button')].find(b => b.textContent.includes('Add device'))");
 // an agent link in the list (its kind and name read out)
-await fetch(`${base}/api/links`, { method: "POST", headers: { "X-X86sim": "1", "Content-Type": "application/json" }, body: JSON.stringify({ role: "agent-devices", ttl_s: 600, label: "a11y" }) });
+await fetch(`${base}/api/links`, { method: "POST", headers: { ...authH, "Content-Type": "application/json" }, body: JSON.stringify({ role: "agent-devices", ttl_s: 600, label: "a11y" }) });
 await go("/#/", "document.body.innerText.includes('Share')");
 await dialogCheck("dialog-share", "document.querySelector('#pages button[data-share]')");
 // a new AI agent link: its address, token and the setup for the agent client picked (Add to)
@@ -533,8 +542,9 @@ if (!only || only.some((p) => p.startsWith("viewer"))) {
 // and the page area scrolled into its end leave the window's own scroll at 0 and the app pinned to it; the shell's
 // scroll areas don't bounce or hand the scroll on (overscroll-behavior none)
 {
-  // as the owner again (the viewer checks above came from elsewhere)
+  // as the owner again (the viewer checks above overwrote the session cookie with view_token)
   await cdp("Network.setExtraHTTPHeaders", { headers: {} });
+  await go(`/?t=${st.control_token}#/`, "document.body.innerText.includes('f-iphone')");
   const wheel = (x, y, dy) => cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: dy });
   const still = "(() => { const r = document.getElementById('main').getBoundingClientRect(); const se = document.scrollingElement; return window.scrollX === 0 && window.scrollY === 0 && se.scrollTop === 0 && se.scrollLeft === 0 && r.top === 0 && r.left === 0 && se.scrollHeight <= se.clientHeight + 1; })()";
   for (const [w, h] of [[1280, 860], [390, 844]]) {

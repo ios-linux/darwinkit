@@ -61,19 +61,22 @@ pub fn load_tokens() -> Vec<TokenRec> {
     std::fs::read(tokens_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-pub fn save_tokens(t: &[TokenRec]) {
+pub fn save_tokens(t: &[TokenRec]) -> std::io::Result<()> {
     if cfg!(test) {
-        return;
+        return Ok(());
     }
     let p = tokens_path();
     if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
     }
-    write_private(&p, serde_json::to_string_pretty(t).unwrap_or_default().as_bytes());
+    let data = serde_json::to_string_pretty(t).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_private(&p, data.as_bytes())
 }
 
 /// `data` into `p` through a unique 0600 temporary file and an atomic rename.
-pub(crate) fn write_private(p: &std::path::Path, data: &[u8]) {
+/// Fails closed if setting 0600 permissions, writing, syncing, or renaming fails.
+pub(crate) fn write_private(p: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -86,17 +89,19 @@ pub(crate) fn write_private(p: &std::path::Path, data: &[u8]) {
         .mode(0o600)
         .open(&tmp)
         .and_then(|mut f| {
-            let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             f.write_all(data)?;
             f.sync_data()
         });
-    if res.is_ok() {
-        if std::fs::rename(&tmp, p).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    } else {
+    if let Err(e) = res {
         let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
+    if let Err(e) = std::fs::rename(&tmp, p) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -621,5 +626,21 @@ mod tests {
         assert_eq!(listen_urls("[::1]:7380", 7380).len(), 1);
         assert_eq!(listen_urls("192.168.1.5:7380", 7380)[1].1, "http://192.168.1.5:7380/");
         assert!(qr_text("https://example.com").unwrap().lines().count() > 10);
+    }
+
+    #[test]
+    fn write_private_sets_0600_and_propagates_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("x86sim-wp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("tokens.json");
+        write_private(&target, b"{\"secret\":1}").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"{\"secret\":1}");
+        assert_eq!(std::fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        // Non-existent parent directory must return Err rather than silently succeeding
+        let missing = dir.join("no-such-dir/tokens.json");
+        assert!(write_private(&missing, b"{}").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

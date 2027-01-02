@@ -259,6 +259,7 @@ pub fn main(a: Vec<String>) -> Result<i32> {
 
 /// simctl launch, then its --console / --console-pty streaming
 fn launch(dev: &Dev, mut l: sc::Launch, console: bool, pty: bool, secs: Option<f64>) -> Result<()> {
+    sc::validate_console_bundle_id(&l.bundle)?;
     if pty {
         // the app's stdout and stderr: a Linux pty's slave, opened by path through the container's view of the root
         let (mut m, mut s) = (-1, -1);
@@ -279,27 +280,28 @@ fn launch(dev: &Dev, mut l: sc::Launch, console: bool, pty: bool, secs: Option<f
         follow(dev, pid, secs, || relay_pty(m));
         return Ok(());
     }
-    let mut files = vec![];
+    let mut console_dir: Option<std::os::fd::OwnedFd> = None;
+    let mut files: Vec<(String, bool, u64)> = vec![];
     if console {
         // FrontBoard takes file paths (as the Bridge's __StandardOutPath): the app writes files in the device's tmp,
-        // which we follow
-        let d = dev.data().join("tmp/x86sim-console");
-        std::fs::create_dir_all(&d)?;
+        // which we follow via a pinned O_DIRECTORY|O_NOFOLLOW dirfd + openat(..., O_NOFOLLOW).
+        let dirfd = sc::open_console_dir(&dev.data())?;
         for (s, to_out) in [("stdout", true), ("stderr", false)] {
-            let p = d.join(format!("{}.{s}", l.bundle));
-            std::fs::File::create(&p).with_context(|| format!("x86sim launch: {}", p.display()))?;
-            let rel = Some(format!("tmp/x86sim-console/{}.{s}", l.bundle));
+            let name = format!("{}.{s}", l.bundle);
+            sc::create_console_file(&dirfd, &name)?;
+            let rel = Some(format!("tmp/x86sim-console/{name}"));
             if to_out {
                 l.stdout = rel
             } else {
                 l.stderr = rel
             }
-            files.push((p, to_out, 0u64));
+            files.push((name, to_out, 0u64));
         }
+        console_dir = Some(dirfd);
     }
     let pid = announce(&l, sc::launch(dev, &l)?);
-    if console {
-        follow(dev, pid, secs, || copy_new(&mut files));
+    if let Some(ref dirfd) = console_dir {
+        follow(dev, pid, secs, || copy_new(dirfd, &mut files));
     }
     Ok(())
 }
@@ -346,14 +348,9 @@ fn relay_pty(master: i32) -> bool {
 }
 
 /// tail -F of the console files to our stdout / stderr, a round every 0.2 s
-fn copy_new(files: &mut [(PathBuf, bool, u64)]) -> bool {
-    for (p, to_out, pos) in files.iter_mut() {
-        let mut b = vec![];
-        if let Ok(mut f) = std::fs::File::open(&*p) {
-            use std::io::{Seek, SeekFrom};
-            let _ = f.seek(SeekFrom::Start(*pos)).and_then(|_| f.read_to_end(&mut b));
-        }
-        *pos += b.len() as u64;
+fn copy_new(dirfd: &std::os::fd::OwnedFd, files: &mut [(String, bool, u64)]) -> bool {
+    for (name, to_out, pos) in files.iter_mut() {
+        let b = sc::read_console_from(dirfd, name, pos);
         if *to_out {
             out_bytes(&b);
         } else {

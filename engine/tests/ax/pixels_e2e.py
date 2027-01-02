@@ -210,15 +210,24 @@ def t_marks(m, a):
         p = subprocess.Popen([a.serve, "serve", "--listen", "127.0.0.1:%d" % port], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             import urllib.request
+            stf = os.path.join(rt, "rt", "x86sim-serve.json")
+            tok = None
+            for _ in range(40):
+                try:
+                    tok = json.load(open(stf))["control_token"]
+                    break
+                except Exception:
+                    time.sleep(0.5)
+            hdrs = {"X-X86sim": "1", "Authorization": "Bearer " + (tok or "")}
             st = None
             for _ in range(40):
                 try:
-                    st = json.load(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/api/phones" % port, headers={"X-X86sim": "1"}), timeout=3))
+                    st = json.load(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/api/phones" % port, headers=hdrs), timeout=3))
                     break
                 except Exception:
                     time.sleep(0.5)
             pid = next((x["id"] for x in (st or {}).get("phones", []) if x.get("name") == a.phone), None)
-            b = urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/api/phones/%s/screenshot.png?marks=all" % (port, pid), headers={"X-X86sim": "1"}), timeout=60).read()
+            b = urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/api/phones/%s/screenshot.png?marks=all" % (port, pid), headers=hdrs), timeout=60).read()
             open(os.path.join(a.out, "share-marks.png"), "wb").write(b)
             check("share-marks", png_size(b)[0] > 0, "%dx%d" % png_size(b))
         except Exception as e:

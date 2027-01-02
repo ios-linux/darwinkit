@@ -8,9 +8,9 @@ pub(super) const UPLOAD_TOOL: &str = "file_upload_url";
 /// Tools that write a file at `path` (required on stdio) and its extension: over HTTP the path is ours to pick
 pub(super) const OUT_TOOLS: [(&str, &str); 2] = [("sim_screenshot", "png"), ("sim_record_video", "mp4")];
 
-/// A tools/call of an OUT_TOOLS tool without a path gets one in the scratch dir (sim_record_video: when it records,
-/// not for stop / status)
-pub(super) fn default_paths(m: &Value) -> Value {
+/// A tools/call of an OUT_TOOLS tool without a path gets one in this session's isolated output dir
+/// (sim_record_video: when it records, not for stop / status)
+pub(super) fn default_paths(sess: &Session, m: &Value) -> Value {
     let name = m["params"]["name"].as_str().unwrap_or("");
     let Some((_, ext)) = OUT_TOOLS.iter().find(|(n, _)| *n == name).filter(|_| m["method"] == "tools/call") else { return m.clone() };
     let a = &m["params"]["arguments"];
@@ -19,7 +19,7 @@ pub(super) fn default_paths(m: &Value) -> Value {
         return m.clone();
     }
     let phone: String = a["phone"].as_str().unwrap_or("device").chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    let path = crate::aot::scratch().join("mcp-out").join(format!("{phone}-{}-{}.{ext}", now_s(), &random_token()[..6]));
+    let path = scope::session_out_dir(&sess.id).join(format!("{phone}-{}-{}.{ext}", now_s(), &random_token()[..6]));
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -36,9 +36,52 @@ pub(super) fn upload_tool() -> Value {
            "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "the file's name, with its extension (e.g. MyApp.ipa, clip.mp4)"}}, "required": ["name"]}})
 }
 
-/// The address the agent reached us at (a tunnel's https host, or the listen address)
+/// Validates a `Host` header value against shell/header injection; falls back to `local` on any unexpected character.
+fn sanitize_host(host: &str, fallback: std::net::SocketAddr) -> String {
+    let valid = !host.is_empty()
+        && host.len() <= 255
+        && !host.chars().any(|c| c.is_control() || c.is_whitespace())
+        && if let Some(after_open) = host.strip_prefix('[') {
+            after_open.split_once(']').is_some_and(|(inner, tail)| {
+                !inner.is_empty()
+                    && inner.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+                    && (tail.is_empty() || tail.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()))
+            })
+        } else {
+            let (h, p_ok) = match host.split_once(':') {
+                Some((h, p)) => (h, !p.contains(':') && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()),
+                None => (host, true),
+            };
+            p_ok && !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        };
+    if valid { host.to_string() } else { fallback.to_string() }
+}
+
+/// POSIX single-quoting so user-controlled file names or URLs can never break out of a rendered `curl` command.
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn validate_upload_name(raw: &str) -> Option<String> {
+    let name = raw.rsplit('/').next().unwrap_or("");
+    if name.is_empty()
+        || name.len() > 255
+        || name.starts_with('.')
+        || name.contains(['\0', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// The address the agent reached us at (a tunnel's https host, or the listen address), sanitized against injection
 pub(super) fn public_base(req: &Req) -> String {
-    let host = req.headers.get("host").cloned().unwrap_or_else(|| req.local.to_string());
+    let host = req
+        .headers
+        .get("host")
+        .map(|h| sanitize_host(h, req.local))
+        .unwrap_or_else(|| req.local.to_string());
     let https = req.headers.get("x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"))
         || ["cf-ray", "tailscale-user-login", "tailscale-funnel-request"].iter().any(|h| req.headers.contains_key(*h))
         || super::super::server::host_is_ts_net(&host);
@@ -46,16 +89,16 @@ pub(super) fn public_base(req: &Req) -> String {
 }
 
 pub(super) fn upload_url(sess: &Session, base: &str, a: &Value) -> Value {
-    let name = a["name"].as_str().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
-    if name.is_empty() || name.starts_with('.') || name.contains('\0') || name.contains('\\') {
-        return json!({"content": [{"type": "text", "text": "name: the file's name with its extension (no folders)"}], "isError": true});
-    }
-    let path = crate::aot::scratch().join("mcp-upload").join(&random_token()[..12]).join(&name);
+    let Some(name) = a["name"].as_str().and_then(validate_upload_name) else {
+        return json!({"content": [{"type": "text", "text": "name: the file's name with its extension (no folders or control characters)"}], "isError": true});
+    };
+    let path = scope::session_upload_dir(&sess.id).join(&random_token()[..12]).join(&name);
     let cap = random_token();
     sess.files.lock().unwrap().insert(cap.clone(), FileEntry { path: path.clone(), expires: Instant::now() + FILE_TTL, upload: true });
     let url = format!("{base}/mcp/upload/{cap}/{}", pct_encode(&name));
-    let v = json!({"url": url, "path": path, "curl": format!("curl -fsS -T '{}' '{url}'", name), "expires_s": FILE_TTL.as_secs()});
-    json!({"content": [{"type": "text", "text": format!("Upload with:\n  curl -fsS -T <your file> '{url}'\nThen use this path on the x86Sim machine:\n  {}", path.display())}], "structuredContent": v})
+    let curl = format!("curl -fsS -T {} {}", shell_single_quote(&name), shell_single_quote(&url));
+    let v = json!({"url": url, "path": path, "curl": curl, "expires_s": FILE_TTL.as_secs()});
+    json!({"content": [{"type": "text", "text": format!("Upload with:\n  curl -fsS -T <your file> {}\nThen use this path on the x86Sim machine:\n  {}", shell_single_quote(&url), path.display())}], "structuredContent": v})
 }
 
 /// Absolute paths named in a tool's answer: its structured answer's strings, and path-like words of its text
@@ -91,16 +134,18 @@ fn paths_in(result: &Value) -> Vec<String> {
     out
 }
 
-/// What may be downloaded: a file, or a bundle folder; never /proc, /sys, /dev
+/// What may be downloaded: a file, or a bundle folder; canonicalized FIRST so traversal (`/tmp/../proc/...`)
+/// and symlinks to `/proc`, `/sys`, `/dev`, `/run` are always refused.
 fn offerable(p: &std::path::Path) -> Option<(bool, u64)> {
-    if ["/proc", "/sys", "/dev", "/run"].iter().any(|r| p.starts_with(r)) {
+    let canon = std::fs::canonicalize(p).ok()?;
+    if ["/proc", "/sys", "/dev", "/run"].iter().any(|r| canon.starts_with(r)) {
         return None;
     }
-    let m = std::fs::metadata(p).ok()?;
+    let m = std::fs::metadata(&canon).ok()?;
     if m.is_file() {
         return Some((false, m.len()));
     }
-    let n = p.file_name()?.to_string_lossy().to_string();
+    let n = canon.file_name()?.to_string_lossy().to_string();
     (m.is_dir() && BUNDLES.iter().any(|b| n.ends_with(b))).then_some((true, 0))
 }
 
@@ -183,16 +228,17 @@ pub(super) fn files(srv: &Arc<Server>, mut s: TcpStream, req: Req) {
     match (kind, req.method.as_str()) {
         ("files", "GET" | "HEAD") => {
             let Some((sess, path)) = find(srv, &cap, false) else { return not_found(&mut s) };
-            if !sess.scope.may_download(&path) {
+            let Ok(canon) = std::fs::canonicalize(&path) else { return not_found(&mut s) };
+            if !sess.scope.may_download(&canon) {
                 return not_found(&mut s);
             }
-            let Some((dir, size)) = offerable(&path) else { return not_found(&mut s) };
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+            let Some((dir, size)) = offerable(&canon) else { return not_found(&mut s) };
+            let name = canon.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
             let _ = s.set_write_timeout(Some(Duration::from_secs(60)));
             let head = req.method == "HEAD";
             let disp = |n: &str| format!("attachment; filename=\"{}\"", n.replace(['"', '\\', '\r', '\n'], "_"));
             if !dir {
-                let Ok(mut f) = std::fs::File::open(&path) else { return not_found(&mut s) };
+                let Ok(mut f) = std::fs::File::open(&canon) else { return not_found(&mut s) };
                 let h = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {size}\r\nContent-Disposition: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n",
                     mime(&name),
@@ -212,7 +258,7 @@ pub(super) fn files(srv: &Arc<Server>, mut s: TcpStream, req: Req) {
             if s.write_all(h.as_bytes()).is_err() || head {
                 return;
             }
-            let parent = path.parent().unwrap_or(std::path::Path::new("/"));
+            let parent = canon.parent().unwrap_or(std::path::Path::new("/"));
             let Ok(mut tar) = Command::new("tar").arg("-C").arg(parent).arg("-czf").arg("-").arg("--").arg(&name).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
                 return;
             };
@@ -294,5 +340,31 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(offerable(&d), Some((true, 0)));
         let _ = std::fs::remove_dir(&d);
+    }
+
+    #[test]
+    fn offerable_canonicalizes_before_prefix_check_and_curl_is_quoted() {
+        // Traversal into /proc must be rejected after canonicalize()
+        assert!(offerable(std::path::Path::new("/tmp/../proc/self/status")).is_none());
+        let sym = std::env::temp_dir().join(format!("x86sim-proc-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&sym);
+        std::os::unix::fs::symlink("/proc/self/status", &sym).unwrap();
+        assert!(offerable(&sym).is_none());
+        let _ = std::fs::remove_file(&sym);
+
+        // Host header sanitization neutralizes shell / header injection
+        let fallback: std::net::SocketAddr = "127.0.0.1:7380".parse().unwrap();
+        assert_eq!(sanitize_host("box.tail.ts.net", fallback), "box.tail.ts.net");
+        assert_eq!(sanitize_host("[::1]:7380", fallback), "[::1]:7380");
+        assert_eq!(sanitize_host("evil.com';id;'", fallback), "127.0.0.1:7380");
+        assert_eq!(sanitize_host("evil.com\r\nX-Bad: 1", fallback), "127.0.0.1:7380");
+        assert_eq!(sanitize_host("evil.com $(id)", fallback), "127.0.0.1:7380");
+
+        // Upload name rejects control chars / newlines / backslashes and single-quotes shell metacharacters
+        assert!(validate_upload_name("a.ipa\nid").is_none());
+        assert!(validate_upload_name("a.ipa\r\n").is_none());
+        assert!(validate_upload_name("a.ipa\0").is_none());
+        assert!(validate_upload_name("..").is_none());
+        assert_eq!(shell_single_quote("a'$(id).ipa"), "'a'\\''$(id).ipa'");
     }
 }
