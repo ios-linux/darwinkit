@@ -107,22 +107,11 @@ fn sidecar_path(exe_path: &Path) -> PathBuf {
     exe_path.with_file_name(name)
 }
 
-fn status_to_exit_code(code: Option<i32>) -> ExitCode {
-    let raw = code.unwrap_or(1);
-    if raw == 0 {
-        return ExitCode::from(0);
-    }
-    // Preserve non-zero / negative Windows NTSTATUS crash codes instead of clamping <0 to 0.
-    #[cfg(windows)]
-    std::process::exit(raw);
-    #[cfg(not(windows))]
-    {
-        let byte = (raw as u32 & 0xFF) as u8;
-        ExitCode::from(if byte == 0 { 1 } else { byte })
-    }
+fn status_to_code(code: Option<i32>) -> i32 {
+    code.unwrap_or(1)
 }
 
-fn run_child(target: &Path, prefix_args: &[String], user_args: &[OsString], envs: &[(String, String)]) -> ExitCode {
+fn run_child(target: &Path, prefix_args: &[String], user_args: &[OsString], envs: &[(String, String)]) -> i32 {
     let build_cmd = || {
         let mut cmd = Command::new(target);
         cmd.args(prefix_args);
@@ -133,24 +122,24 @@ fn run_child(target: &Path, prefix_args: &[String], user_args: &[OsString], envs
         cmd
     };
     match build_cmd().status() {
-        Ok(status) => status_to_exit_code(status.code()),
+        Ok(status) => status_to_code(status.code()),
         Err(e) if cfg!(windows) && e.raw_os_error() == Some(6) => {
             // llbuild / ninja on Windows can pass an invalid/closed STD_INPUT_HANDLE (ERROR_INVALID_HANDLE = 6).
             match build_cmd().stdin(Stdio::null()).output() {
                 Ok(out) => {
                     let _ = std::io::stdout().write_all(&out.stdout);
                     let _ = std::io::stderr().write_all(&out.stderr);
-                    status_to_exit_code(out.status.code())
+                    status_to_code(out.status.code())
                 }
                 Err(e2) => {
                     eprintln!("darwinkit-shim: failed to exec {}: {e2}", target.display());
-                    ExitCode::from(127)
+                    127
                 }
             }
         }
         Err(e) => {
             eprintln!("darwinkit-shim: failed to exec {}: {e}", target.display());
-            ExitCode::from(127)
+            127
         }
     }
 }
@@ -196,6 +185,7 @@ fn read_rsp_text(path: &Path) -> Option<String> {
 fn tokenize_rsp(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
+    let mut has_token = false;
     let mut in_quote: Option<char> = None;
     let mut chars = content.chars().peekable();
     while let Some(c) = chars.next() {
@@ -219,23 +209,27 @@ fn tokenize_rsp(content: &str) -> Vec<String> {
             }
         } else if c == '"' || c == '\'' {
             in_quote = Some(c);
+            has_token = true;
         } else if c == '\\' {
             // lld/MachO parses @responsefile with llvm::cl::TokenizeGNUCommandLine on all
             // hosts: outside quotes, '\' escapes any following character.
+            has_token = true;
             if let Some(next) = chars.next() {
                 cur.push(next);
             } else {
                 cur.push('\\');
             }
         } else if c.is_whitespace() {
-            if !cur.is_empty() {
+            if has_token {
                 out.push(std::mem::take(&mut cur));
+                has_token = false;
             }
         } else {
             cur.push(c);
+            has_token = true;
         }
     }
-    if !cur.is_empty() {
+    if has_token {
         out.push(cur);
     }
     out
@@ -500,13 +494,52 @@ fn join_rel(base: &Path, rel: &str) -> PathBuf {
 }
 
 fn strip_win_verbatim_prefix(s: &str) -> String {
-    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+    if let Some(unc) = s
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| s.strip_prefix(r"\\?\unc\"))
+    {
         format!("//{unc}")
     } else if let Some(rest) = s.strip_prefix(r"\\?\") {
         rest.to_string()
     } else {
         s.to_string()
     }
+}
+
+fn strip_win_verbatim_path(p: &Path) -> PathBuf {
+    let raw = p.to_string_lossy();
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    p.to_path_buf()
+}
+
+/// Resolves the shim executable path and its `.shim` sidecar.
+/// Checks `sidecar_path(exe_path)` FIRST so alias symlinks (`foo.exe -> darwinkit-shim.exe` with
+/// `foo.shim` beside `foo.exe`) keep working, and falls back to the canonicalized executable path
+/// (stripping Windows `\\?\` verbatim prefixes) ONLY on miss so WinGet `Links\xtool.exe` symlinks
+/// locate `<package>\bin\xtool.shim`.
+fn resolve_exe_and_sidecar(exe_path: &Path) -> (PathBuf, PathBuf) {
+    let direct = sidecar_path(exe_path);
+    if direct.is_file() {
+        return (exe_path.to_path_buf(), direct);
+    }
+    if let Ok(canon_raw) = fs::canonicalize(exe_path) {
+        let canon = strip_win_verbatim_path(&canon_raw);
+        if canon != exe_path {
+            let canon_sidecar = sidecar_path(&canon);
+            if canon_sidecar.is_file() {
+                return (canon, canon_sidecar);
+            }
+        }
+    }
+    (exe_path.to_path_buf(), direct)
 }
 
 fn format_path_for_ld(p: &Path) -> String {
@@ -797,7 +830,11 @@ fn format_rsp_token(token: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-fn write_exclusive_temp_rsp(tokens: &[String], temp_files: &mut Vec<PathBuf>) -> Option<PathBuf> {
+fn write_exclusive_temp_rsp(
+    tokens: &[String],
+    temp_dir: &Path,
+    temp_files: &mut Vec<PathBuf>,
+) -> Option<PathBuf> {
     let body = tokens
         .iter()
         .map(|t| format_rsp_token(t))
@@ -811,7 +848,7 @@ fn write_exclusive_temp_rsp(tokens: &[String], temp_files: &mut Vec<PathBuf>) ->
     let pid = std::process::id();
     for _ in 0..32 {
         let seq = RSP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = env::temp_dir().join(format!("dk-ld-{pid}-{nanos:x}-{seq}.rsp"));
+        let tmp_path = temp_dir.join(format!("dk-ld-{pid}-{nanos:x}-{seq}.rsp"));
         match OpenOptions::new().write(true).create_new(true).open(&tmp_path) {
             Ok(mut f) => {
                 if f.write_all(body.as_bytes()).is_ok() {
@@ -846,6 +883,7 @@ fn rewrite_arg_slice_recursive(
     apple_usr: Option<&Path>,
     toolchain_dest: Option<&Path>,
     apple_dev: Option<&Path>,
+    temp_dir: &Path,
     temp_files: &mut Vec<PathBuf>,
     depth: usize,
     seen: &HashSet<PathBuf>,
@@ -878,12 +916,12 @@ fn rewrite_arg_slice_recursive(
             i += 1;
             continue;
         }
-        if depth < 4 {
-            if let Some(rsp) = arg.strip_prefix('@') {
-                if !rsp.is_empty() {
-                    let rsp_path = resolve_rsp_path(rsp, base_dir);
-                    if rsp_path.is_file() {
-                        let key = fs::canonicalize(&rsp_path).unwrap_or_else(|_| rsp_path.clone());
+        if let Some(rsp) = arg.strip_prefix('@') {
+            if !rsp.is_empty() {
+                let rsp_path = resolve_rsp_path(rsp, base_dir);
+                if rsp_path.is_file() {
+                    let key = fs::canonicalize(&rsp_path).unwrap_or_else(|_| rsp_path.clone());
+                    if depth < 4 {
                         if !seen.contains(&key) {
                             if let Some(content) = read_rsp_text(&rsp_path) {
                                 let mut branch_seen = seen.clone();
@@ -895,6 +933,7 @@ fn rewrite_arg_slice_recursive(
                                     apple_usr,
                                     toolchain_dest,
                                     apple_dev,
+                                    temp_dir,
                                     temp_files,
                                     depth + 1,
                                     &branch_seen,
@@ -902,7 +941,7 @@ fn rewrite_arg_slice_recursive(
                                 );
                                 if rsp_changed {
                                     if let Some(tmp_path) =
-                                        write_exclusive_temp_rsp(&new_tokens, temp_files)
+                                        write_exclusive_temp_rsp(&new_tokens, temp_dir, temp_files)
                                     {
                                         out.push(format!("@{}", format_path_for_ld(&tmp_path)));
                                         changed = true;
@@ -916,6 +955,9 @@ fn rewrite_arg_slice_recursive(
                                 }
                             }
                         }
+                    } else if depth > 0 && Path::new(rsp).is_relative() {
+                        // Even at max recursion depth, absolutize relative @rsp when outer @rsp relocates.
+                        rel_rsp_fixups.push((out.len(), format!("@{}", format_path_for_ld(&key))));
                     }
                 }
             }
@@ -984,12 +1026,24 @@ impl Drop for TempFileGuard {
 
 static RSP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
 fn transform_ld_args(
     base_dir: &Path,
     cfg: &ShimConfig,
     user_args: &[OsString],
     tokens: &[String],
     relocatable: bool,
+) -> (Vec<OsString>, Vec<String>, TempFileGuard) {
+    transform_ld_args_in(base_dir, cfg, user_args, tokens, relocatable, &env::temp_dir())
+}
+
+fn transform_ld_args_in(
+    base_dir: &Path,
+    cfg: &ShimConfig,
+    user_args: &[OsString],
+    tokens: &[String],
+    relocatable: bool,
+    temp_dir: &Path,
 ) -> (Vec<OsString>, Vec<String>, TempFileGuard) {
     let apple_usr = lookup_cfg_or_env(cfg, "DARWINKIT_APPLE_TOOLCHAIN_USR").map(PathBuf::from);
     let toolchain_dest = lookup_cfg_or_env(cfg, "DARWINKIT_APPLE_TOOLCHAIN_DEST")
@@ -1017,6 +1071,7 @@ fn transform_ld_args(
         apple_usr.as_deref(),
         toolchain_dest.as_deref(),
         apple_dev.as_deref(),
+        temp_dir,
         &mut temp_files,
         0,
         &seen,
@@ -1197,47 +1252,198 @@ fn infer_platform_version(base_dir: &Path, tokens: &[String]) -> Option<(String,
     Some((platform.to_string(), min_ver.to_string(), sdk_ver))
 }
 
-fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> ExitCode {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RelocatableArchivePlan {
+    filelists: Vec<OsString>,
+    extra_inputs: Vec<OsString>,
+    output: Option<OsString>,
+    dep_info: Option<OsString>,
+}
+
+/// Number of value tokens following a multi-argument ld64/ld64.lld flag (excluding
+/// `-filelist`, `-o`, and `-dependency_info`, which are extracted explicitly).
+fn ld64_flag_value_arity(flag: &str) -> usize {
+    match flag {
+        // 4 value tokens (5 tokens total)
+        "-rename_section" => 4,
+        // 3 value tokens (4 tokens total)
+        "-platform_version" | "-sectcreate" | "-segcreate" | "-segprot" | "-sectalign"
+        | "-sectorder" => 3,
+        // 2 value tokens (3 tokens total)
+        "-segaddr" | "-alias" | "-rename_segment" | "-move_to_ro_segment"
+        | "-move_to_rw_segment" => 2,
+        // 1 value token (2 tokens total)
+        "-arch"
+        | "-syslibroot"
+        | "-isysroot"
+        | "-L"
+        | "-F"
+        | "-l"
+        | "-weak-l"
+        | "-reexport-l"
+        | "-upward-l"
+        | "-needed-l"
+        | "-lazy-l"
+        | "-framework"
+        | "-weak_framework"
+        | "-reexport_framework"
+        | "-upward_framework"
+        | "-needed_framework"
+        | "-lazy_framework"
+        | "-weak_library"
+        | "-reexport_library"
+        | "-upward_library"
+        | "-needed_library"
+        | "-lazy_library"
+        | "-force_load"
+        | "-load_hidden"
+        | "-install_name"
+        | "-umbrella"
+        | "-allowable_client"
+        | "-client_name"
+        | "-sub_library"
+        | "-sub_umbrella"
+        | "-exported_symbols_list"
+        | "-unexported_symbols_list"
+        | "-reexported_symbols_list"
+        | "-exported_symbol"
+        | "-unexported_symbol"
+        | "-order_file"
+        | "-object_path_lto"
+        | "-cache_path_lto"
+        | "-lto_library"
+        | "-mllvm"
+        | "-rpath"
+        | "-add_ast_path"
+        | "-sdk_version"
+        | "-ios_version_min"
+        | "-iphoneos_version_min"
+        | "-ios_simulator_version_min"
+        | "-macos_version_min"
+        | "-macosx_version_min"
+        | "-tvos_version_min"
+        | "-tvos_simulator_version_min"
+        | "-watchos_version_min"
+        | "-watchos_simulator_version_min"
+        | "-xros_version_min"
+        | "-xros_simulator_version_min"
+        | "-u"
+        | "-U"
+        | "-e"
+        | "-compatibility_version"
+        | "-current_version"
+        | "-seg1addr"
+        | "-final_output"
+        | "-alias_list"
+        | "-dtrace"
+        | "-map"
+        | "-dot"
+        | "-bundle_loader"
+        | "-pagezero_size"
+        | "-stack_size"
+        | "-max_default_common_align"
+        | "-segment_order"
+        | "-headerpad"
+        | "-segalign"
+        | "-commons"
+        | "-init"
+        | "-why_live"
+        | "-bitcode_symbol_map"
+        | "-interposable_list"
+        | "-exported_symbols_order" => 1,
+        _ => 0,
+    }
+}
+
+fn parse_relocatable_archive_plan(
+    user_args: &[OsString],
+    tokens: &[String],
+) -> RelocatableArchivePlan {
+    let mut plan = RelocatableArchivePlan {
+        filelists: Vec::new(),
+        extra_inputs: Vec::new(),
+        output: find_arg_value(user_args, "-o"),
+        dep_info: find_arg_value(user_args, "-dependency_info"),
+    };
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let tok = tokens[idx].as_str();
+        match tok {
+            "-filelist" if idx + 1 < tokens.len() => {
+                plan.filelists.push(OsString::from(&tokens[idx + 1]));
+                idx += 2;
+            }
+            "-o" if idx + 1 < tokens.len() => {
+                if plan.output.is_none() {
+                    plan.output = Some(OsString::from(&tokens[idx + 1]));
+                }
+                idx += 2;
+            }
+            "-dependency_info" if idx + 1 < tokens.len() => {
+                if plan.dep_info.is_none() {
+                    plan.dep_info = Some(OsString::from(&tokens[idx + 1]));
+                }
+                idx += 2;
+            }
+            _ => {
+                let arity = ld64_flag_value_arity(tok);
+                if arity > 0 {
+                    idx = (idx + 1 + arity).min(tokens.len());
+                } else if !tok.starts_with('-') {
+                    plan.extra_inputs.push(OsString::from(tok));
+                    idx += 1;
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+    }
+    plan
+}
+
+fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> i32 {
+    run_ld64_lld_in(base_dir, cfg, user_args, &env::temp_dir())
+}
+
+fn run_ld64_lld_in(
+    base_dir: &Path,
+    cfg: &ShimConfig,
+    user_args: &[OsString],
+    temp_dir: &Path,
+) -> i32 {
     let tokens = collect_effective_tokens(user_args);
     let relocatable = tokens.iter().any(|a| a == "-r");
     if relocatable {
-        let find_tok = |flag: &str| -> Option<OsString> {
-            tokens
-                .windows(2)
-                .find(|w| w[0] == flag)
-                .map(|w| OsString::from(&w[1]))
-        };
-        let filelist = find_arg_value(user_args, "-filelist").or_else(|| find_tok("-filelist"));
+        let plan = parse_relocatable_archive_plan(user_args, &tokens);
         // Only divert Swift/xtool static-archive `-r -filelist <list> -o <out>` merges to
-        // llvm-lib/libtool; standard relocatable object links (`ld -r a.o b.o -o out.o`)
+        // libtool/llvm-lib; standard relocatable object links (`ld -r a.o b.o -o out.o`)
         // fall through to ld64.lld (parity with Linux ld_wrapper.py).
-        if let Some(filelist) = filelist {
-            let output = find_arg_value(user_args, "-o").or_else(|| find_tok("-o"));
-            let dep_info =
-                find_arg_value(user_args, "-dependency_info").or_else(|| find_tok("-dependency_info"));
-            let Some(output) = output else {
+        if !plan.filelists.is_empty() {
+            let Some(output) = plan.output else {
                 eprintln!("darwinkit-shim (ld64.lld -r -filelist): missing -o");
-                return ExitCode::from(2);
+                return 2;
             };
+            // Prefer Apple-flag-compatible `libtool` before `llvm-lib`.
             let lib_candidates = [
-                base_dir.join("llvm-lib.exe"),
-                base_dir.join("llvm-lib"),
                 base_dir.join("libtool.exe"),
                 base_dir.join("libtool"),
+                base_dir.join("llvm-lib.exe"),
+                base_dir.join("llvm-lib"),
             ];
             let Some(librarian) = lib_candidates.into_iter().find(|p| p.is_file()) else {
                 eprintln!(
-                    "darwinkit-shim (ld64.lld -r): could not find llvm-lib/libtool in {}",
+                    "darwinkit-shim (ld64.lld -r): could not find libtool/llvm-lib in {}",
                     base_dir.display()
                 );
-                return ExitCode::from(127);
+                return 127;
             };
-            let mut lib_args: Vec<OsString> = vec![
-                OsString::from("-static"),
-                OsString::from("-filelist"),
-                filelist,
-            ];
-            if let Some(d) = dep_info {
+            let mut lib_args: Vec<OsString> = vec![OsString::from("-static")];
+            for fl in plan.filelists {
+                lib_args.push(OsString::from("-filelist"));
+                lib_args.push(fl);
+            }
+            lib_args.extend(plan.extra_inputs);
+            if let Some(d) = plan.dep_info {
                 lib_args.push(OsString::from("-dependency_info"));
                 lib_args.push(d);
             }
@@ -1261,11 +1467,11 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> Ex
         });
     // Rewrite hardcoded macOS Xcode.app paths and append staged Swift runtime/overlay paths (#74).
     let (transformed_args, post_tokens, _rsp_guard) =
-        transform_ld_args(base_dir, cfg, user_args, &tokens, relocatable);
+        transform_ld_args_in(base_dir, cfg, user_args, &tokens, relocatable, temp_dir);
 
     // LLVM lld/MachO requires -platform_version and ignores legacy *_version_min flags.
     let has_platform = post_tokens.iter().any(|s| s == "-platform_version");
-    if !relocatable && !has_platform && !is_probe_invocation(&post_tokens) {
+    let code = if !relocatable && !has_platform && !is_probe_invocation(&post_tokens) {
         if let Some((plat, min_ver, sdk_ver)) = infer_platform_version(base_dir, &post_tokens) {
             let mut augmented: Vec<OsString> = Vec::with_capacity(transformed_args.len() + 4);
             augmented.push(OsString::from("-platform_version"));
@@ -1273,49 +1479,57 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> Ex
             augmented.push(OsString::from(min_ver));
             augmented.push(OsString::from(sdk_ver));
             augmented.extend(transformed_args.iter().cloned());
-            return run_child(&target, &cfg.args, &augmented, &cfg.envs);
+            run_child(&target, &cfg.args, &augmented, &cfg.envs)
+        } else {
+            run_child(&target, &cfg.args, &transformed_args, &cfg.envs)
         }
-    }
-    let code = run_child(&target, &cfg.args, &transformed_args, &cfg.envs);
-    if code != ExitCode::SUCCESS {
+    } else {
+        run_child(&target, &cfg.args, &transformed_args, &cfg.envs)
+    };
+    if code != 0 {
         eprintln!(
-            "darwinkit-shim (ld64_lld): target={} exited non-zero (has_platform={}, raw_args={}, tokens={})",
+            "darwinkit-shim (ld64_lld): target={} exited {} (has_platform={}, raw_args={}, tokens={})",
             target.display(),
+            code,
             has_platform,
             transformed_args.len(),
             tokens.len()
         );
     }
+    // `_rsp_guard` drops cleanly here on return before `main()` exits.
     code
 }
 
-fn run_clang_darwin(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> ExitCode {
+fn run_clang_darwin(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> i32 {
     let Some(ref raw_target) = cfg.target else {
         eprintln!("darwinkit-shim (clang_darwin): missing target=");
-        return ExitCode::from(2);
+        return 2;
     };
     let target = resolve_target(base_dir, raw_target);
     let ld_exe = {
         let exe = base_dir.join("ld64.lld.exe");
         if exe.is_file() {
-            exe
+            Some(exe)
         } else {
-            base_dir.join("ld64.lld")
+            let posix = base_dir.join("ld64.lld");
+            posix.is_file().then_some(posix)
         }
     };
-    let ld_path_arg = format!("--ld-path={}", ld_exe.display());
+    let ld_path_arg = ld_exe.as_ref().map(|p| format!("--ld-path={}", p.display()));
     let mut rewritten: Vec<OsString> = Vec::with_capacity(user_args.len() + 1);
     for a in user_args {
         if a == "-fuse-ld=lld" {
-            rewritten.push(OsString::from(&ld_path_arg));
-        } else {
-            rewritten.push(a.clone());
+            if let Some(ref arg) = ld_path_arg {
+                rewritten.push(OsString::from(arg));
+                continue;
+            }
         }
+        rewritten.push(a.clone());
     }
     run_child(&target, &cfg.args, &rewritten, &cfg.envs)
 }
 
-fn run_bitcode_strip(user_args: &[OsString]) -> ExitCode {
+fn run_bitcode_strip(user_args: &[OsString]) -> i32 {
     let mut input: Option<OsString> = None;
     let mut output: Option<OsString> = None;
     let mut i = 0;
@@ -1339,19 +1553,22 @@ fn run_bitcode_strip(user_args: &[OsString]) -> ExitCode {
     }
     let (Some(inp), Some(out)) = (input, output) else {
         eprintln!("bitcode_strip: expected <input> -o <output>");
-        return ExitCode::from(2);
+        return 2;
     };
     let out_path = PathBuf::from(&out);
     if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         if let Err(e) = fs::create_dir_all(parent) {
             eprintln!("bitcode_strip: mkdir {}: {e}", parent.display());
-            return ExitCode::from(1);
+            return 1;
         }
     }
     if let (Ok(a), Ok(b)) = (fs::canonicalize(&inp), fs::canonicalize(&out_path)) {
         if a == b {
-            return ExitCode::from(0);
+            return 0;
         }
+    }
+    if out_path.exists() {
+        let _ = fs::remove_file(&out_path);
     }
     if let Err(e) = fs::copy(&inp, &out_path) {
         eprintln!(
@@ -1359,12 +1576,12 @@ fn run_bitcode_strip(user_args: &[OsString]) -> ExitCode {
             Path::new(&inp).display(),
             out_path.display()
         );
-        return ExitCode::from(1);
+        return 1;
     }
-    ExitCode::from(0)
+    0
 }
 
-fn write_shim_command(self_exe: &Path, args: &[OsString]) -> ExitCode {
+fn write_shim_command(self_exe: &Path, args: &[OsString]) -> i32 {
     let mut dest: Option<PathBuf> = None;
     let mut mode = String::from("passthrough");
     let mut target: Option<String> = None;
@@ -1376,45 +1593,74 @@ fn write_shim_command(self_exe: &Path, args: &[OsString]) -> ExitCode {
         let a = args[i].to_string_lossy();
         match a.as_ref() {
             "--write" => {
-                dest = args.get(i + 1).map(PathBuf::from);
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("darwinkit-shim: --write requires a path");
+                    return 2;
+                };
+                dest = Some(PathBuf::from(v));
                 i += 2;
             }
             "--mode" => {
-                if let Some(v) = args.get(i + 1) {
-                    mode = v.to_string_lossy().into_owned();
-                }
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("darwinkit-shim: --mode requires a value");
+                    return 2;
+                };
+                mode = v.to_string_lossy().into_owned();
                 i += 2;
             }
             "--target" => {
-                target = args.get(i + 1).map(|v| v.to_string_lossy().into_owned());
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("darwinkit-shim: --target requires a value");
+                    return 2;
+                };
+                target = Some(v.to_string_lossy().into_owned());
                 i += 2;
             }
             "--arg" => {
-                if let Some(v) = args.get(i + 1) {
-                    extra_args.push(v.to_string_lossy().into_owned());
-                }
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("darwinkit-shim: --arg requires a value");
+                    return 2;
+                };
+                extra_args.push(v.to_string_lossy().into_owned());
                 i += 2;
             }
             "--env" => {
-                if let Some(v) = args.get(i + 1) {
-                    extra_envs.push(v.to_string_lossy().into_owned());
-                }
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("darwinkit-shim: --env requires a KEY=VALUE");
+                    return 2;
+                };
+                extra_envs.push(v.to_string_lossy().into_owned());
                 i += 2;
             }
             other => {
                 eprintln!("darwinkit-shim: unexpected argument {other}");
-                return ExitCode::from(2);
+                return 2;
             }
         }
     }
     let Some(dest) = dest else {
-        eprintln!("usage: darwinkit-shim --write <dest> [--mode passthrough|ld64_lld|bitcode_strip] [--target <path>] [--arg <v>]... [--env <K=V>]...");
-        return ExitCode::from(2);
+        eprintln!("usage: darwinkit-shim --write <dest> [--mode passthrough|ld64_lld|clang_darwin|bitcode_strip|noop] [--target <path>] [--arg <v>]... [--env <K=V>]...");
+        return 2;
     };
+    if !matches!(
+        mode.as_str(),
+        "passthrough" | "ld64_lld" | "clang_darwin" | "bitcode_strip" | "noop"
+    ) {
+        eprintln!("darwinkit-shim: unknown shim mode '{mode}'");
+        return 2;
+    }
+    let has_newline = |s: &str| s.contains('\n') || s.contains('\r');
+    if target.as_deref().is_some_and(has_newline)
+        || extra_args.iter().any(|s| has_newline(s))
+        || extra_envs.iter().any(|s| has_newline(s))
+    {
+        eprintln!("darwinkit-shim: config values must not contain CR/LF newlines");
+        return 2;
+    }
     if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
         if let Err(e) = fs::create_dir_all(parent) {
             eprintln!("darwinkit-shim: mkdir {}: {e}", parent.display());
-            return ExitCode::from(1);
+            return 1;
         }
     }
     let mut body = format!("mode={mode}\n");
@@ -1430,53 +1676,63 @@ fn write_shim_command(self_exe: &Path, args: &[OsString]) -> ExitCode {
     let sidecar = sidecar_path(&dest);
     if let Err(e) = fs::write(&sidecar, body.as_bytes()) {
         eprintln!("darwinkit-shim: write {}: {e}", sidecar.display());
-        return ExitCode::from(1);
+        return 1;
     }
-    if dest != self_exe {
-        if let Err(e) = fs::copy(self_exe, &dest) {
-            eprintln!("darwinkit-shim: copy {} -> {}: {e}", self_exe.display(), dest.display());
-            return ExitCode::from(1);
+    let self_canon = fs::canonicalize(self_exe)
+        .map(|p| strip_win_verbatim_path(&p))
+        .unwrap_or_else(|_| self_exe.to_path_buf());
+    let dest_is_self = fs::canonicalize(&dest)
+        .map(|p| strip_win_verbatim_path(&p) == self_canon)
+        .unwrap_or(false);
+    if !dest_is_self {
+        if let Err(e) = fs::copy(&self_canon, &dest) {
+            eprintln!(
+                "darwinkit-shim: copy {} -> {}: {e}",
+                self_canon.display(),
+                dest.display()
+            );
+            return 1;
         }
     }
-    ExitCode::from(0)
+    0
 }
 
-fn main() -> ExitCode {
-    let exe_path = match env::current_exe() {
+fn run_main() -> i32 {
+    let raw_exe_path = match env::current_exe() {
         Ok(p) => p,
         Err(e) => {
             eprintln!("darwinkit-shim: current_exe failed: {e}");
-            return ExitCode::from(1);
+            return 1;
         }
     };
     let user_args: Vec<OsString> = env::args_os().skip(1).collect();
-    let sidecar = sidecar_path(&exe_path);
+    let (exe_path, sidecar) = resolve_exe_and_sidecar(&raw_exe_path);
 
     if sidecar.is_file() {
         let text = match fs::read_to_string(&sidecar) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("darwinkit-shim: reading {}: {e}", sidecar.display());
-                return ExitCode::from(1);
+                return 1;
             }
         };
         let cfg = match parse_shim_config(&text) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("darwinkit-shim: {}: {e}", sidecar.display());
-                return ExitCode::from(1);
+                return 1;
             }
         };
         let base_dir = exe_path.parent().unwrap_or_else(|| Path::new("."));
         return match cfg.mode {
-            Mode::Noop => ExitCode::from(0),
+            Mode::Noop => 0,
             Mode::BitcodeStrip => run_bitcode_strip(&user_args),
             Mode::Ld64Lld => run_ld64_lld(base_dir, &cfg, &user_args),
             Mode::ClangDarwin => run_clang_darwin(base_dir, &cfg, &user_args),
             Mode::Passthrough => {
                 let Some(ref raw_target) = cfg.target else {
                     eprintln!("darwinkit-shim: {} missing target=", sidecar.display());
-                    return ExitCode::from(2);
+                    return 2;
                 };
                 let target = resolve_target(base_dir, raw_target);
                 run_child(&target, &cfg.args, &user_args, &cfg.envs)
@@ -1485,17 +1741,33 @@ fn main() -> ExitCode {
     }
 
     if user_args.first().is_some_and(|a| a == "--write") {
-        return write_shim_command(&exe_path, &user_args);
+        return write_shim_command(&raw_exe_path, &user_args);
     }
     if user_args.first().is_some_and(|a| a == "--version" || a == "-V") {
         println!("darwinkit-shim {}", env!("CARGO_PKG_VERSION"));
-        return ExitCode::from(0);
+        return 0;
     }
     eprintln!(
         "darwinkit-shim: no sidecar config at {} (or pass --write <dest> ...)",
         sidecar.display()
     );
-    ExitCode::from(2)
+    2
+}
+
+fn main() -> ExitCode {
+    let code = run_main();
+    if code == 0 {
+        return ExitCode::from(0);
+    }
+    // Preserve non-zero / negative Windows NTSTATUS crash codes AFTER all Drop guards
+    // (including TempFileGuard for rewritten @.rsp files) have executed in `run_main()`.
+    #[cfg(windows)]
+    std::process::exit(code);
+    #[cfg(not(windows))]
+    {
+        let byte = (code as u32 & 0xFF) as u8;
+        ExitCode::from(if byte == 0 { 1 } else { byte })
+    }
 }
 
 #[cfg(test)]
@@ -1526,9 +1798,213 @@ mod tests {
             OsString::from("-o"),
             dst.as_os_str().to_os_string(),
         ];
-        assert_eq!(run_bitcode_strip(&args), ExitCode::from(0));
+        assert_eq!(run_bitcode_strip(&args), 0);
         assert_eq!(fs::read(&dst).unwrap(), b"\xcf\xfa\xed\xfehello");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_win_verbatim_path_handles_drive_and_unc() {
+        assert_eq!(
+            strip_win_verbatim_path(Path::new(r"\\?\C:\Users\dev\xtool.exe")),
+            PathBuf::from(r"C:\Users\dev\xtool.exe")
+        );
+        assert_eq!(
+            strip_win_verbatim_path(Path::new(r"\\?\UNC\server\share\bin\xtool.exe")),
+            PathBuf::from(r"\\server\share\bin\xtool.exe")
+        );
+        assert_eq!(
+            strip_win_verbatim_path(Path::new(r"\\?\unc\server\share\bin\xtool.exe")),
+            PathBuf::from(r"\\server\share\bin\xtool.exe")
+        );
+        assert_eq!(
+            strip_win_verbatim_path(Path::new("/opt/darwinkit/bin/xtool")),
+            PathBuf::from("/opt/darwinkit/bin/xtool")
+        );
+    }
+
+    #[test]
+    fn resolve_exe_and_sidecar_checks_direct_first_then_canonical_symlink() {
+        let dir = env::temp_dir().join(format!("darwinkit-shim-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let pkg_bin = dir.join("pkg/bin");
+        let links_dir = dir.join("links");
+        fs::create_dir_all(&pkg_bin).unwrap();
+        fs::create_dir_all(&links_dir).unwrap();
+
+        let real_exe = pkg_bin.join("xtool.exe");
+        let real_shim = pkg_bin.join("xtool.shim");
+        fs::write(&real_exe, b"stub").unwrap();
+        fs::write(&real_shim, b"mode=noop\n").unwrap();
+
+        // 1. WinGet-style symlink with NO sidecar next to the link falls back to canonical target.
+        let winget_link = links_dir.join("xtool.exe");
+        #[cfg(unix)]
+        let sym_ok = std::os::unix::fs::symlink(&real_exe, &winget_link).is_ok();
+        #[cfg(windows)]
+        let sym_ok = std::os::windows::fs::symlink_file(&real_exe, &winget_link).is_ok();
+        if sym_ok {
+            let (resolved_exe, resolved_sidecar) = resolve_exe_and_sidecar(&winget_link);
+            let expected_exe = strip_win_verbatim_path(&fs::canonicalize(&real_exe).unwrap());
+            let expected_shim = sidecar_path(&expected_exe);
+            assert_eq!(resolved_exe, expected_exe);
+            assert_eq!(resolved_sidecar, expected_shim);
+
+            // 2. Alias symlink (`foo.exe -> xtool.exe`) WITH sibling `foo.shim` keeps the alias!
+            let alias_link = links_dir.join("foo.exe");
+            let alias_shim = links_dir.join("foo.shim");
+            #[cfg(unix)]
+            let alias_ok = std::os::unix::fs::symlink(&real_exe, &alias_link).is_ok();
+            #[cfg(windows)]
+            let alias_ok = std::os::windows::fs::symlink_file(&real_exe, &alias_link).is_ok();
+            if alias_ok {
+                fs::write(&alias_shim, b"mode=noop\n").unwrap();
+                let (alias_exe, alias_sidecar) = resolve_exe_and_sidecar(&alias_link);
+                assert_eq!(alias_exe, alias_link);
+                assert_eq!(alias_sidecar, alias_shim);
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_ld64_lld_returns_error_code_and_drops_temp_rsp_guard() {
+        let dir = env::temp_dir().join(format!("darwinkit-shim-rsp-drop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let xcode_dev = dir.join("Xcode.app/Contents/Developer");
+        let sim_sdk = xcode_dev.join("Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator26.5.sdk");
+        let tc_bin = dir.join("apple-tc/bin");
+        fs::create_dir_all(sim_sdk.join("System/Library/Frameworks")).unwrap();
+        fs::create_dir_all(&tc_bin).unwrap();
+
+        let rsp = dir.join("in.rsp");
+        fs::write(
+            &rsp,
+            "-F /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk/System/Library/Frameworks\n",
+        )
+        .unwrap();
+
+        // Point target at a guaranteed-missing executable so run_ld64_lld returns 127 cleanly
+        // without terminating the process, allowing TempFileGuard to remove temp .rsp files.
+        let cfg = ShimConfig {
+            mode: Mode::Ld64Lld,
+            target: Some(dir.join("missing-ld64-lld-binary").to_string_lossy().into_owned()),
+            args: Vec::new(),
+            envs: Vec::new(),
+        };
+        let user_args = vec![
+            OsString::from("-platform_version"),
+            OsString::from("ios-simulator"),
+            OsString::from("17.0"),
+            OsString::from("26.5"),
+            OsString::from("-syslibroot"),
+            sim_sdk.as_os_str().to_os_string(),
+            OsString::from(format!("@{}", rsp.display())),
+        ];
+        // Use an isolated per-test temp directory so parallel unit tests in the same cargo-test
+        // PID cannot race on env::temp_dir() while checking TempFileGuard cleanup.
+        let rsp_tmp = dir.join("rsp-tmp");
+        fs::create_dir_all(&rsp_tmp).unwrap();
+
+        // Confirm these inputs actually rewrite the @rsp into a temp file inside rsp_tmp.
+        let tokens = collect_effective_tokens(&user_args);
+        let (_, _, check_guard) =
+            transform_ld_args_in(&tc_bin, &cfg, &user_args, &tokens, false, &rsp_tmp);
+        assert_eq!(check_guard.0.len(), 1);
+        assert!(check_guard.0[0].starts_with(&rsp_tmp));
+        assert!(check_guard.0[0].is_file());
+        drop(check_guard);
+        assert_eq!(fs::read_dir(&rsp_tmp).unwrap().count(), 0);
+
+        // Now run run_ld64_lld_in with the missing target binary: it must return 127 without
+        // exiting the process and TempFileGuard must delete the rewritten dk-ld-*.rsp file.
+        let code = run_ld64_lld_in(&tc_bin, &cfg, &user_args, &rsp_tmp);
+        assert_eq!(code, 127);
+        let remaining: Vec<PathBuf> = fs::read_dir(&rsp_tmp)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "run_ld64_lld must clean up temp dk-ld-*.rsp files on non-zero exit, found: {remaining:?}"
+        );
+
+        // Also verify empty quoted arguments survive tokenize_rsp.
+        assert_eq!(tokenize_rsp(r#"-D "" -o out"#), vec!["-D", "", "-o", "out"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relocatable_filelist_skips_multi_arg_ld64_flags() {
+        let raw_args = [
+            "-r",
+            "-filelist",
+            "objs.LinkFileList",
+            "-rpath",
+            "@executable_path/Frameworks",
+            "-sdk_version",
+            "18.0",
+            "-ios_simulator_version_min",
+            "17.0",
+            "-add_ast_path",
+            "Foo.swiftmodule",
+            "-mllvm",
+            "-enable-foo",
+            "-cache_path_lto",
+            "/tmp/lto-cache",
+            "-force_load",
+            "libForce.a",
+            "-u",
+            "_kept_sym",
+            "-reexport_framework",
+            "CoreFoo",
+            "-sectcreate",
+            "__TEXT",
+            "__info_plist",
+            "Info.plist",
+            "-segprot",
+            "__TEXT",
+            "rx",
+            "rx",
+            "-sectalign",
+            "__DATA",
+            "__custom",
+            "0x10",
+            "-segaddr",
+            "__FOO",
+            "0x100000000",
+            "-alias",
+            "_orig",
+            "_aliased",
+            "-rename_segment",
+            "__OLD",
+            "__NEW",
+            "-rename_section",
+            "__A",
+            "__b",
+            "__C",
+            "__d",
+            "-move_to_ro_segment",
+            "__RO",
+            "syms.txt",
+            "extra.o",
+            "-dependency_info",
+            "deps.dat",
+            "-o",
+            "out.o",
+        ];
+        let os_args: Vec<OsString> = raw_args.iter().map(OsString::from).collect();
+        let tokens: Vec<String> = raw_args.iter().map(|s| (*s).to_string()).collect();
+        let plan = parse_relocatable_archive_plan(&os_args, &tokens);
+        assert_eq!(plan.filelists, vec![OsString::from("objs.LinkFileList")]);
+        assert_eq!(plan.output, Some(OsString::from("out.o")));
+        assert_eq!(plan.dep_info, Some(OsString::from("deps.dat")));
+        assert_eq!(
+            plan.extra_inputs,
+            vec![OsString::from("extra.o")],
+            "multi-arg ld64 flag values must never be classified as positional object inputs"
+        );
     }
 
     #[test]

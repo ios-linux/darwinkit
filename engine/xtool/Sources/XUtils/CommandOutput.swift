@@ -60,12 +60,22 @@ extension CommandOutput {
     /// Create a `FileDescriptor` for writing to the given `CommandOutput` stream.
     public func makeDescriptor(for stream: Stream) throws -> FileDescriptor {
         let (readFD, writeFD) = try FileDescriptor.pipe()
-        let input = try DispatchInput(fileDesciptor: readFD)
-        // no need to keep a handle to the task, it'll terminate when writeFD is closed
+        let input: DispatchInput
+        do {
+            input = try DispatchInput(fileDesciptor: readFD)
+        } catch {
+            try? readFD.close()
+            try? writeFD.close()
+            throw error
+        }
+        // Drain until writeFD closes (EOF) or errors, wait for DispatchIO cleanup to finish
+        // releasing readFD, then close readFD so subprocess pipes never leak file descriptors.
         Task {
             while let next = try? await input.read() {
                 self.write(next, stream, false)
             }
+            await input.close()
+            try? readFD.close()
         }
         return writeFD
     }

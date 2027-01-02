@@ -34,7 +34,7 @@ struct PackOperation {
 
         let configPath = URL(fileURLWithPath: "xtool.yml")
         let explicitSchema: PackSchema?
-        if FileManager.default.fileExists(atPath: configPath.path) {
+        if FileManager.default.fileExists(atPath: configPath.nativeFileSystemPath) {
             explicitSchema = try await PackSchema(url: configPath)
         } else {
             explicitSchema = nil
@@ -74,7 +74,7 @@ struct PackOperation {
         } else {
             schema = .default
             d.out.print("""
-            warning: Could not locate configuration file '\(configPath.path)'. Using default \
+            warning: Could not locate configuration file '\(configPath.nativeFileSystemPath)'. Using default \
             configuration with 'com.example' organization ID.
             """)
         }
@@ -148,7 +148,7 @@ struct DevXcodeCommand: AsyncParsableCommand {
 
     func run() async throws {
         let result = try await PackOperation(xcode: true).run()
-        d.out.print("Wrote to \(result.path)")
+        d.out.print("Wrote to \(result.nativeFileSystemPath)")
     }
 }
 
@@ -249,10 +249,10 @@ struct DevBuildCommand: AsyncParsableCommand {
             isDirectory: true
         )
         let hasXToolManifest = FileManager.default.fileExists(
-            atPath: workingDir.appendingPathComponent("xtool.yml").path
+            atPath: workingDir.appendingPathComponent("xtool.yml").nativeFileSystemPath
         )
         let hasSwiftPackage = FileManager.default.fileExists(
-            atPath: workingDir.appendingPathComponent("Package.swift").path
+            atPath: workingDir.appendingPathComponent("Package.swift").nativeFileSystemPath
         )
         let url: URL
         if !hasXToolManifest,
@@ -287,14 +287,14 @@ struct DevBuildCommand: AsyncParsableCommand {
 
         let finalURL: URL
         if ipa {
-            finalURL = try await packageIPA(from: url)
+            finalURL = try await Self.packageIPA(from: url)
         } else if dmg {
             let dmgURL = url.deletingPathExtension().appendingPathExtension("dmg")
             finalURL = try await DMGPackager().package(sourceBundleURL: url, outputDMGURL: dmgURL)
         } else {
             finalURL = url
         }
-        d.out.print("Wrote to \(finalURL.path)")
+        d.out.print("Wrote to \(finalURL.nativeFileSystemPath)")
     }
 
     private func signWithAuthToken(_ token: AuthToken, appURL: URL) async throws {
@@ -314,12 +314,18 @@ struct DevBuildCommand: AsyncParsableCommand {
         }
     }
 
-    private func packageIPA(from url: URL) async throws -> URL {
+    /// Stages `<App>.app` into a `Payload/` temporary directory by copying (so a packaging
+    /// error never destroys the built `.app` and cross-drive `C:\ <-> D:\` workspaces succeed),
+    /// compresses it into an `.ipa`, and moves the resulting `.ipa` next to the `.app` with a
+    /// cross-volume copy+remove fallback.
+    package static func packageIPA(from url: URL) async throws -> URL {
         @Dependency(\.zipCompressor) var compressor
+        let fm = FileManager.default
         let finalURL = url.deletingPathExtension().appendingPathExtension("ipa")
         let tmpDir = try TemporaryDirectory(name: "Payload")
         let payloadDir = tmpDir.url
-        try FileManager.default.moveItem(at: url, to: payloadDir.appendingPathComponent(url.lastPathComponent))
+        let stagedAppURL = payloadDir.appendingPathComponent(url.lastPathComponent)
+        try await fm.copyItem(at: url, to: stagedAppURL, preserveOwner: false)
         let ipaURL = try await compressor.compress(directory: payloadDir) { progress in
             if let progress {
                 let percent = Int(progress * 100)
@@ -329,9 +335,23 @@ struct DevBuildCommand: AsyncParsableCommand {
             }
         }
         d.out.print()
-        try? FileManager.default.removeItem(at: finalURL)
-        try FileManager.default.moveItem(at: ipaURL, to: finalURL)
+        try moveFileReplacing(from: ipaURL, to: finalURL)
         return finalURL
+    }
+
+    private static func moveFileReplacing(from source: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destination.nativeFileSystemPath) {
+            try fm.removeItem(at: destination)
+        }
+        do {
+            try fm.moveItem(at: source, to: destination)
+        } catch {
+            // Cross-volume moves (e.g., C:\ <-> D:\ on Windows or /tmp <-> workspace on Linux)
+            // fail rename/MoveFileExW; copy into place and remove the temporary archive.
+            try fm.copyItem(at: source, to: destination)
+            try? fm.removeItem(at: source)
+        }
     }
 }
 
@@ -437,7 +457,7 @@ struct SimInstallOperation {
     func run() async throws {
         try await Subprocess.run(
             .path("/usr/bin/xcrun"),
-            arguments: ["simctl", "install", simulator, path.path],
+            arguments: ["simctl", "install", simulator, path.nativeFileSystemPath],
             output: .discarded
         )
         .checkSuccess()

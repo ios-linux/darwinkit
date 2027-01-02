@@ -9,11 +9,13 @@
 
 import Foundation
 import SwiftyMobileDevice
+import XUtils
 
 public final class IPAUploader: Sendable {
 
     public enum Error: Swift.Error {
         case unexpectedSymlink(at: URL)
+        case shortWrite
     }
 
     private static let packagePath = URL(fileURLWithPath: "/PublicStaging")
@@ -39,29 +41,50 @@ public final class IPAUploader: Sendable {
         self.client = try await connection.startClient()
     }
 
+    /// Writes all bytes of `buf` via `write`, advancing past partial writes with `buf.dropFirst(bufWritten)`
+    /// and failing cleanly if the underlying sink makes zero forward progress.
+    package static func writeChunkAll(
+        _ buf: Data,
+        write: (Data) throws -> Int,
+        onBytesWritten: (Int) -> Void = { _ in }
+    ) throws {
+        let bufSize = buf.count
+        var bufWritten = 0
+        while bufWritten < bufSize {
+            let remaining = bufWritten == 0 ? buf : Data(buf.dropFirst(bufWritten))
+            let written = try write(remaining)
+            guard written > 0 else {
+                throw Error.shortWrite
+            }
+            bufWritten += written
+            onBytesWritten(written)
+        }
+    }
+
     private func upload(_ src: URL, to dest: URL, progress: (Double) -> Void) async throws {
-        let srcData = try Data(contentsOf: src)
-        let size = srcData.count
+        let attrs = try FileManager.default.attributesOfItem(atPath: src.nativeFileSystemPath)
+        let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
         let sizeDouble = Double(size)
+        let handle = try FileHandle(forReadingFrom: src)
+        defer { try? handle.close() }
         let destFile = try client.open(dest, mode: .writeOnly)
 
         let bufferSize = Self.bufferSize
 
         var totalWritten = 0
-        while totalWritten != size {
+        while true {
             if totalWritten != 0 {
                 await Task.yield()
                 try Task.checkCancellation()
             }
-            let buf = srcData.dropFirst(totalWritten).prefix(bufferSize)
-            let bufSize = buf.count
-            var bufWritten = 0
-            while bufWritten < bufSize {
-                // not sure if rewriting the same buf is a bug but ideviceinstaller does it this way
-                let written = try destFile.write(buf)
-                bufWritten += written
+            guard let buf = try handle.read(upToCount: bufferSize), !buf.isEmpty else {
+                break
+            }
+            try Self.writeChunkAll(buf, write: { try destFile.write($0) }) { written in
                 totalWritten += written
-                progress(Double(totalWritten) / sizeDouble)
+                if sizeDouble > 0 {
+                    progress(min(Double(totalWritten) / sizeDouble, 1.0))
+                }
             }
         }
     }

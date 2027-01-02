@@ -13,9 +13,19 @@ package enum MachOUUID {
         try read(Data(contentsOf: url, options: .mappedIfSafe))
     }
 
+    private static let cpuSubtypeCapabilityMask: UInt32 = 0x00FF_FFFF
+
     package static func verify(executable: [Slice], symbols: [Slice]) throws {
         guard !executable.isEmpty, executable.allSatisfy({ $0.uuid != nil }),
-              executable.count == symbols.count, executable.allSatisfy(symbols.contains) else {
+              executable.count == symbols.count,
+              executable.allSatisfy({ execSlice in
+                  symbols.contains { symSlice in
+                      execSlice.cpuType == symSlice.cpuType
+                          && (execSlice.cpuSubtype & cpuSubtypeCapabilityMask)
+                              == (symSlice.cpuSubtype & cpuSubtypeCapabilityMask)
+                          && execSlice.uuid == symSlice.uuid
+                  }
+              }) else {
             throw StringError("dSYM UUIDs do not match the executable.")
         }
     }
@@ -53,8 +63,10 @@ package enum MachOUUID {
             }
             let bytes = header.data.dropFirst(start).prefix(Int(size))
             let slice = try thin(bytes)
-            guard slice.cpuType == cpu, slice.cpuSubtype == subtype,
-                  architectures.insert(cpu << 32 | subtype).inserted else {
+            let maskedSubtype = UInt32(subtype) & cpuSubtypeCapabilityMask
+            guard slice.cpuType == cpu,
+                  (slice.cpuSubtype & cpuSubtypeCapabilityMask) == maskedSubtype,
+                  architectures.insert(cpu << 32 | UInt64(maskedSubtype)).inserted else {
                 throw StringError("Inconsistent universal Mach-O architecture.")
             }
             result.append(slice)

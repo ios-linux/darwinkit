@@ -59,7 +59,7 @@ struct DevSDKBuildCommand: AsyncParsableCommand {
         let output = URL(fileURLWithPath: outputDir, isDirectory: true).appending(path: "darwin.xtoolsdk")
         let builder = SDKBuilder(input: input, output: output, arch: builderArch, mode: .buildSlim)
         try await builder.buildSDK()
-        d.out.print("Built SDK at \(output.path). You can install it with `xtool sdk install`.")
+        d.out.print("Built SDK at \(output.nativeFileSystemPath). You can install it with `xtool sdk install`.")
     }
 }
 
@@ -143,7 +143,7 @@ struct DevSDKStatusCommand: AsyncParsableCommand {
     func run() async throws {
         if let sdk = try DarwinSDK.current() {
             d.out.print("Darwin SDK is installed")
-            d.out.print("  Path: \(sdk.bundle.path)")
+            d.out.print("  Path: \(sdk.bundle.nativeFileSystemPath)")
             d.out.print("  Flavor: \(sdk.flavor)")
             d.out.print("  Version: \(sdk.version)")
         } else {
@@ -259,12 +259,13 @@ struct InstallSDKOperation {
         #else
 
         let temporaryBundle = try DarwinSDK.prepareTemporaryBundle()
+        let trimmedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
 
-        if path.hasSuffix(".xtoolsdk") {
+        if trimmedPath.hasSuffix(".xtoolsdk") {
             d.out.print("Installing prebuilt SDK...")
             try await FileManager.default.copyItem(at: URL(filePath: path), to: temporaryBundle.url, preserveOwner: false)
         } else {
-            // validate input before removing existing SDK
+            // validate input before modifying any existing SDK
             let input = try SDKBuilder.Input(path: path)
             let arch = try ArchSelection.auto.sdkBuilderArch
 
@@ -273,11 +274,8 @@ struct InstallSDKOperation {
             try await builder.buildSDK()
         }
 
-        if let sdk = try DarwinSDK.current() {
-            d.out.print("Removing existing SDK...")
-            try sdk.remove()
-        }
-
+        // Atomically prepares host clang resources, writes toolsets, and swaps the new SDK
+        // into place with backup/rollback so an install failure never deletes a working SDK.
         try await temporaryBundle.install()
         #endif
     }
@@ -300,7 +298,7 @@ struct UpdateSDKOperation {
             """)
         }
 
-        let input = try SDKBuilder.Input(path: xcode.path)
+        let input = try SDKBuilder.Input(path: xcode.nativeFileSystemPath)
         let arch = try ArchSelection.auto.sdkBuilderArch
 
         let temporaryBundle = try DarwinSDK.prepareTemporaryBundle()
@@ -308,15 +306,12 @@ struct UpdateSDKOperation {
         try await builder.buildSDK()
 
         guard DarwinSDK(bundle: temporaryBundle.url) != nil else {
-            throw Console.Error("Invalid Darwin SDK at '\(temporaryBundle.url.path)'")
+            throw Console.Error("Invalid Darwin SDK at '\(temporaryBundle.url.nativeFileSystemPath)'")
         }
 
-        try FileManager.default.moveItem(
-            at: xcode,
-            to: temporaryBundle.url.appendingPathComponent("Xcode.app")
-        )
-        try existing.remove()
-        try await temporaryBundle.install()
+        // Prepare host clang headers & platform toolsets FIRST, then atomically swap while
+        // preserving Xcode.app with rollback on failure so user's Xcode.app is never lost.
+        try await temporaryBundle.install(preservingXcodeFrom: existing)
 
         d.out.print("Updated SDK")
         #endif

@@ -377,6 +377,7 @@ const MAX_MUX_FRAME: usize = 256 * 1024 * 1024;
 const PIPE_BUF_CAP: usize = 1024 * 1024;
 const SOCK_BUF_BYTES: i32 = 4 * 1024 * 1024;
 const OUT_QUEUE_CAP: usize = 512;
+const CONN_IN_QUEUE_CAP: usize = 256;
 const MAX_OFFER_BYTES: usize = 16 * 1024;
 const POOL_MIN_BYTES: usize = 4 * 1024;
 const POOL_LARGE_BYTES: usize = 8 * 1024 * 1024;
@@ -959,7 +960,7 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
 
     let (out_tx, out_rx) = mpsc::sync_channel::<MuxOut>(OUT_QUEUE_CAP);
     let (done_tx, done_rx) = mpsc::channel::<()>();
-    let _writer_thread = std::thread::Builder::new()
+    let writer_thread = std::thread::Builder::new()
         .name("win-mux-tx".into())
         .spawn(move || {
             let mut w = BufWriter::with_capacity(PIPE_BUF_CAP, output);
@@ -992,11 +993,12 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
     let is_cpu = gpu.kind == "cpu";
     let rx_pool = BufPool::default();
     let tx_pool = BufPool::default();
-    // Per-connection unbounded channel + monotonic generation so a single slow client (e.g. cold
-    // shader compile) can never block the shared vmbus reader (`serve_mux_io`) and freeze other
-    // connections (darwinkit#30), and a displaced duplicate MUX_OPEN cannot tear down the new conn.
-    let conns: Arc<Mutex<HashMap<u32, (u64, mpsc::Sender<PooledBuf>)>>> =
+    // Per-connection bounded channel (`CONN_IN_QUEUE_CAP`) + monotonic generation so a stalled
+    // client cannot cause unbounded RAM/OOM growth while normal pipelined bursts never stall the
+    // shared reader, and a displaced duplicate MUX_OPEN cannot tear down the new conn.
+    let conns: Arc<Mutex<HashMap<u32, (u64, mpsc::SyncSender<PooledBuf>)>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let mut worker_handles: Vec<std::thread::JoinHandle<()>> = Vec::new();
     let mut next_gen: u64 = 1;
     let mut r = BufReader::with_capacity(PIPE_BUF_CAP, input);
     let mut hdr = [0u8; 12];
@@ -1016,8 +1018,9 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
         }
         match kind {
             MUX_OPEN => {
+                worker_handles.retain(|h| !h.is_finished());
                 let peer = String::from_utf8_lossy(&payload).into_owned();
-                let (c_tx, c_rx) = mpsc::channel::<PooledBuf>();
+                let (c_tx, c_rx) = mpsc::sync_channel::<PooledBuf>(CONN_IN_QUEUE_CAP);
                 let gen = next_gen;
                 next_gen = next_gen.wrapping_add(1);
                 let tx_out = out_tx.clone();
@@ -1039,7 +1042,7 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
                 let tx_close = out_tx.clone();
                 let conns_t = conns.clone();
                 conns.lock().unwrap().insert(conn_id, (gen, c_tx));
-                if std::thread::Builder::new()
+                match std::thread::Builder::new()
                     .name(format!("conn{conn_id}"))
                     .spawn(move || {
                         crate::conn::serve_channel(
@@ -1066,19 +1069,29 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
                             });
                         }
                     })
-                    .is_err()
                 {
-                    let mut guard = conns.lock().unwrap();
-                    if guard.get(&conn_id).is_some_and(|(g, _)| *g == gen) {
-                        guard.remove(&conn_id);
+                    Ok(handle) => worker_handles.push(handle),
+                    Err(_) => {
+                        let mut guard = conns.lock().unwrap();
+                        if guard.get(&conn_id).is_some_and(|(g, _)| *g == gen) {
+                            guard.remove(&conn_id);
+                        }
                     }
                 }
             }
             MUX_DATA => {
-                let mut guard = conns.lock().unwrap();
-                if let Some((_, tx)) = guard.get(&conn_id) {
+                // Clone the SyncSender and release `conns` BEFORE calling blocking `tx.send(...)`
+                // so a full bounded channel can never deadlock against a worker exiting and locking `conns`.
+                let target = {
+                    let guard = conns.lock().unwrap();
+                    guard.get(&conn_id).map(|(g, tx)| (*g, tx.clone()))
+                };
+                if let Some((gen, tx)) = target {
                     if tx.send(payload).is_err() {
-                        guard.remove(&conn_id);
+                        let mut guard = conns.lock().unwrap();
+                        if guard.get(&conn_id).is_some_and(|(g, _)| *g == gen) {
+                            guard.remove(&conn_id);
+                        }
                     }
                 }
             }
@@ -1088,11 +1101,17 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
             _ => {}
         }
     }
+    // Close all connection senders so every worker thread observes channel EOF and exits cleanly.
     conns.lock().unwrap().clear();
+    for handle in worker_handles {
+        let _ = handle.join();
+    }
     drop(out_tx);
-    // Give the stdout writer a brief grace window to flush, then return cleanly so callers
-    // (serve_wsl_bridge child cleanup & Device::drop VkPipelineCache flush) execute (darwinkit#30).
-    let _ = done_rx.recv_timeout(std::time::Duration::from_secs(1));
+    // Give the stdout/TCP writer a grace window to flush, then join if done so callers
+    // (serve_wsl_bridge child cleanup & Device::drop VkPipelineCache flush) execute cleanly (darwinkit#30).
+    if done_rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok() {
+        let _ = writer_thread.join();
+    }
     crate::conn::shutdown_pipeline_precompile();
     crate::hang::stop();
     crate::memstat::stop();
@@ -1276,5 +1295,25 @@ mod tests {
             ]
         );
         assert_eq!(loopback, vec![std::net::Ipv4Addr::new(127, 0, 0, 1)]);
+    }
+
+    #[test]
+    fn conn_in_queue_is_bounded_and_applies_backpressure() {
+        assert!(CONN_IN_QUEUE_CAP > 0 && CONN_IN_QUEUE_CAP <= 1024);
+        let (tx, rx) = mpsc::sync_channel::<PooledBuf>(CONN_IN_QUEUE_CAP);
+        for _ in 0..CONN_IN_QUEUE_CAP {
+            tx.try_send(PooledBuf::from_vec(vec![0u8; 4]))
+                .expect("queue should accept up to CONN_IN_QUEUE_CAP frames");
+        }
+        assert!(
+            matches!(
+                tx.try_send(PooledBuf::from_vec(vec![0u8; 4])),
+                Err(mpsc::TrySendError::Full(_))
+            ),
+            "bounded sync_channel must apply backpressure once full"
+        );
+        let _ = rx.recv().unwrap();
+        tx.try_send(PooledBuf::from_vec(vec![1u8; 4]))
+            .expect("queue should accept again after draining one frame");
     }
 }

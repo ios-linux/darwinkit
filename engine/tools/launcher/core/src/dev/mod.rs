@@ -113,7 +113,7 @@ pub fn repo_root_dir() -> PathBuf {
         if let Some(r) = std::env::var_os("X86SIM_ROOT").filter(|v| !v.is_empty()) {
             return PathBuf::from(r);
         }
-        std::env::current_exe()
+        crate::canonical_current_exe()
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."))
@@ -128,7 +128,7 @@ pub fn current_bin() -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("x86sim.exe"))
+        crate::canonical_current_exe().unwrap_or_else(|_| PathBuf::from("x86sim.exe"))
     }
 }
 

@@ -994,11 +994,11 @@ pub fn clang(args: Vec<OsString>) -> Result<i32> {
     exec(toolchain().join("clang"), &[vec![OsString::from(ld), "-mlinker-version=1200".into()], args].concat())
 }
 
-/// Finds a bundled sibling binary next to `current_exe()`, under `<exe_dir>/../<sub_dir>/`,
+/// Finds a bundled sibling binary next to `canonical_current_exe()`, under `<exe_dir>/../<sub_dir>/`,
 /// or inside `$X86SIM_APP/bin` (Linux AppImage).
 pub fn find_bundled_binary(name: &str, extra_subdirs: &[&str]) -> Option<PathBuf> {
     let fname = format!("{name}{}", crate::platform::EXE_SUFFIX);
-    if let Ok(cur) = std::env::current_exe() {
+    if let Ok(cur) = crate::canonical_current_exe() {
         if let Some(dir) = cur.parent() {
             let direct = dir.join(&fname);
             if direct.is_file() {
@@ -1060,10 +1060,10 @@ pub fn actool(args: Vec<OsString>) -> Result<i32> {
         eprintln!("actool: detected recursive shim invocation; bundled actool binary not found");
         return Ok(127);
     }
-    let self_exe = std::env::current_exe().ok().and_then(|p| std::fs::canonicalize(p).ok());
+    let self_exe = crate::canonical_current_exe().ok();
     let is_self_wrapper = |p: &Path| -> bool {
         if let (Some(se), Ok(cp)) = (&self_exe, std::fs::canonicalize(p)) {
-            if &cp == se {
+            if &crate::strip_win_verbatim_prefix(&cp) == se {
                 return true;
             }
         }

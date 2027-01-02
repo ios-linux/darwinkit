@@ -103,7 +103,7 @@ struct TauriBundleCommand: AsyncParsableCommand {
                 outputDirectory: outputDirURL
             )
         )
-        d.out.print("Assembled \(result.appBundleURL.path)")
+        d.out.print("Assembled \(result.appBundleURL.nativeFileSystemPath)")
 
         let shouldSign = adhoc
             || signingCert != nil
@@ -114,8 +114,8 @@ struct TauriBundleCommand: AsyncParsableCommand {
             || timestampURL != nil
 
         let resolvedEntitlements = entitlements
-            .map { Self.resolvePath($0, relativeTo: workingDir).path }
-            ?? result.entitlementsURL?.path
+            .map { Self.resolvePath($0, relativeTo: workingDir).nativeFileSystemPath }
+            ?? result.entitlementsURL?.nativeFileSystemPath
 
         if shouldSign {
             let effectiveHardenedRuntime = hardenedRuntime
@@ -151,7 +151,7 @@ struct TauriBundleCommand: AsyncParsableCommand {
                     includeApplicationsSymlink: !noApplicationsSymlink
                 )
             )
-            d.out.print("Wrote to \(packagedDMG.path)")
+            d.out.print("Wrote to \(packagedDMG.nativeFileSystemPath)")
 
             if shouldSign {
                 try await SignCommand.runSigning(

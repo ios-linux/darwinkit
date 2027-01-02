@@ -1,5 +1,6 @@
 import Foundation
 import Subprocess
+import XUtils
 
 package enum ToolRegistry {
     package enum Errors: Error, CustomStringConvertible {
@@ -41,7 +42,7 @@ package enum ToolRegistry {
             for dir in envPath.split(separator: ";").map(String.init) where !dir.isEmpty {
                 for name in names {
                     let cand = URL(fileURLWithPath: dir).appendingPathComponent(name)
-                    if fm.fileExists(atPath: cand.path) {
+                    if fm.fileExists(atPath: cand.nativeFileSystemPath) {
                         return cand
                     }
                 }

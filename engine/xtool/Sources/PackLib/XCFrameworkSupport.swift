@@ -501,12 +501,12 @@ public enum XCFrameworkResolver {
             let expanded = try expandPattern(pattern, workingDirectory: workingDirectory)
             for url in expanded {
                 let real = url.resolvingSymlinksInPath().standardizedFileURL
-                if seen.insert(real.path).inserted {
+                if seen.insert(real.nativeFileSystemPath).inserted {
                     results.append(real)
                 }
             }
         }
-        return results.sorted { $0.path < $1.path }
+        return results.sorted { $0.nativeFileSystemPath < $1.nativeFileSystemPath }
     }
 
     private static func expandPattern(_ raw: String, workingDirectory: URL) throws -> [URL] {
@@ -514,7 +514,7 @@ public enum XCFrameworkResolver {
         let hasGlob = raw.contains("*") || raw.contains("?")
         if !hasGlob {
             let url = resolvePath(raw, relativeTo: workingDirectory)
-            guard fm.fileExists(atPath: url.path) else {
+            guard fm.fileExists(atPath: url.nativeFileSystemPath) else {
                 throw StringError("XCFramework path or directory not found: '\(raw)'")
             }
             if url.pathExtension == "xcframework" {
@@ -539,14 +539,16 @@ public enum XCFrameworkResolver {
         }
         let baseRaw = baseParts.isEmpty ? "." : baseParts.joined(separator: "/")
         let searchRoot = resolvePath(baseRaw.isEmpty ? "/" : baseRaw, relativeTo: workingDirectory)
-        guard fm.fileExists(atPath: searchRoot.path) else {
+        guard fm.fileExists(atPath: searchRoot.nativeFileSystemPath) else {
             return []
         }
         let globPattern = globParts.joined(separator: "/")
         let candidates = try findXCFrameworks(under: searchRoot)
-        let rootPrefix = searchRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootPrefix = searchRoot.resolvingSymlinksInPath().standardizedFileURL.nativeFileSystemPath
+            .replacingOccurrences(of: "\\", with: "/")
         return candidates.filter { cand in
-            let candPath = cand.resolvingSymlinksInPath().standardizedFileURL.path
+            let candPath = cand.resolvingSymlinksInPath().standardizedFileURL.nativeFileSystemPath
+                .replacingOccurrences(of: "\\", with: "/")
             let rel: String
             if candPath.hasPrefix(rootPrefix + "/") {
                 rel = String(candPath.dropFirst(rootPrefix.count + 1))
@@ -564,7 +566,7 @@ public enum XCFrameworkResolver {
             return [resolvedRoot]
         }
         var found: [URL] = []
-        var visited: Set<String> = [resolvedRoot.path]
+        var visited: Set<String> = [resolvedRoot.nativeFileSystemPath]
         var stack: [URL] = [resolvedRoot]
         while let current = stack.popLast() {
             let entries = try fm.contentsOfDirectory(
@@ -574,20 +576,20 @@ public enum XCFrameworkResolver {
             )
             for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: entry.path, isDirectory: &isDir), isDir.boolValue else {
+                guard fm.fileExists(atPath: entry.nativeFileSystemPath, isDirectory: &isDir), isDir.boolValue else {
                     continue
                 }
                 let canonical = entry.resolvingSymlinksInPath().standardizedFileURL
                 if entry.pathExtension == "xcframework" {
-                    if visited.insert(canonical.path).inserted {
+                    if visited.insert(canonical.nativeFileSystemPath).inserted {
                         found.append(canonical)
                     }
-                } else if visited.insert(canonical.path).inserted {
+                } else if visited.insert(canonical.nativeFileSystemPath).inserted {
                     stack.append(canonical)
                 }
             }
         }
-        return found.sorted { $0.path < $1.path }
+        return found.sorted { $0.nativeFileSystemPath < $1.nativeFileSystemPath }
     }
 
     static func globMatches(pattern: String, path: String) -> Bool {
@@ -648,44 +650,44 @@ public enum XCFrameworkResolver {
     ) async throws -> StagedFramework {
         let root = xcframeworkURL.resolvingSymlinksInPath().standardizedFileURL
         let plist = root.appendingPathComponent("Info.plist")
-        guard FileManager.default.fileExists(atPath: plist.path) else {
-            throw StringError("XCFramework is missing Info.plist at '\(plist.path)'.")
+        guard FileManager.default.fileExists(atPath: plist.nativeFileSystemPath) else {
+            throw StringError("XCFramework is missing Info.plist at '\(plist.nativeFileSystemPath)'.")
         }
         let manifest = try PropertyListDecoder().decode(Manifest.self, from: Data(contentsOf: plist))
-        let expectedVariant: String? = destination.isSimulator ? "simulator" : nil
+        let expectedVariant = destination.platform.xcframeworkPlatformVariant
         let matches = manifest.libraries.filter { entry in
-            entry.supportedPlatform == "ios"
+            destination.platform.matchesXCFrameworkPlatform(entry.supportedPlatform)
                 && entry.supportedPlatformVariant == expectedVariant
                 && entry.supportedArchitectures.contains(destination.architecture)
         }
         guard matches.count == 1, let slice = matches.first else {
             throw StringError(
-                "\(root.path): expected one slice for \(destination.clangTriple), found \(matches.count)."
+                "\(root.nativeFileSystemPath): expected one slice for \(destination.clangTriple), found \(matches.count)."
             )
         }
 
         let identifier = slice.libraryIdentifier
         guard isSafeRelativeSubpath(identifier), isSafeRelativeSubpath(slice.libraryPath) else {
-            throw StringError("Unsafe slice path in \(root.path): '\(identifier)/\(slice.libraryPath)'.")
+            throw StringError("Unsafe slice path in \(root.nativeFileSystemPath): '\(identifier)/\(slice.libraryPath)'.")
         }
         let sliceDir = root.appendingPathComponent(identifier, isDirectory: true).standardizedFileURL
         try BundleAssembler.verifyNoEscapingSymlinks(inside: sliceDir, allowedRoot: root)
 
         let payloadURL = sliceDir.appendingPathComponent(slice.libraryPath).standardizedFileURL
         let fm = FileManager.default
-        guard fm.fileExists(atPath: payloadURL.path) else {
-            throw StringError("XCFramework slice payload missing at '\(payloadURL.path)'.")
+        guard fm.fileExists(atPath: payloadURL.nativeFileSystemPath) else {
+            throw StringError("XCFramework slice payload missing at '\(payloadURL.nativeFileSystemPath)'.")
         }
 
         if payloadURL.pathExtension == "framework" {
             let inferredName = payloadURL.deletingPathExtension().lastPathComponent
             if strictNameMatch, let preferredName, inferredName != preferredName {
                 throw StringError(
-                    "Invalid framework layout in \(root.path): expected '\(preferredName).framework', found '\(slice.libraryPath)'."
+                    "Invalid framework layout in \(root.nativeFileSystemPath): expected '\(preferredName).framework', found '\(slice.libraryPath)'."
                 )
             }
             guard isSafeSingleComponent(inferredName) else {
-                throw StringError("Unsafe framework name '\(inferredName)' in '\(root.path)'.")
+                throw StringError("Unsafe framework name '\(inferredName)' in '\(root.nativeFileSystemPath)'.")
             }
             return try await resolveFrameworkSlice(
                 name: inferredName,
@@ -701,7 +703,7 @@ public enum XCFrameworkResolver {
             let strippedStem = stem.hasPrefix("lib") ? String(stem.dropFirst(3)) : stem
             let candidateName = preferredName ?? (strippedStem.isEmpty ? root.deletingPathExtension().lastPathComponent : strippedStem)
             guard isSafeSingleComponent(candidateName) else {
-                throw StringError("Unsafe static library name '\(candidateName)' in '\(root.path)'.")
+                throw StringError("Unsafe static library name '\(candidateName)' in '\(root.nativeFileSystemPath)'.")
             }
             if expectedLinkage == .dynamic {
                 throw StringError("XCFramework '\(candidateName)' contains static archive '\(slice.libraryPath)' but xtool.yml requested dynamic linkage.")
@@ -717,7 +719,7 @@ public enum XCFrameworkResolver {
             )
         } else {
             throw StringError(
-                "Unsupported XCFramework slice payload '\(slice.libraryPath)' in '\(root.path)' (expected .framework or .a)."
+                "Unsupported XCFramework slice payload '\(slice.libraryPath)' in '\(root.nativeFileSystemPath)' (expected .framework or .a)."
             )
         }
     }
@@ -735,7 +737,8 @@ public enum XCFrameworkResolver {
             at: frameworkURL,
             name: name,
             architecture: destination.architecture,
-            expectedIsSimulator: destination.isSimulator
+            expectedIsSimulator: destination.isSimulator,
+            expectedPlatform: destination.platform
         )
         if let expectedLinkage {
             switch (expectedLinkage, detected) {
@@ -762,7 +765,8 @@ public enum XCFrameworkResolver {
                 let thinnedFW = thinnedDir.appendingPathComponent("\(name).framework", isDirectory: true)
                 try fm.createDirectory(at: thinnedDir, withIntermediateDirectories: true)
                 try fm.copyItem(at: effectiveFrameworkURL, to: thinnedFW)
-                let thinnedBin = thinnedFW.appendingPathComponent(name)
+                let thinnedEntry = thinnedFW.appendingPathComponent(name)
+                let thinnedBin = thinnedEntry.resolvingSymlinksInPath()
                 let fatCopy = thinnedDir.appendingPathComponent("\(name).fat.tmp")
                 try fm.moveItem(at: thinnedBin, to: fatCopy)
                 defer { try? fm.removeItem(at: fatCopy) }
@@ -771,7 +775,9 @@ public enum XCFrameworkResolver {
                     output: thinnedBin,
                     architecture: destination.architecture
                 )
-                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: thinnedBin.path)
+                #if !os(Windows)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: thinnedBin.nativeFileSystemPath)
+                #endif
                 effectiveFrameworkURL = thinnedFW.standardizedFileURL
             }
         }
@@ -828,17 +834,17 @@ public enum XCFrameworkResolver {
 
         if let rel = headersRelativePath, isSafeRelativeSubpath(rel) {
             let dir = sliceDir.appendingPathComponent(rel, isDirectory: true).standardizedFileURL
-            if fm.fileExists(atPath: dir.path) {
+            if fm.fileExists(atPath: dir.nativeFileSystemPath) {
                 headerDirs.append(dir)
             }
         } else {
             let defaultHeaders = sliceDir.appendingPathComponent("Headers", isDirectory: true).standardizedFileURL
-            if fm.fileExists(atPath: defaultHeaders.path) {
+            if fm.fileExists(atPath: defaultHeaders.nativeFileSystemPath) {
                 headerDirs.append(defaultHeaders)
             }
         }
         let modulesDir = sliceDir.appendingPathComponent("Modules", isDirectory: true).standardizedFileURL
-        if fm.fileExists(atPath: modulesDir.path) {
+        if fm.fileExists(atPath: modulesDir.nativeFileSystemPath) {
             moduleMaps.append(contentsOf: discoverModuleMaps(under: modulesDir))
         }
         for hdrDir in headerDirs {
@@ -894,7 +900,7 @@ public enum XCFrameworkResolver {
                 result.append(url.standardizedFileURL)
             }
         }
-        return result.sorted { $0.path < $1.path }
+        return result.sorted { $0.nativeFileSystemPath < $1.nativeFileSystemPath }
     }
 
     /// Discovers nested `.bundle` directories and standalone `PrivacyInfo.xcprivacy` manifests
@@ -914,7 +920,7 @@ public enum XCFrameworkResolver {
         var standalonePrivacy: URL?
 
         for dir in searchDirs {
-            guard fm.fileExists(atPath: dir.path) else { continue }
+            guard fm.fileExists(atPath: dir.nativeFileSystemPath) else { continue }
             let items = (try? fm.contentsOfDirectory(
                 at: dir,
                 includingPropertiesForKeys: [.isDirectoryKey],
@@ -1002,7 +1008,7 @@ public enum XCFrameworkResolver {
         let dirs = pathVal.split(separator: sep).map(String.init)
         for name in names {
             for dir in dirs where !dir.isEmpty {
-                let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name).path
+                let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name).nativeFileSystemPath
                 if fm.isExecutableFile(atPath: candidate) {
                     return candidate
                 }
@@ -1026,8 +1032,12 @@ public enum XCFrameworkResolver {
             && !value.contains(":") && !value.contains("\0")
     }
 
+    static func isAbsoluteHostPath(_ raw: String) -> Bool {
+        XUtils.isAbsoluteHostPath(raw)
+    }
+
     private static func resolvePath(_ raw: String, relativeTo base: URL) -> URL {
-        if (raw as NSString).isAbsolutePath {
+        if isAbsoluteHostPath(raw) {
             return URL(fileURLWithPath: raw).standardizedFileURL
         }
         return URL(fileURLWithPath: raw, relativeTo: base).standardizedFileURL
@@ -1190,11 +1200,11 @@ public enum BinaryTargetResolver {
 
         for target in targets {
             if let localPath = target.path, !localPath.isEmpty {
-                let url = (localPath as NSString).isAbsolutePath
+                let url = XCFrameworkResolver.isAbsoluteHostPath(localPath)
                     ? URL(fileURLWithPath: localPath).standardizedFileURL
                     : URL(fileURLWithPath: localPath, relativeTo: packageDirectory).standardizedFileURL
-                guard fm.fileExists(atPath: url.path) else {
-                    throw StringError("SwiftPM binaryTarget '\(target.name)' path not found at '\(url.path)'.")
+                guard fm.fileExists(atPath: url.nativeFileSystemPath) else {
+                    throw StringError("SwiftPM binaryTarget '\(target.name)' path not found at '\(url.nativeFileSystemPath)'.")
                 }
                 resolved.append((target.name, url))
                 continue
@@ -1216,7 +1226,7 @@ public enum BinaryTargetResolver {
             let entryDir = cacheRoot.appendingPathComponent("\(target.name)-\(expectedChecksum)", isDirectory: true)
             let marker = entryDir.appendingPathComponent(".verified")
 
-            if fm.fileExists(atPath: marker.path),
+            if fm.fileExists(atPath: marker.nativeFileSystemPath),
                let cachedXCFW = try findFirstXCFramework(under: entryDir) {
                 resolved.append((target.name, cachedXCFW))
                 continue
@@ -1250,15 +1260,15 @@ public enum BinaryTargetResolver {
             }
             try Data("\(expectedChecksum)\n".utf8).write(to: extractDir.appendingPathComponent(".verified"))
 
-            if !fm.fileExists(atPath: marker.path) {
-                if fm.fileExists(atPath: entryDir.path) {
+            if !fm.fileExists(atPath: marker.nativeFileSystemPath) {
+                if fm.fileExists(atPath: entryDir.nativeFileSystemPath) {
                     try? fm.removeItem(at: entryDir)
                 }
                 do {
                     try fm.moveItem(at: extractDir, to: entryDir)
                 } catch {
                     // Another concurrent build may have populated the exact same checksum directory.
-                    if !fm.fileExists(atPath: marker.path) {
+                    if !fm.fileExists(atPath: marker.nativeFileSystemPath) {
                         throw error
                     }
                 }
@@ -1328,8 +1338,8 @@ public enum BinaryTargetResolver {
 
     private static func fetchArchive(from rawURL: String, to destination: URL) async throws {
         if rawURL.hasPrefix("file://"), let parsed = URL(string: rawURL), parsed.isFileURL {
-            guard FileManager.default.fileExists(atPath: parsed.path) else {
-                throw StringError("Binary target local file not found: '\(parsed.path)'.")
+            guard FileManager.default.fileExists(atPath: parsed.nativeFileSystemPath) else {
+                throw StringError("Binary target local file not found: '\(parsed.nativeFileSystemPath)'.")
             }
             try FileManager.default.copyItem(at: parsed, to: destination)
             return
@@ -1393,7 +1403,7 @@ public enum BinaryTargetResolver {
         #else
         try await Subprocess.run(
             .name("unzip"),
-            arguments: ["-qq", "-o", archive.path, "-d", destination.path],
+            arguments: ["-qq", "-o", archive.nativeFileSystemPath, "-d", destination.nativeFileSystemPath],
             environment: HostToolEnvironment.child(),
             output: .currentStandardOutput,
             error: .currentStandardError
@@ -1763,7 +1773,7 @@ public enum BinaryTargetResolver {
                 #else
                 let res = try await Subprocess.run(
                     .name("unzip"),
-                    arguments: ["-p", archive.path, escapeUnzipGlobPattern(sm.path)],
+                    arguments: ["-p", archive.nativeFileSystemPath, escapeUnzipGlobPattern(sm.path)],
                     environment: HostToolEnvironment.child(),
                     output: .string(limit: 64 * 1024),
                     error: .currentStandardError
@@ -1996,6 +2006,6 @@ public enum BinaryTargetResolver {
                 enumerator.skipDescendants()
             }
         }
-        return found.sorted { $0.path < $1.path }.first
+        return found.sorted { $0.nativeFileSystemPath < $1.nativeFileSystemPath }.first
     }
 }

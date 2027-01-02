@@ -45,6 +45,84 @@ package struct OfflineSigningOptions: Sendable, Equatable {
         return appURL.appendingPathComponent("embedded.mobileprovision")
     }
 
+    package static func bundleIdentifier(for appURL: URL) -> String? {
+        for rel in ["Contents/Info.plist", "Info.plist"] {
+            let plistURL = appURL.appendingPathComponent(rel)
+            guard let data = try? Data(contentsOf: plistURL),
+                  let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                  let bid = dict["CFBundleIdentifier"] as? String,
+                  !bid.isEmpty else {
+                continue
+            }
+            return bid
+        }
+        return nil
+    }
+
+    /// Expands wildcard provisioning profile identifiers (`TEAMID.*` or `TEAMID.com.example.*`)
+    /// using the app bundle's concrete `CFBundleIdentifier` so iOS AMFI / `installd` never reject
+    /// offline-signed bundles with `0xe8008016`.
+    package static func expandWildcardIdentifier(_ value: String, bundleIdentifier: String) -> String {
+        guard value.hasSuffix("*"), let dot = value.firstIndex(of: ".") else {
+            return value
+        }
+        let team = String(value[..<dot])
+        guard !team.isEmpty else { return value }
+        let pattern = String(value[value.index(after: dot)...])
+        if pattern == "*" {
+            return "\(team).\(bundleIdentifier)"
+        }
+        if pattern.hasSuffix(".*") {
+            let requiredPrefix = String(pattern.dropLast(1)) // keeps trailing "."
+            if bundleIdentifier.hasPrefix(requiredPrefix) {
+                return "\(team).\(bundleIdentifier)"
+            }
+        }
+        return value
+    }
+
+    /// Serializes entitlements extracted from `profile` to XML plist data, expanding wildcard
+    /// `application-identifier`, `com.apple.application-identifier`, and `keychain-access-groups`
+    /// entries when `bundleIdentifier` is available.
+    package static func resolveProfileEntitlements(
+        from profile: Mobileprovision,
+        bundleIdentifier: String?
+    ) throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .xml
+        let rawData = try encoder.encode(profile.digest().entitlements)
+        guard let bundleIdentifier, !bundleIdentifier.isEmpty,
+              var dict = try PropertyListSerialization.propertyList(from: rawData, format: nil) as? [String: Any] else {
+            return rawData
+        }
+        var changed = false
+        for key in ["application-identifier", "com.apple.application-identifier"] {
+            if let current = dict[key] as? String {
+                let expanded = expandWildcardIdentifier(current, bundleIdentifier: bundleIdentifier)
+                if expanded != current {
+                    dict[key] = expanded
+                    changed = true
+                }
+            }
+        }
+        if let groups = dict["keychain-access-groups"] as? [String] {
+            let expandedGroups = groups.map { expandWildcardIdentifier($0, bundleIdentifier: bundleIdentifier) }
+            if expandedGroups != groups {
+                dict["keychain-access-groups"] = expandedGroups
+                changed = true
+            }
+        }
+        guard changed else { return rawData }
+        return try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
+    }
+
+    package static func resolveProfileEntitlements(
+        from profile: Mobileprovision,
+        for appURL: URL
+    ) throws -> Data {
+        try resolveProfileEntitlements(from: profile, bundleIdentifier: bundleIdentifier(for: appURL))
+    }
+
     package func sign(app appURL: URL, workingDir: URL, deep: Bool = true) async throws {
         let certURL = resolvePath(certPath, relativeTo: workingDir)
         let keyURL = resolvePath(keyPath, relativeTo: workingDir)
@@ -65,9 +143,7 @@ package struct OfflineSigningOptions: Sendable, Equatable {
             try profile.data().write(to: destProfile)
 
             if entitlementsPath == nil {
-                let encoder = PropertyListEncoder()
-                encoder.outputFormat = .xml
-                entitlementMapping[appURL] = try encoder.encode(profile.digest().entitlements)
+                entitlementMapping[appURL] = try Self.resolveProfileEntitlements(from: profile, for: appURL)
             }
         }
         if let entitlementsPath {

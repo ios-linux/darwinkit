@@ -9,6 +9,7 @@
 import Foundation
 import DeveloperAPI
 import Dependencies
+import XUtils
 
 public struct DeveloperServicesAddAppOperation: DeveloperServicesOperation {
 
@@ -25,7 +26,7 @@ public struct DeveloperServicesAddAppOperation: DeveloperServicesOperation {
         public var description: String {
             switch self {
             case .invalidApp(let url):
-                "Invalid app: \(url.path)"
+                "Invalid app: \(url.nativeFileSystemPath)"
             case .tooManyAppGroups(let bundleID, let groups):
                 """
                 App '\(bundleID)' requests multiple app groups: \(groups.map(\.rawValue).joined(separator: ", ")), \
@@ -50,11 +51,12 @@ public struct DeveloperServicesAddAppOperation: DeveloperServicesOperation {
         entitlements: Entitlements,
         isFreeTeam: Bool
     ) async throws -> Components.Schemas.BundleId {
-        let newBundleID = ProvisioningIdentifiers.identifier(fromSanitized: bundleID, context: self.context)
+        let sanitized = ProvisioningIdentifiers.sanitize(identifier: bundleID)
+        let newBundleID = ProvisioningIdentifiers.identifier(fromSanitized: sanitized, context: self.context)
 
         let existing = try await context.developerAPIClient
             .bundleIdsGetCollection(query: .init(
-                filter_lbrack_identifier_rbrack_: [bundleID]
+                filter_lbrack_identifier_rbrack_: [newBundleID]
             ))
             .ok.body.json.data
             // filter[identifier] is a prefix filter so we need to manually upgrade to equality
@@ -64,7 +66,7 @@ public struct DeveloperServicesAddAppOperation: DeveloperServicesOperation {
         if let existing {
             appID = existing
         } else {
-            let name = ProvisioningIdentifiers.appName(fromSanitized: bundleID)
+            let name = ProvisioningIdentifiers.appName(fromSanitized: sanitized)
             let createResponse = try await context.developerAPIClient.bundleIdsCreateInstance(
                 body: .json(
                     .init(
@@ -198,7 +200,9 @@ public struct DeveloperServicesAddAppOperation: DeveloperServicesOperation {
         }
 
         let appID = try await upsertApp(bundleID: bundleID, entitlements: entitlements, isFreeTeam: isFreeTeam)
-        let newBundleID = appID.attributes!.identifier!
+        guard let newBundleID = appID.attributes?.identifier, !newBundleID.isEmpty else {
+            throw Error.invalidApp(app)
+        }
 
         let teamID = try signingInfo.certificate.teamID()
         try entitlements.update(

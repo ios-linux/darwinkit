@@ -86,9 +86,9 @@ public struct OriginalHostCompiler: Sendable {
         args += frameworkAndLinkerFlags(for: request, sdkRoot: sdkRoot)
         args += request.extraSwiftFlags
         args += request.extraLinkerFlags.flatMap { ["-Xlinker", $0] }
-        args += request.swiftSources.map(\.path)
-        args += objcObjects.map(\.path)
-        args += ["-o", request.outputExecutableURL.path]
+        args += request.swiftSources.map(\.nativeFileSystemPath)
+        args += objcObjects.map(\.nativeFileSystemPath)
+        args += ["-o", request.outputExecutableURL.nativeFileSystemPath]
         return args
     }
 
@@ -185,7 +185,7 @@ public struct OriginalHostCompiler: Sendable {
             }
             if let swiftExport = fw.swiftExport {
                 for archive in swiftExport.staticLibraries {
-                    let absPath = archive.standardizedFileURL.path
+                    let absPath = archive.standardizedFileURL.nativeFileSystemPath
                     if seenArchives.insert(absPath).inserted {
                         args += ["-Xlinker", absPath]
                     }
@@ -193,9 +193,9 @@ public struct OriginalHostCompiler: Sendable {
                 continue
             }
             if let staticLib = fw.staticLibraryURL {
-                let absPath = staticLib.standardizedFileURL.path
+                let absPath = staticLib.standardizedFileURL.nativeFileSystemPath
                 if let forceLoad = fw.forceLoadArchiveURL {
-                    let forcePath = forceLoad.standardizedFileURL.path
+                    let forcePath = forceLoad.standardizedFileURL.nativeFileSystemPath
                     if seenForceLoads.insert(forcePath).inserted {
                         args += ["-Xlinker", "-force_load", "-Xlinker", forcePath]
                     }
@@ -204,13 +204,13 @@ public struct OriginalHostCompiler: Sendable {
                 }
                 continue
             }
-            let parent = fw.frameworkURL.standardizedFileURL.deletingLastPathComponent().path
+            let parent = fw.frameworkURL.standardizedFileURL.deletingLastPathComponent().nativeFileSystemPath
             if frameworkSearchDirs.insert(parent).inserted {
                 args += ["-F", parent, "-Xcc", "-F", "-Xcc", parent]
             }
             args += ["-framework", fw.name]
             if let forceLoad = fw.forceLoadArchiveURL {
-                let forcePath = forceLoad.standardizedFileURL.path
+                let forcePath = forceLoad.standardizedFileURL.nativeFileSystemPath
                 if seenForceLoads.insert(forcePath).inserted {
                     args += ["-Xlinker", "-force_load", "-Xlinker", forcePath]
                 }
@@ -235,12 +235,12 @@ public struct OriginalHostCompiler: Sendable {
                 selectors.contains { flag == $0 || flag.hasPrefix($0 + "=") }
             }
             if !hasCustomLinker {
-                args += ["-use-ld=lld", "-ld-path=\(lld.path)"]
+                args += ["-use-ld=lld", "-ld-path=\(lld.nativeFileSystemPath)"]
             }
         }
         let sdkSwiftLib = URL(fileURLWithPath: sdkRoot).appendingPathComponent("usr/lib/swift")
         if sdkSwiftLib.dirExists {
-            args += ["-L", sdkSwiftLib.path]
+            args += ["-L", sdkSwiftLib.nativeFileSystemPath]
         }
         if let platformSwiftLib = request.destination.swiftPlatformLibPath {
             args += ["-L", platformSwiftLib]
@@ -248,8 +248,8 @@ public struct OriginalHostCompiler: Sendable {
         // Pass <sdkRoot>/System/Library/SubFrameworks to the linker (ld64.lld) as well as the C/ObjC
         // frontend so Xcode 26.5+ SDK subframeworks such as UIUtilities.framework resolve at link time (#56).
         let subFrameworks = URL(fileURLWithPath: sdkRoot).appendingPathComponent("System/Library/SubFrameworks")
-        if subFrameworks.dirExists && frameworkSearchDirs.insert(subFrameworks.path).inserted {
-            args += ["-F", subFrameworks.path]
+        if subFrameworks.dirExists && frameworkSearchDirs.insert(subFrameworks.nativeFileSystemPath).inserted {
+            args += ["-F", subFrameworks.nativeFileSystemPath]
         }
         let allSearchDirs = frameworkSearchDirs
             .union(extractDriverLinkerFrameworkSearchDirs(from: request.extraSwiftFlags))
@@ -295,13 +295,11 @@ public struct OriginalHostCompiler: Sendable {
         }
         if let symDir = request.symbolObjectsDirectory {
             let ltoDir = symDir.appendingPathComponent("lto-objects", isDirectory: true).standardizedFileURL
-            args += ["-Xlinker", "-object_path_lto", "-Xlinker", ltoDir.path]
+            args += ["-Xlinker", "-object_path_lto", "-Xlinker", ltoDir.nativeFileSystemPath]
         }
         if let entURL = request.entitlementsSectionURL,
            !hasExplicitEntitlementsSection(extraSwiftFlags: request.extraSwiftFlags, extraLinkerFlags: request.extraLinkerFlags) {
-            let entPath = entURL.standardizedFileURL.withUnsafeFileSystemRepresentation {
-                $0.map { String(cString: $0) }
-            } ?? entURL.standardizedFileURL.path
+            let entPath = entURL.standardizedFileURL.nativeFileSystemPath
             args += [
                 "-Xlinker", "-sectcreate",
                 "-Xlinker", "__TEXT",
@@ -310,7 +308,7 @@ public struct OriginalHostCompiler: Sendable {
             ]
         }
         args += ["-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks"]
-        args += request.destination.availableSwiftCompatibilityArchives().flatMap { ["-Xlinker", $0.standardizedFileURL.path] }
+        args += request.destination.availableSwiftCompatibilityArchives().flatMap { ["-Xlinker", $0.standardizedFileURL.nativeFileSystemPath] }
         return args
     }
 
@@ -323,7 +321,7 @@ public struct OriginalHostCompiler: Sendable {
         #endif
         for name in names {
             let candidate = dir.appendingPathComponent(name)
-            if FileManager.default.fileExists(atPath: candidate.path) {
+            if FileManager.default.fileExists(atPath: candidate.nativeFileSystemPath) {
                 return candidate
             }
         }
@@ -458,7 +456,7 @@ public struct OriginalHostCompiler: Sendable {
             ]
             for file in candidates {
                 var isDir: ObjCBool = false
-                if fm.fileExists(atPath: file.path, isDirectory: &isDir), !isDir.boolValue {
+                if fm.fileExists(atPath: file.nativeFileSystemPath, isDirectory: &isDir), !isDir.boolValue {
                     return true
                 }
             }
@@ -632,7 +630,7 @@ public struct OriginalHostCompiler: Sendable {
             }
             if let swiftExport = fw.swiftExport {
                 for archive in swiftExport.staticLibraries {
-                    let absPath = archive.standardizedFileURL.path
+                    let absPath = archive.standardizedFileURL.nativeFileSystemPath
                     if seenArchives.insert(absPath).inserted {
                         args.append(absPath)
                     }
@@ -640,9 +638,9 @@ public struct OriginalHostCompiler: Sendable {
                 continue
             }
             if let staticLib = fw.staticLibraryURL {
-                let absPath = staticLib.standardizedFileURL.path
+                let absPath = staticLib.standardizedFileURL.nativeFileSystemPath
                 if let forceLoad = fw.forceLoadArchiveURL {
-                    let forcePath = forceLoad.standardizedFileURL.path
+                    let forcePath = forceLoad.standardizedFileURL.nativeFileSystemPath
                     if seenForceLoads.insert(forcePath).inserted {
                         args += ["-Xlinker", "-force_load", "-Xlinker", forcePath]
                     }
@@ -651,21 +649,21 @@ public struct OriginalHostCompiler: Sendable {
                 }
                 continue
             }
-            let parent = fw.frameworkURL.standardizedFileURL.deletingLastPathComponent().path
+            let parent = fw.frameworkURL.standardizedFileURL.deletingLastPathComponent().nativeFileSystemPath
             if frameworkSearchDirs.insert(parent).inserted {
                 args += ["-F", parent]
             }
             args += ["-framework", fw.name]
             if let forceLoad = fw.forceLoadArchiveURL {
-                let forcePath = forceLoad.standardizedFileURL.path
+                let forcePath = forceLoad.standardizedFileURL.nativeFileSystemPath
                 if seenForceLoads.insert(forcePath).inserted {
                     args += ["-Xlinker", "-force_load", "-Xlinker", forcePath]
                 }
             }
         }
         let subFrameworks = URL(fileURLWithPath: sdkRoot).appendingPathComponent("System/Library/SubFrameworks")
-        if subFrameworks.dirExists && frameworkSearchDirs.insert(subFrameworks.path).inserted {
-            args += ["-F", subFrameworks.path]
+        if subFrameworks.dirExists && frameworkSearchDirs.insert(subFrameworks.nativeFileSystemPath).inserted {
+            args += ["-F", subFrameworks.nativeFileSystemPath]
         }
         let allSearchDirs = frameworkSearchDirs.union(
             extractRawLinkerFrameworkSearchDirs(from: request.extraLinkerFlags)
@@ -813,37 +811,37 @@ public struct OriginalHostCompiler: Sendable {
         let subFrameworks = URL(fileURLWithPath: sdkRoot)
             .appendingPathComponent("System/Library/SubFrameworks")
         if subFrameworks.dirExists {
-            args += ["-iframework", subFrameworks.path]
+            args += ["-iframework", subFrameworks.nativeFileSystemPath]
         }
         var seenHeaderDirs: Set<String> = []
-        if let generatedHeaderDir, seenHeaderDirs.insert(generatedHeaderDir.path).inserted {
-            args += ["-I", generatedHeaderDir.path]
+        if let generatedHeaderDir, seenHeaderDirs.insert(generatedHeaderDir.nativeFileSystemPath).inserted {
+            args += ["-I", generatedHeaderDir.nativeFileSystemPath]
         }
         for headerDir in request.headerSearchPaths {
-            if seenHeaderDirs.insert(headerDir.path).inserted {
-                args += ["-I", headerDir.path]
+            if seenHeaderDirs.insert(headerDir.nativeFileSystemPath).inserted {
+                args += ["-I", headerDir.nativeFileSystemPath]
             }
         }
         var frameworkSearchDirs: Set<String> = []
         var seenModuleMaps: Set<String> = []
         for fw in request.frameworks {
             if let swiftExport = fw.swiftExport {
-                for hdrDir in swiftExport.headerSearchPaths where seenHeaderDirs.insert(hdrDir.standardizedFileURL.path).inserted {
-                    args += ["-I", hdrDir.standardizedFileURL.path]
+                for hdrDir in swiftExport.headerSearchPaths where seenHeaderDirs.insert(hdrDir.standardizedFileURL.nativeFileSystemPath).inserted {
+                    args += ["-I", hdrDir.standardizedFileURL.nativeFileSystemPath]
                 }
                 for mapFile in swiftExport.moduleMapPaths {
-                    let mp = mapFile.standardizedFileURL.path
+                    let mp = mapFile.standardizedFileURL.nativeFileSystemPath
                     if seenModuleMaps.insert(mp).inserted {
                         args.append("-fmodule-map-file=\(mp)")
                     }
                 }
                 continue
             }
-            for hdrDir in fw.headerSearchPaths where seenHeaderDirs.insert(hdrDir.standardizedFileURL.path).inserted {
-                args += ["-I", hdrDir.standardizedFileURL.path]
+            for hdrDir in fw.headerSearchPaths where seenHeaderDirs.insert(hdrDir.standardizedFileURL.nativeFileSystemPath).inserted {
+                args += ["-I", hdrDir.standardizedFileURL.nativeFileSystemPath]
             }
             for mapFile in fw.moduleMapPaths {
-                let mp = mapFile.standardizedFileURL.path
+                let mp = mapFile.standardizedFileURL.nativeFileSystemPath
                 if seenModuleMaps.insert(mp).inserted {
                     args.append("-fmodule-map-file=\(mp)")
                 }
@@ -851,13 +849,13 @@ public struct OriginalHostCompiler: Sendable {
             if fw.staticLibraryURL != nil {
                 continue
             }
-            let parent = fw.frameworkURL.standardizedFileURL.deletingLastPathComponent().path
+            let parent = fw.frameworkURL.standardizedFileURL.deletingLastPathComponent().nativeFileSystemPath
             if frameworkSearchDirs.insert(parent).inserted {
                 args += ["-F", parent]
             }
         }
         if let prefixHeader = request.prefixHeader {
-            args += ["-include", prefixHeader.path]
+            args += ["-include", prefixHeader.nativeFileSystemPath]
         }
         if request.configuration == .release {
             args.append("-Os")

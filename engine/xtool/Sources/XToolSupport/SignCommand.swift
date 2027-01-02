@@ -135,7 +135,7 @@ struct SignCommand: AsyncParsableCommand {
         if verify {
             try await cmd.verifySignature(targetURL: targetURL, isAdhoc: isAdhoc, isDMG: isDMG)
         }
-        d.out.print("Signed \(targetURL.path)")
+        d.out.print("Signed \(targetURL.nativeFileSystemPath)")
     }
 
     private func signWithEmbeddedSigner(targetURL: URL, workingDir: URL) async throws {
@@ -167,9 +167,7 @@ struct SignCommand: AsyncParsableCommand {
                 try profile.data().write(to: destProfile)
             }
             if entitlements == nil {
-                let encoder = PropertyListEncoder()
-                encoder.outputFormat = .xml
-                mapping[targetURL] = try encoder.encode(profile.digest().entitlements)
+                mapping[targetURL] = try OfflineSigningOptions.resolveProfileEntitlements(from: profile, for: targetURL)
             }
         }
         if let entitlements {
@@ -243,9 +241,7 @@ struct SignCommand: AsyncParsableCommand {
                 try profile.data().write(to: destProfile)
             }
             if effectiveEntitlementsPath == nil {
-                let encoder = PropertyListEncoder()
-                encoder.outputFormat = .xml
-                let entData = try encoder.encode(profile.digest().entitlements)
+                let entData = try OfflineSigningOptions.resolveProfileEntitlements(from: profile, for: targetURL)
                 let entURL = tempDir.url.appendingPathComponent("profile-entitlements.plist")
                 secretFilesToWipe.append(entURL)
                 try SecretFileSecurity.writeSecretFile(entData, to: entURL)
@@ -681,6 +677,6 @@ struct DMGCommand: AsyncParsableCommand {
             outputDMGURL: outputURL,
             options: .init(volumeName: resolvedName, includeApplicationsSymlink: !noApplicationsSymlink)
         )
-        d.out.print("Wrote to \(result.path)")
+        d.out.print("Wrote to \(result.nativeFileSystemPath)")
     }
 }

@@ -479,7 +479,7 @@ extension ZIPCompressor: DependencyKey {
             #else
             try await Subprocess.run(
                 .name("zip"),
-                arguments: ["-yqru0", dest.path, dir.lastPathComponent],
+                arguments: ["-yqru0", dest.nativeFileSystemPath, dir.lastPathComponent],
                 workingDirectory: FilePath(dir.deletingLastPathComponent()),
                 output: .discarded,
             ).checkSuccess()

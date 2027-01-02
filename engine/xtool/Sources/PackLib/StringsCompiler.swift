@@ -44,16 +44,17 @@ package enum StringsCompiler {
     }
 
     private static func decodeText(_ data: Data) throws -> String {
-        if data.starts(with: [0xFE, 0xFF]), let utf16 = String(data: data, encoding: .utf16BigEndian) {
-            return utf16
+        let decoded: String
+        if data.starts(with: [0xFE, 0xFF]), let utf16 = String(data: data.dropFirst(2), encoding: .utf16BigEndian) {
+            decoded = utf16
+        } else if data.starts(with: [0xFF, 0xFE]), let utf16 = String(data: data.dropFirst(2), encoding: .utf16LittleEndian) {
+            decoded = utf16
+        } else if let utf8 = String(data: data, encoding: .utf8) {
+            decoded = utf8
+        } else {
+            throw StringError("Unable to decode .strings file as UTF-8 or UTF-16.")
         }
-        if data.starts(with: [0xFF, 0xFE]), let utf16 = String(data: data, encoding: .utf16LittleEndian) {
-            return utf16
-        }
-        if let utf8 = String(data: data, encoding: .utf8) {
-            return utf8.hasPrefix("\u{FEFF}") ? String(utf8.dropFirst()) : utf8
-        }
-        throw StringError("Unable to decode .strings file as UTF-8 or UTF-16.")
+        return decoded.hasPrefix("\u{FEFF}") ? String(decoded.dropFirst()) : decoded
     }
 
     private static func skipWhitespaceAndComments(in text: String, index: inout String.Index) {
@@ -127,6 +128,22 @@ package enum StringsCompiler {
         throw StringError("Unterminated quoted string in .strings file.")
     }
 
+    private static func readHex4(in text: String, index: inout String.Index) throws -> UInt32 {
+        var hex = ""
+        hex.reserveCapacity(4)
+        for _ in 0..<4 {
+            guard index < text.endIndex else {
+                throw StringError("Incomplete unicode escape in .strings file.")
+            }
+            hex.append(text[index])
+            index = text.index(after: index)
+        }
+        guard let value = UInt32(hex, radix: 16) else {
+            throw StringError("Invalid unicode escape '\\u\(hex)' in .strings file.")
+        }
+        return value
+    }
+
     private static func decodeEscape(
         _ esc: Character,
         in text: String,
@@ -139,18 +156,49 @@ package enum StringsCompiler {
         case "r": return "\r"
         case "t": return "\t"
         case "U", "u":
-            var hex = ""
-            for _ in 0..<4 {
-                guard index < text.endIndex else {
-                    throw StringError("Incomplete unicode escape in .strings file.")
+            let codeUnit = try readHex4(in: text, index: &index)
+            if (0xD800...0xDBFF).contains(codeUnit) {
+                guard index < text.endIndex, text[index] == "\\" else {
+                    throw StringError(
+                        "Unpaired high surrogate '\\u\(String(codeUnit, radix: 16, uppercase: true))' in .strings file."
+                    )
                 }
-                hex.append(text[index])
-                index = text.index(after: index)
+                let afterSlash = text.index(after: index)
+                guard afterSlash < text.endIndex, text[afterSlash] == "U" || text[afterSlash] == "u" else {
+                    throw StringError(
+                        "Unpaired high surrogate '\\u\(String(codeUnit, radix: 16, uppercase: true))' in .strings file."
+                    )
+                }
+                index = text.index(after: afterSlash)
+                let lowUnit = try readHex4(in: text, index: &index)
+                guard (0xDC00...0xDFFF).contains(lowUnit) else {
+                    throw StringError(
+                        "Invalid low surrogate '\\u\(String(lowUnit, radix: 16, uppercase: true))' in .strings file."
+                    )
+                }
+                let combined = 0x10000 + ((codeUnit - 0xD800) << 10) + (lowUnit - 0xDC00)
+                guard let scalar = UnicodeScalar(combined) else {
+                    throw StringError("Invalid UTF-16 surrogate pair in .strings file.")
+                }
+                return String(scalar)
             }
-            guard let scalarValue = UInt32(hex, radix: 16), let scalar = UnicodeScalar(scalarValue) else {
-                throw StringError("Invalid unicode escape '\\u\(hex)' in .strings file.")
+            guard let scalar = UnicodeScalar(codeUnit) else {
+                throw StringError(
+                    "Invalid unicode escape '\\u\(String(codeUnit, radix: 16, uppercase: true))' in .strings file."
+                )
             }
             return String(scalar)
+        case "0"..."7":
+            var octal = String(esc)
+            for _ in 0..<2 {
+                guard index < text.endIndex, ("0"..."7").contains(text[index]) else { break }
+                octal.append(text[index])
+                index = text.index(after: index)
+            }
+            if let value = UInt32(octal, radix: 8), let scalar = UnicodeScalar(value) {
+                return String(scalar)
+            }
+            return String(esc)
         default:
             return String(esc)
         }
