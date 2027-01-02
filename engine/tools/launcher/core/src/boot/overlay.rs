@@ -486,7 +486,7 @@ fn set_overlay_opaque_xattr(dir: &Path, userxattr: bool) {
             return;
         }
         let err = std::io::Error::last_os_error();
-        if !matches!(err.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EPERM | libc::ENOTSUP)) {
+        if !matches!(err.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EPERM)) {
             tracing::debug!("lsetxattr opaque on {} failed: {err}", dir.display());
         }
     }
@@ -540,6 +540,16 @@ fn copy_tree_no_symlinks(src: &Path, dst: &Path) -> Result<usize> {
         return Ok(0);
     }
     if meta.file_type().is_file() {
+        // Preserve newer guest-modified plists already present in upperdir across warm boots (LOW-1).
+        if let Ok(dst_meta) = std::fs::symlink_metadata(dst) {
+            if dst_meta.file_type().is_file() {
+                if let (Ok(src_mt), Ok(dst_mt)) = (meta.modified(), dst_meta.modified()) {
+                    if dst_mt >= src_mt {
+                        return Ok(0);
+                    }
+                }
+            }
+        }
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }

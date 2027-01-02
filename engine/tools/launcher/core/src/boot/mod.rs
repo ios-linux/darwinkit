@@ -658,16 +658,17 @@ impl Boot {
         if let Err(e) = prep::drop_prefs(&dev.join("data/Library/Preferences/com.apple.SpeakSelection.plist"), &["PreferencesLastLoadedOn"], None) {
             warn!("prefix: SpeakSelection prefs: {e:#}");
         }
-        // BLOCKER-1: stage all pre-boot host writes (`mksimdevice::make` + IconState / Accessibility /
-        // SpeakSelection / eligibility.plist) into `upperdir` BEFORE `darling-userns.sh` mounts OverlayFS
-        // so guest processes inside the overlay observe every pre-boot write immediately!
+        self.slim_park(&dev, &prefix, &f)?;
+        let senv = sim_env(&dev);
+        self.start_services(&st, &prefix, &fm_mac, &dev);
+        // BLOCKER-1 / LOW-1: stage all pre-boot host writes (`mksimdevice::make` + IconState / Accessibility /
+        // SpeakSelection / eligibility.plist + `start_services`'s `.GlobalPreferences.plist`) into `upperdir`
+        // AFTER `start_services` and BEFORE `start_container()` mounts OverlayFS (preserving newer guest plists
+        // already in `upperdir` across warm boots).
         if let Ok(Some(layout)) = overlay::load_overlay_meta(&dev) {
             let synced = overlay::sync_preboot_writes_to_upper(&dev, &layout)?;
             debug!(synced, upper = %layout.upperdir.display(), "staged pre-boot host writes into OverlayFS upperdir");
         }
-        self.slim_park(&dev, &prefix, &f)?;
-        let senv = sim_env(&dev);
-        self.start_services(&st, &prefix, &fm_mac, &dev);
         // Optional persistent AF_UNIX control daemon (`simctld`) running inside x86sim-boot when opted in
         // (eliminates per-command cold-spawn overhead for ui/screenshot/status/openurl; Wave P / E8).
         let _simctld_handle = if self.cfg.var("X86SIM_SIMCTLD") == "1" {

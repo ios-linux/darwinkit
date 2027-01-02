@@ -474,6 +474,10 @@ pub fn device_handler(dev: PathBuf) -> HandlerFn {
                 }))
             }
             "screenshot" => {
+                let out_path = req.params.get("out").and_then(Value::as_str).filter(|s| !s.is_empty());
+                if let Some(p) = out_path {
+                    anyhow::ensure!(Path::new(p).is_absolute(), "screenshot params.out must be an absolute path: {p:?}");
+                }
                 let inst = crate::instance::load(&dev);
                 let rot = req.params.get("rot").and_then(Value::as_u64).unwrap_or(0) as u32;
                 let div = req.params.get("div").and_then(Value::as_u64).unwrap_or(1).max(1) as u32;
@@ -481,7 +485,7 @@ pub fn device_handler(dev: PathBuf) -> HandlerFn {
                     .latest()
                     .context("no framebuffer frame available in ring")?;
                 let png = frame.png_reduced(rot, div)?;
-                if let Some(out_path) = req.params.get("out").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if let Some(out_path) = out_path {
                     crate::devlife::atomic_write(Path::new(out_path), &png)?;
                     return Ok(json!({
                         "out": out_path,
@@ -637,6 +641,10 @@ mod tests {
         let st = c.call("status", json!({})).unwrap();
         assert_eq!(st["running"], false);
         assert_eq!(st["ring_exists"], false);
+
+        // HIGH-1: relative `out` paths must be rejected so screenshots never land in daemon CWD.
+        let rel_err = c.call("screenshot", json!({"out": "relative.png"})).unwrap_err();
+        assert!(rel_err.to_string().contains("absolute"), "expected absolute path error: {rel_err:#}");
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);
