@@ -773,7 +773,6 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
     crate::start_idle_exit(
         sock_path.to_string(),
         true,
-        #[cfg(feature = "surface-diag")]
         None,
     );
 

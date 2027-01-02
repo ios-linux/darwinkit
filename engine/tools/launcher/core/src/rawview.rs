@@ -22,9 +22,453 @@ use std::time::{Duration, Instant};
 
 pub const FRM1_MAGIC: [u8; 4] = *b"FRM1";
 pub const FRM1_HDR_LEN: usize = 32;
+/// `FRM2` dirty-rect wire frame magic (`ring_hdr` v4 / Seam B shared contract with `win_viewer.rs`).
+pub const FRM2_MAGIC: [u8; 4] = *b"FRM2";
+/// Exact 28-byte LE `FRM2` wire header:
+/// `magic[4] | seq: u64 | width: u32 | height: u32 | stride: u32 | rect_count: u16 | flags: u16`.
+pub const FRM2_HDR_LEN: usize = 28;
+/// Exact 20-byte LE `FRM2` rect header preceding `payload_len` raw BGRA bytes:
+/// `x: u32 | y: u32 | w: u32 | h: u32 | payload_len: u32`.
+pub const FRM2_RECT_HDR_LEN: usize = 20;
+pub const MAX_FRM2_RECTS: usize = 256;
+pub const FRM2_FLAG_KEYFRAME: u16 = 1 << 0;
+pub const FRM2_FLAG_PARTIAL: u16 = 1 << 1;
+pub const FRM2_FLAG_RING_V4_DAMAGE: u16 = 1 << 2;
 const MAX_FRAME_DIM: u32 = 8192;
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Parsed 28-byte `FRM2` wire header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Frm2Header {
+    pub seq: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub rect_count: u16,
+    pub flags: u16,
+}
+
+/// Parsed 20-byte `FRM2` dirty-rect entry header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Frm2RectHeader {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub payload_len: u32,
+}
+
+/// Decoded dirty-rect patch carrying packed row-major BGRA pixels (`w * h * 4` bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frm2Rect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// Complete decoded `FRM2` wire frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frm2Frame {
+    pub header: Frm2Header,
+    pub rects: Vec<Frm2Rect>,
+}
+
+/// Output of [`encode_raw_frame_auto`]: either a dirty-rect `FRM2` packet or a clean `FRM1` fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodedRawFrame {
+    Frm1 {
+        header: [u8; FRM1_HDR_LEN],
+        payload: Vec<u8>,
+    },
+    Frm2(Vec<u8>),
+}
+
+impl EncodedRawFrame {
+    pub fn wire_len(&self) -> usize {
+        match self {
+            Self::Frm1 { header, payload } => header.len() + payload.len(),
+            Self::Frm2(bytes) => bytes.len(),
+        }
+    }
+
+    pub fn is_frm2(&self) -> bool {
+        matches!(self, Self::Frm2(_))
+    }
+
+    pub fn write_to<W: Write>(&self, w: &mut W) -> std::io::Result<()> {
+        match self {
+            Self::Frm1 { header, payload } => {
+                w.write_all(header)?;
+                w.write_all(payload)
+            }
+            Self::Frm2(bytes) => w.write_all(bytes),
+        }
+    }
+}
+
+pub fn encode_frm2_header(hdr: &Frm2Header) -> [u8; FRM2_HDR_LEN] {
+    let mut out = [0u8; FRM2_HDR_LEN];
+    out[0..4].copy_from_slice(&FRM2_MAGIC);
+    out[4..12].copy_from_slice(&hdr.seq.to_le_bytes());
+    out[12..16].copy_from_slice(&hdr.width.to_le_bytes());
+    out[16..20].copy_from_slice(&hdr.height.to_le_bytes());
+    out[20..24].copy_from_slice(&hdr.stride.to_le_bytes());
+    out[24..26].copy_from_slice(&hdr.rect_count.to_le_bytes());
+    out[26..28].copy_from_slice(&hdr.flags.to_le_bytes());
+    out
+}
+
+pub fn decode_frm2_header(bytes: &[u8; FRM2_HDR_LEN]) -> Option<Frm2Header> {
+    if bytes[0..4] != FRM2_MAGIC {
+        return None;
+    }
+    let seq = u64::from_le_bytes(bytes[4..12].try_into().ok()?);
+    let width = u32::from_le_bytes(bytes[12..16].try_into().ok()?);
+    let height = u32::from_le_bytes(bytes[16..20].try_into().ok()?);
+    let stride = u32::from_le_bytes(bytes[20..24].try_into().ok()?);
+    let rect_count = u16::from_le_bytes(bytes[24..26].try_into().ok()?);
+    let flags = u16::from_le_bytes(bytes[26..28].try_into().ok()?);
+    if width == 0 || height == 0 || width > MAX_FRAME_DIM || height > MAX_FRAME_DIM {
+        return None;
+    }
+    let min_stride = width.checked_mul(4)?;
+    if stride < min_stride || stride > MAX_FRAME_DIM.saturating_mul(4) {
+        return None;
+    }
+    if (rect_count as usize) > MAX_FRM2_RECTS {
+        return None;
+    }
+    Some(Frm2Header { seq, width, height, stride, rect_count, flags })
+}
+
+pub fn encode_frm2_rect_header(rect: &Frm2RectHeader) -> [u8; FRM2_RECT_HDR_LEN] {
+    let mut out = [0u8; FRM2_RECT_HDR_LEN];
+    out[0..4].copy_from_slice(&rect.x.to_le_bytes());
+    out[4..8].copy_from_slice(&rect.y.to_le_bytes());
+    out[8..12].copy_from_slice(&rect.w.to_le_bytes());
+    out[12..16].copy_from_slice(&rect.h.to_le_bytes());
+    out[16..20].copy_from_slice(&rect.payload_len.to_le_bytes());
+    out
+}
+
+pub fn decode_frm2_rect_header(bytes: &[u8; FRM2_RECT_HDR_LEN]) -> Option<Frm2RectHeader> {
+    let x = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    let y = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    let w = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+    let h = u32::from_le_bytes(bytes[12..16].try_into().ok()?);
+    let payload_len = u32::from_le_bytes(bytes[16..20].try_into().ok()?);
+    Some(Frm2RectHeader { x, y, w, h, payload_len })
+}
+
+/// Encodes one `FRM2` dirty-rect wire frame from a full BGRA framebuffer and dirty rectangles
+/// `(x, y, w, h)` in pixel coordinates.
+pub fn encode_frm2_frame(
+    seq: u64,
+    width: u32,
+    height: u32,
+    stride: u32,
+    flags: u16,
+    full_bgra: &[u8],
+    rects: &[(u32, u32, u32, u32)],
+) -> Result<Vec<u8>> {
+    if width == 0 || height == 0 || width > MAX_FRAME_DIM || height > MAX_FRAME_DIM {
+        bail!("invalid FRM2 dimensions {width}x{height}");
+    }
+    let min_stride = (width as usize).checked_mul(4).context("stride overflow")?;
+    let stride_usize = stride as usize;
+    if stride_usize < min_stride {
+        bail!("FRM2 stride {stride} smaller than row bytes {min_stride}");
+    }
+    let frame_need = stride_usize.checked_mul(height as usize).context("frame size overflow")?;
+    if full_bgra.len() < frame_need {
+        bail!("FRM2 source buffer too small ({} < {frame_need})", full_bgra.len());
+    }
+    if rects.len() > MAX_FRM2_RECTS {
+        bail!("FRM2 rect count {} exceeds limit {MAX_FRM2_RECTS}", rects.len());
+    }
+    let mut total_bytes = FRM2_HDR_LEN;
+    for &(x, y, w, h) in rects {
+        if w == 0 || h == 0 {
+            bail!("FRM2 rect ({x},{y},{w},{h}) must be non-empty");
+        }
+        let end_x = x.checked_add(w).context("rect x+w overflow")?;
+        let end_y = y.checked_add(h).context("rect y+h overflow")?;
+        if end_x > width || end_y > height {
+            bail!("FRM2 rect ({x},{y},{w},{h}) exceeds frame {width}x{height}");
+        }
+        let payload = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|px| px.checked_mul(4))
+            .context("rect payload overflow")?;
+        total_bytes = total_bytes
+            .checked_add(FRM2_RECT_HDR_LEN)
+            .and_then(|n| n.checked_add(payload))
+            .context("FRM2 total size overflow")?;
+    }
+    let mut out = Vec::with_capacity(total_bytes);
+    let hdr = Frm2Header {
+        seq,
+        width,
+        height,
+        stride,
+        rect_count: rects.len() as u16,
+        flags,
+    };
+    out.extend_from_slice(&encode_frm2_header(&hdr));
+    for &(x, y, w, h) in rects {
+        let row_len = (w as usize) * 4;
+        let payload_len = (row_len * (h as usize)) as u32;
+        let rh = Frm2RectHeader { x, y, w, h, payload_len };
+        out.extend_from_slice(&encode_frm2_rect_header(&rh));
+        let x_bytes = (x as usize) * 4;
+        for dy in 0..h as usize {
+            let src_start = (y as usize + dy) * stride_usize + x_bytes;
+            out.extend_from_slice(&full_bgra[src_start..src_start + row_len]);
+        }
+    }
+    Ok(out)
+}
+
+/// Decodes one `FRM2` packet from the prefix of `bytes`, returning `(frame, bytes_consumed)`.
+pub fn decode_frm2_frame_prefix(bytes: &[u8]) -> Option<(Frm2Frame, usize)> {
+    if bytes.len() < FRM2_HDR_LEN {
+        return None;
+    }
+    let hdr_arr: &[u8; FRM2_HDR_LEN] = bytes[..FRM2_HDR_LEN].try_into().ok()?;
+    let header = decode_frm2_header(hdr_arr)?;
+    let mut off = FRM2_HDR_LEN;
+    let mut rects = Vec::with_capacity(header.rect_count as usize);
+    for _ in 0..header.rect_count {
+        let rh_end = off.checked_add(FRM2_RECT_HDR_LEN)?;
+        if rh_end > bytes.len() {
+            return None;
+        }
+        let rh_arr: &[u8; FRM2_RECT_HDR_LEN] = bytes[off..rh_end].try_into().ok()?;
+        let rh = decode_frm2_rect_header(rh_arr)?;
+        if rh.w == 0 || rh.h == 0 {
+            return None;
+        }
+        if rh.x.checked_add(rh.w)? > header.width || rh.y.checked_add(rh.h)? > header.height {
+            return None;
+        }
+        let expected_len = (rh.w as usize).checked_mul(rh.h as usize)?.checked_mul(4)?;
+        if (rh.payload_len as usize) != expected_len {
+            return None;
+        }
+        let px_end = rh_end.checked_add(expected_len)?;
+        if px_end > bytes.len() {
+            return None;
+        }
+        rects.push(Frm2Rect {
+            x: rh.x,
+            y: rh.y,
+            w: rh.w,
+            h: rh.h,
+            bgra: bytes[rh_end..px_end].to_vec(),
+        });
+        off = px_end;
+    }
+    Some((Frm2Frame { header, rects }, off))
+}
+
+/// Decodes a complete `FRM2` packet, rejecting trailing unconsumed bytes.
+pub fn decode_frm2_frame(bytes: &[u8]) -> Option<Frm2Frame> {
+    let (frame, consumed) = decode_frm2_frame_prefix(bytes)?;
+    if consumed != bytes.len() {
+        return None;
+    }
+    Some(frame)
+}
+
+/// Applies all dirty rects in `frame` onto an existing BGRA `canvas` in place.
+pub fn apply_frm2_to_canvas(frame: &Frm2Frame, canvas: &mut [u8], canvas_stride: usize) -> Result<()> {
+    let min_stride = (frame.header.width as usize).checked_mul(4).context("canvas stride overflow")?;
+    if canvas_stride < min_stride {
+        bail!("canvas stride {canvas_stride} smaller than frame row bytes {min_stride}");
+    }
+    let need = canvas_stride
+        .checked_mul(frame.header.height as usize)
+        .context("canvas size overflow")?;
+    if canvas.len() < need {
+        bail!("canvas too small ({} < {need})", canvas.len());
+    }
+    for r in &frame.rects {
+        let row_bytes = (r.w as usize).checked_mul(4).context("rect row overflow")?;
+        let expect = row_bytes.checked_mul(r.h as usize).context("rect payload overflow")?;
+        if r.bgra.len() != expect {
+            bail!("rect payload length mismatch ({} != {expect})", r.bgra.len());
+        }
+        if r.x.checked_add(r.w).is_none_or(|e| e > frame.header.width)
+            || r.y.checked_add(r.h).is_none_or(|e| e > frame.header.height)
+        {
+            bail!("rect ({},{},{},{}) out of bounds for {}x{}", r.x, r.y, r.w, r.h, frame.header.width, frame.header.height);
+        }
+        let x_bytes = (r.x as usize) * 4;
+        for dy in 0..r.h as usize {
+            let src_off = dy * row_bytes;
+            let dst_off = (r.y as usize + dy) * canvas_stride + x_bytes;
+            canvas[dst_off..dst_off + row_bytes].copy_from_slice(&r.bgra[src_off..src_off + row_bytes]);
+        }
+    }
+    Ok(())
+}
+
+/// Computes compact horizontal-band dirty rectangles between two equal-dimension BGRA frames.
+/// Adjacent dirty rows (separated by fewer than `BAND_GAP_ROWS` unchanged rows) are coalesced
+/// so sparse disjoint UI updates (e.g. status bar + cursor) avoid inflating into a full-screen box.
+pub fn compute_dirty_rects(
+    prev_bgra: &[u8],
+    cur_bgra: &[u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> Vec<(u32, u32, u32, u32)> {
+    const BAND_GAP_ROWS: usize = 8;
+    let w = width as usize;
+    let h = height as usize;
+    let s = stride as usize;
+    let Some(row_bytes) = w.checked_mul(4) else { return Vec::new() };
+    let Some(need) = s.checked_mul(h) else { return Vec::new() };
+    if w == 0 || h == 0 || s < row_bytes || prev_bgra.len() < need || cur_bgra.len() < need {
+        return Vec::new();
+    }
+    // Each open band stores (min_x, max_x, y_start, y_end_inclusive).
+    let mut bands: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut cur_band: Option<(usize, usize, usize, usize)> = None;
+    let mut clean_gap = 0usize;
+
+    for y in 0..h {
+        let off = y * s;
+        let prev_row = &prev_bgra[off..off + row_bytes];
+        let cur_row = &cur_bgra[off..off + row_bytes];
+        if prev_row == cur_row {
+            if let Some(b) = cur_band {
+                clean_gap += 1;
+                if clean_gap >= BAND_GAP_ROWS {
+                    bands.push(b);
+                    cur_band = None;
+                    clean_gap = 0;
+                }
+            }
+            continue;
+        }
+        let mut lx = 0usize;
+        while lx < w && prev_row[lx * 4..lx * 4 + 4] == cur_row[lx * 4..lx * 4 + 4] {
+            lx += 1;
+        }
+        let mut rx = w - 1;
+        while rx > lx && prev_row[rx * 4..rx * 4 + 4] == cur_row[rx * 4..rx * 4 + 4] {
+            rx -= 1;
+        }
+        clean_gap = 0;
+        match cur_band {
+            Some((bmin_x, bmax_x, by0, _)) => {
+                cur_band = Some((bmin_x.min(lx), bmax_x.max(rx), by0, y));
+            }
+            None => {
+                cur_band = Some((lx, rx, y, y));
+            }
+        }
+    }
+    if let Some(b) = cur_band {
+        bands.push(b);
+    }
+    // If many tiny bands occurred, collapse to a single tight bounding box to stay within MAX_FRM2_RECTS.
+    if bands.len() > MAX_FRM2_RECTS {
+        let mut min_x = w;
+        let mut max_x = 0usize;
+        let mut min_y = h;
+        let mut max_y = 0usize;
+        for (lx, rx, y0, y1) in bands {
+            min_x = min_x.min(lx);
+            max_x = max_x.max(rx);
+            min_y = min_y.min(y0);
+            max_y = max_y.max(y1);
+        }
+        return vec![(min_x as u32, min_y as u32, (max_x - min_x + 1) as u32, (max_y - min_y + 1) as u32)];
+    }
+    bands
+        .into_iter()
+        .map(|(lx, rx, y0, y1)| (lx as u32, y0 as u32, (rx - lx + 1) as u32, (y1 - y0 + 1) as u32))
+        .collect()
+}
+
+/// Automatically encodes a packed BGRA frame as `FRM2` dirty rects when beneficial, falling back
+/// cleanly to `FRM1` on initial/resized frames, `rect_count == 0`, full-frame damage, or when
+/// `FRM2` would not save wire bandwidth over `FRM1`.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_raw_frame_auto(
+    seq: u64,
+    t_ns: u64,
+    width: u32,
+    height: u32,
+    stride: u32,
+    cur_packed_bgra: &[u8],
+    prev_packed_bgra: Option<&[u8]>,
+    ring_damage: Option<crate::ring::DamageRect>,
+    allow_frm2: bool,
+) -> Result<EncodedRawFrame> {
+    let row_bytes = (width as usize).checked_mul(4).context("row bytes overflow")?;
+    let full_payload_len = row_bytes.checked_mul(height as usize).context("payload overflow")?;
+    if width == 0
+        || height == 0
+        || width > MAX_FRAME_DIM
+        || height > MAX_FRAME_DIM
+        || stride as usize != row_bytes
+        || cur_packed_bgra.len() != full_payload_len
+    {
+        bail!("invalid packed BGRA frame {width}x{height} stride={stride} len={}", cur_packed_bgra.len());
+    }
+    let make_frm1 = || EncodedRawFrame::Frm1 {
+        header: encode_frm1_header(width, height, stride, seq, t_ns),
+        payload: cur_packed_bgra.to_vec(),
+    };
+    let Some(prev) = prev_packed_bgra else {
+        return Ok(make_frm1());
+    };
+    if !allow_frm2 || prev.len() != full_payload_len {
+        return Ok(make_frm1());
+    }
+    let (rects, flags) = if let Some(dmg) = ring_damage.and_then(|d| d.clamped(width, height)) {
+        if dmg.is_full_frame() || dmg.is_empty() {
+            return Ok(make_frm1());
+        }
+        (
+            vec![(dmg.dirty_x, dmg.dirty_y, dmg.dirty_w, dmg.dirty_h)],
+            FRM2_FLAG_PARTIAL | FRM2_FLAG_RING_V4_DAMAGE,
+        )
+    } else {
+        (
+            compute_dirty_rects(prev, cur_packed_bgra, width, height, stride),
+            FRM2_FLAG_PARTIAL,
+        )
+    };
+    if rects.is_empty() {
+        return Ok(make_frm1());
+    }
+    let total_pixels = (width as u64) * (height as u64);
+    let mut damaged_pixels = 0u64;
+    let mut frm2_wire_est = FRM2_HDR_LEN;
+    for &(x, y, rw, rh) in &rects {
+        if x == 0 && y == 0 && rw == width && rh == height {
+            return Ok(make_frm1());
+        }
+        let area = (rw as u64) * (rh as u64);
+        damaged_pixels = damaged_pixels.saturating_add(area);
+        frm2_wire_est = frm2_wire_est
+            .saturating_add(FRM2_RECT_HDR_LEN)
+            .saturating_add((area as usize).saturating_mul(4));
+    }
+    let frm1_wire = FRM1_HDR_LEN + full_payload_len;
+    if frm2_wire_est >= frm1_wire || damaged_pixels.saturating_mul(4) >= total_pixels.saturating_mul(3) {
+        return Ok(make_frm1());
+    }
+    let bytes = encode_frm2_frame(seq, width, height, stride, flags, cur_packed_bgra, &rects)?;
+    Ok(EncodedRawFrame::Frm2(bytes))
+}
 
 /// Outcome of `run_view` on Unix: `Done(code)` when handled natively, or `FallbackWeb(device)`
 /// when `--web` was requested or no X11 display is available.
@@ -328,24 +772,31 @@ pub fn apply_hid_command(hid: &mut Hid, line: &str, screen_w: u32, screen_h: u32
     }
 }
 
-/// Runs `x86sim raw-stream [DEVICE] [--listen ADDR]` inside Linux / WSL2.
+/// Runs `x86sim raw-stream [DEVICE] [--listen ADDR] [--frm2]` inside Linux / WSL2.
 ///
-/// Emits one JSON offer line to stdout with `{proto, port, addrs, token, device, model, width, height}`,
+/// Emits one JSON offer line to stdout with `{proto, supports_frm2, port, addrs, token, device, model, width, height}`,
 /// accepts one token-authenticated TCP viewer over direct `hv_netvsc`, streams packed raw BGRA frames
-/// (`FRM1`), and forwards full-duplex HID commands directly to `simhid.sock`.
+/// (`FRM1`, or dirty-rect `FRM2` with automatic `FRM1` keyframe/full-frame fallback when `--frm2` or
+/// `X86SIM_RAW_STREAM_FRM2=1` is enabled), and forwards full-duplex HID commands directly to `simhid.sock`.
 pub fn run_raw_stream(args: &[String]) -> Result<i32> {
     // Ignore SIGPIPE so TCP viewer close or simulator restart (simhid.sock EPIPE) returns an
     // io::Error and unwinds cleanly instead of killing the process with signal 13.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     let mut device_arg: Option<String> = None;
     let mut listen_addr = "0.0.0.0:0".to_string();
+    let mut use_frm2 = std::env::var("X86SIM_RAW_STREAM_FRM2")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" | "help" => {
-                println!("Usage: x86sim raw-stream [DEVICE] [--listen ADDR]");
-                println!("Streams raw BGRA frames (FRM1) and full-duplex HID over token-authenticated TCP.");
+                println!("Usage: x86sim raw-stream [DEVICE] [--listen ADDR] [--frm2]");
+                println!("Streams raw BGRA frames (FRM1/FRM2) and full-duplex HID over token-authenticated TCP.");
                 return Ok(0);
+            }
+            "--frm2" => {
+                use_frm2 = true;
+                i += 1;
             }
             "--listen" => {
                 let Some(v) = args.get(i + 1) else {
@@ -377,7 +828,8 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
     let (init_w, init_h) = ring.size().unwrap_or(inst.screen);
 
     let offer = serde_json::json!({
-        "proto": "frm1",
+        "proto": if use_frm2 { "frm2" } else { "frm1" },
+        "supports_frm2": true,
         "port": local_port,
         "addrs": addrs,
         "token": token,
@@ -500,8 +952,10 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
         }
     });
 
-    // Reusable packed-frame buffer (zero per-frame heap churn).
+    // Reusable packed-frame buffers (zero per-frame heap churn).
     let mut packed: Vec<u8> = Vec::new();
+    let mut prev_packed: Vec<u8> = Vec::new();
+    let mut prev_dim: (u32, u32) = (0, 0);
     let mut last_seq: u64 = 0;
     let mut last_gen: Option<(u64, u64)> = None;
 
@@ -512,9 +966,11 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
         if cur_gen != last_gen {
             last_gen = cur_gen;
             last_seq = 0;
+            prev_packed.clear();
+            prev_dim = (0, 0);
         }
         if cur_seq > last_seq {
-            let frame_info = ring.latest_with(|fr, pixels| {
+            let frame_info = ring.latest_with_damage(|fr, pixels, damage| {
                 if fr.seq <= last_seq {
                     return None;
                 }
@@ -543,17 +999,44 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
                         packed.extend_from_slice(&pixels[row_start..row_start + row_bytes]);
                     }
                 }
-                Some((w, h, row_bytes as u32, fr.seq, fr.t_ns))
+                Some((w, h, row_bytes as u32, fr.seq, fr.t_ns, damage))
             });
 
-            if let Some(Some((w, h, out_stride, seq, t_ns))) = frame_info {
+            if let Some(Some((w, h, out_stride, seq, t_ns, damage))) = frame_info {
                 if seq > last_seq {
                     cur_w.store(w, Ordering::Relaxed);
                     cur_h.store(h, Ordering::Relaxed);
-                    let hdr = encode_frm1_header(w, h, out_stride, seq, t_ns);
-                    if stream.write_all(&hdr).is_err() || stream.write_all(&packed).is_err() {
+                    let write_res = if use_frm2 {
+                        let prev_slice = (prev_dim == (w, h) && prev_packed.len() == packed.len())
+                            .then_some(prev_packed.as_slice());
+                        match encode_raw_frame_auto(
+                            seq,
+                            t_ns,
+                            w,
+                            h,
+                            out_stride,
+                            &packed,
+                            prev_slice,
+                            damage,
+                            true,
+                        ) {
+                            Ok(encoded) => encoded.write_to(&mut stream),
+                            Err(_) => {
+                                let hdr = encode_frm1_header(w, h, out_stride, seq, t_ns);
+                                stream.write_all(&hdr).and_then(|()| stream.write_all(&packed))
+                            }
+                        }
+                    } else {
+                        let hdr = encode_frm1_header(w, h, out_stride, seq, t_ns);
+                        stream.write_all(&hdr).and_then(|()| stream.write_all(&packed))
+                    };
+                    if write_res.is_err() {
                         stop.store(true, Ordering::Release);
                         break;
+                    }
+                    if use_frm2 {
+                        std::mem::swap(&mut prev_packed, &mut packed);
+                        prev_dim = (w, h);
                     }
                     last_seq = seq;
                     sent_any = true;
@@ -1438,5 +1921,188 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn frm2_wire_layout_exact_bytes_and_malformed_rejection() {
+        let hdr = Frm2Header {
+            seq: 0x0102_0304_0506_0708,
+            width: 393,
+            height: 852,
+            stride: 393 * 4,
+            rect_count: 2,
+            flags: FRM2_FLAG_PARTIAL | FRM2_FLAG_RING_V4_DAMAGE,
+        };
+        let raw_hdr = encode_frm2_header(&hdr);
+        assert_eq!(raw_hdr.len(), 28);
+        assert_eq!(&raw_hdr[0..4], b"FRM2");
+        assert_eq!(u64::from_le_bytes(raw_hdr[4..12].try_into().unwrap()), 0x0102_0304_0506_0708);
+        assert_eq!(u32::from_le_bytes(raw_hdr[12..16].try_into().unwrap()), 393);
+        assert_eq!(u32::from_le_bytes(raw_hdr[16..20].try_into().unwrap()), 852);
+        assert_eq!(u32::from_le_bytes(raw_hdr[20..24].try_into().unwrap()), 393 * 4);
+        assert_eq!(u16::from_le_bytes(raw_hdr[24..26].try_into().unwrap()), 2);
+        assert_eq!(
+            u16::from_le_bytes(raw_hdr[26..28].try_into().unwrap()),
+            FRM2_FLAG_PARTIAL | FRM2_FLAG_RING_V4_DAMAGE
+        );
+        assert_eq!(decode_frm2_header(&raw_hdr), Some(hdr));
+
+        let rh = Frm2RectHeader { x: 10, y: 20, w: 30, h: 40, payload_len: 30 * 40 * 4 };
+        let raw_rh = encode_frm2_rect_header(&rh);
+        assert_eq!(raw_rh.len(), 20);
+        assert_eq!(u32::from_le_bytes(raw_rh[0..4].try_into().unwrap()), 10);
+        assert_eq!(u32::from_le_bytes(raw_rh[4..8].try_into().unwrap()), 20);
+        assert_eq!(u32::from_le_bytes(raw_rh[8..12].try_into().unwrap()), 30);
+        assert_eq!(u32::from_le_bytes(raw_rh[12..16].try_into().unwrap()), 40);
+        assert_eq!(u32::from_le_bytes(raw_rh[16..20].try_into().unwrap()), 4800);
+        assert_eq!(decode_frm2_rect_header(&raw_rh), Some(rh));
+
+        // Reject bad magic, truncated buffer, bad payload_len, and out-of-bounds rect.
+        let mut bad_magic = raw_hdr;
+        bad_magic[3] = b'9';
+        assert_eq!(decode_frm2_header(&bad_magic), None);
+
+        let bgra = vec![0x77u8; 8 * 8 * 4];
+        let mut valid_pkt = encode_frm2_frame(1, 8, 8, 32, FRM2_FLAG_PARTIAL, &bgra, &[(1, 1, 2, 2)]).unwrap();
+        assert!(decode_frm2_frame(&valid_pkt).is_some());
+        assert!(decode_frm2_frame(&valid_pkt[..valid_pkt.len() - 1]).is_none());
+        // Corrupt payload_len to mismatch w*h*4.
+        valid_pkt[FRM2_HDR_LEN + 16..FRM2_HDR_LEN + 20].copy_from_slice(&999u32.to_le_bytes());
+        assert!(decode_frm2_frame(&valid_pkt).is_none());
+    }
+
+    #[test]
+    fn frm2_ten_percent_damage_payload_under_15_percent_and_pixel_exact() {
+        // Realistic phone dimensions: 400x800 BGRA (1,280,000 bytes full FRM1 payload).
+        let (w, h) = (400u32, 800u32);
+        let stride = w * 4;
+        let full_len = (stride * h) as usize;
+        let mut base = vec![0u8; full_len];
+        for (i, px) in base.chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[(i & 0xff) as u8, ((i >> 4) & 0xff) as u8, 0x33, 0xff]);
+        }
+        // Mutate exactly 10% of the screen: a 400x80 strip at y=200..280 (32,000 / 320,000 pixels = 10.0%).
+        let mut next = base.clone();
+        for y in 200..280usize {
+            for x in 0..w as usize {
+                let off = y * (stride as usize) + x * 4;
+                next[off..off + 4].copy_from_slice(&[
+                    ((x + y) & 0xff) as u8,
+                    ((x * 3) & 0xff) as u8,
+                    ((y * 5) & 0xff) as u8,
+                    0xff,
+                ]);
+            }
+        }
+
+        let frm1_wire_len = FRM1_HDR_LEN + full_len;
+        // 1. Auto-diff path (v3 ring, no v4 damage metadata).
+        let encoded_diff = encode_raw_frame_auto(
+            42,
+            1_000_000,
+            w,
+            h,
+            stride,
+            &next,
+            Some(&base),
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(encoded_diff.is_frm2(), "10% damage must emit FRM2");
+        let ratio_diff = (encoded_diff.wire_len() as f64) / (frm1_wire_len as f64);
+        assert!(
+            ratio_diff <= 0.15,
+            "10% damage FRM2 wire payload ({}) must be <= 15% of FRM1 ({frm1_wire_len}), got {:.4}",
+            encoded_diff.wire_len(),
+            ratio_diff
+        );
+        let EncodedRawFrame::Frm2(pkt_diff) = encoded_diff else { unreachable!() };
+        let decoded = decode_frm2_frame(&pkt_diff).expect("FRM2 decode must succeed");
+        assert_eq!(decoded.header.seq, 42);
+        assert_eq!(decoded.rects.len(), 1);
+        assert_eq!((decoded.rects[0].x, decoded.rects[0].y, decoded.rects[0].w, decoded.rects[0].h), (0, 200, 400, 80));
+        let mut canvas = base.clone();
+        apply_frm2_to_canvas(&decoded, &mut canvas, stride as usize).unwrap();
+        assert_eq!(canvas, next, "FRM2 reconstruction must be pixel-exact");
+
+        // 2. ring_hdr v4 damage metadata path.
+        let v4_dmg = crate::ring::DamageRect::partial(0, 200, 400, 80);
+        let encoded_v4 = encode_raw_frame_auto(
+            43,
+            2_000_000,
+            w,
+            h,
+            stride,
+            &next,
+            Some(&base),
+            Some(v4_dmg),
+            true,
+        )
+        .unwrap();
+        assert!(encoded_v4.is_frm2());
+        assert!(encoded_v4.wire_len() * 100 <= frm1_wire_len * 15);
+        let EncodedRawFrame::Frm2(pkt_v4) = encoded_v4 else { unreachable!() };
+        let decoded_v4 = decode_frm2_frame(&pkt_v4).unwrap();
+        assert_ne!(decoded_v4.header.flags & FRM2_FLAG_RING_V4_DAMAGE, 0);
+        let mut canvas_v4 = base.clone();
+        apply_frm2_to_canvas(&decoded_v4, &mut canvas_v4, stride as usize).unwrap();
+        assert_eq!(canvas_v4, next);
+    }
+
+    #[test]
+    fn frm2_multi_rect_reconstruction_and_frm1_fallbacks() {
+        let (w, h) = (120u32, 200u32);
+        let stride = w * 4;
+        let base = vec![0x11u8; (stride * h) as usize];
+        let mut next = base.clone();
+        // Two disjoint dirty regions separated by >8 rows: top status bar (y=4..12, x=10..40) and cursor (y=150..165, x=50..58).
+        for y in 4..12usize {
+            for x in 10..40usize {
+                let o = y * (stride as usize) + x * 4;
+                next[o..o + 4].copy_from_slice(&[0xaa, 0xbb, 0xcc, 0xff]);
+            }
+        }
+        for y in 150..165usize {
+            for x in 50..58usize {
+                let o = y * (stride as usize) + x * 4;
+                next[o..o + 4].copy_from_slice(&[0x10, 0x20, 0x30, 0xff]);
+            }
+        }
+        let encoded = encode_raw_frame_auto(7, 0, w, h, stride, &next, Some(&base), None, true).unwrap();
+        let EncodedRawFrame::Frm2(pkt) = encoded else { panic!("expected FRM2 for disjoint small rects") };
+        let decoded = decode_frm2_frame(&pkt).unwrap();
+        assert_eq!(decoded.rects.len(), 2, "disjoint regions must stay split into 2 rects");
+        let mut canvas = base.clone();
+        apply_frm2_to_canvas(&decoded, &mut canvas, stride as usize).unwrap();
+        assert_eq!(canvas, next);
+
+        // Fallback 1: first frame (no previous frame) -> FRM1.
+        let first = encode_raw_frame_auto(1, 0, w, h, stride, &base, None, None, true).unwrap();
+        assert!(!first.is_frm2());
+
+        // Fallback 2: rect_count == 0 (identical frame / empty damage) -> FRM1.
+        let unchanged = encode_raw_frame_auto(2, 0, w, h, stride, &base, Some(&base), None, true).unwrap();
+        assert!(!unchanged.is_frm2(), "rect_count == 0 must fall back cleanly to FRM1");
+
+        // Fallback 3: explicit v4 full-frame damage -> FRM1.
+        let full_v4 = encode_raw_frame_auto(
+            3,
+            0,
+            w,
+            h,
+            stride,
+            &next,
+            Some(&base),
+            Some(crate::ring::DamageRect::full(w, h)),
+            true,
+        )
+        .unwrap();
+        assert!(!full_v4.is_frm2(), "full-frame damage must fall back cleanly to FRM1");
+
+        // Fallback 4: >75% screen damage -> FRM1.
+        let all_changed = vec![0xeeu8; (stride * h) as usize];
+        let heavy = encode_raw_frame_auto(4, 0, w, h, stride, &all_changed, Some(&base), None, true).unwrap();
+        assert!(!heavy.is_frm2(), "full-screen mutation must fall back cleanly to FRM1");
     }
 }

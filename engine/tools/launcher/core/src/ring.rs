@@ -8,6 +8,133 @@ use std::time::{Duration, Instant};
 
 const HDR: usize = 4096;
 
+/// `ring_hdr` layout versions:
+/// - v1: initial `SFBR` frame ring
+/// - v2: futex wakeup on `seq`
+/// - v3: GPU-deferred `held == 2` + `stats` block at bytes `192..272`
+/// - v4: backward-compatible dirty-rect damage tracking appended immediately after `stats` at
+///   offset `272` (top-level latest damage) and `304` (per-slot atomic damage table).
+pub const RING_HDR_VERSION_V3: u32 = 3;
+pub const RING_HDR_VERSION_V4: u32 = 4;
+
+/// Byte offset of v4 latest dirty-rect fields in `ring_hdr` (immediately after `st_pid` at `192..272`):
+/// - `272..276`: `dirty_x: u32` (LE)
+/// - `276..280`: `dirty_y: u32` (LE)
+/// - `280..284`: `dirty_w: u32` (LE)
+/// - `284..288`: `dirty_h: u32` (LE)
+/// - `288..292`: `damage_flags: u32` (LE)
+/// - `292..296`: `damage_reserved: u32` (LE, 0)
+/// - `296..304`: `damage_seq: u64` (LE; 0 if omitted by flat v4 writers, else matches frame `seq`)
+pub const RING_V4_DAMAGE_OFFSET: usize = 272;
+pub const RING_V4_DIRTY_X_OFF: usize = RING_V4_DAMAGE_OFFSET;
+pub const RING_V4_DIRTY_Y_OFF: usize = RING_V4_DAMAGE_OFFSET + 4;
+pub const RING_V4_DIRTY_W_OFF: usize = RING_V4_DAMAGE_OFFSET + 8;
+pub const RING_V4_DIRTY_H_OFF: usize = RING_V4_DAMAGE_OFFSET + 12;
+pub const RING_V4_DAMAGE_FLAGS_OFF: usize = RING_V4_DAMAGE_OFFSET + 16;
+pub const RING_V4_DAMAGE_SEQ_OFF: usize = RING_V4_DAMAGE_OFFSET + 24;
+
+/// Per-slot v4 damage table at offset `304` (`4` entries * `24` bytes = `96` bytes, ending at `400`).
+/// Each 24-byte slot record holds `(dirty_x, dirty_y, dirty_w, dirty_h, damage_flags, damage_seq_lo)` as LE `u32`.
+pub const RING_V4_SLOT_DAMAGE_OFFSET: usize = 304;
+pub const RING_V4_SLOT_DAMAGE_STRIDE: usize = 24;
+pub const RING_V4_MAX_SLOT_DAMAGE: usize = 4;
+
+/// `damage_flags` bitmask values for `ring_hdr` v4.
+pub const RING_DAMAGE_FLAG_VALID: u32 = 1 << 0;
+pub const RING_DAMAGE_FLAG_FULL_FRAME: u32 = 1 << 1;
+pub const RING_DAMAGE_FLAG_EMPTY: u32 = 1 << 2;
+pub const RING_DAMAGE_FLAG_PER_SLOT: u32 = 1 << 3;
+
+/// Dirty-rectangle damage metadata attached to a `ring_hdr` v4 frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DamageRect {
+    pub dirty_x: u32,
+    pub dirty_y: u32,
+    pub dirty_w: u32,
+    pub dirty_h: u32,
+    pub damage_flags: u32,
+}
+
+impl DamageRect {
+    pub fn full(w: u32, h: u32) -> Self {
+        Self {
+            dirty_x: 0,
+            dirty_y: 0,
+            dirty_w: w,
+            dirty_h: h,
+            damage_flags: RING_DAMAGE_FLAG_VALID | RING_DAMAGE_FLAG_FULL_FRAME,
+        }
+    }
+
+    pub fn partial(x: u32, y: u32, w: u32, h: u32) -> Self {
+        Self {
+            dirty_x: x,
+            dirty_y: y,
+            dirty_w: w,
+            dirty_h: h,
+            damage_flags: RING_DAMAGE_FLAG_VALID,
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self {
+            dirty_x: 0,
+            dirty_y: 0,
+            dirty_w: 0,
+            dirty_h: 0,
+            damage_flags: RING_DAMAGE_FLAG_VALID | RING_DAMAGE_FLAG_EMPTY,
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        (self.damage_flags & RING_DAMAGE_FLAG_VALID) != 0
+    }
+
+    pub fn is_full_frame(&self) -> bool {
+        (self.damage_flags & RING_DAMAGE_FLAG_FULL_FRAME) != 0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        (self.damage_flags & RING_DAMAGE_FLAG_EMPTY) != 0 || self.dirty_w == 0 || self.dirty_h == 0
+    }
+
+    pub fn area(&self) -> u64 {
+        (self.dirty_w as u64).saturating_mul(self.dirty_h as u64)
+    }
+
+    /// Clamps this damage rectangle to `(frame_w, frame_h)`, rejecting invalid flags and
+    /// normalizing full-screen or out-of-bounds rectangles cleanly.
+    pub fn clamped(&self, frame_w: u32, frame_h: u32) -> Option<Self> {
+        if !self.is_valid() {
+            return None;
+        }
+        if (self.damage_flags & RING_DAMAGE_FLAG_EMPTY) != 0 {
+            return Some(Self::empty());
+        }
+        if self.is_full_frame() {
+            return Some(Self {
+                dirty_x: 0,
+                dirty_y: 0,
+                dirty_w: frame_w,
+                dirty_h: frame_h,
+                damage_flags: self.damage_flags | RING_DAMAGE_FLAG_VALID | RING_DAMAGE_FLAG_FULL_FRAME,
+            });
+        }
+        if self.dirty_x >= frame_w || self.dirty_y >= frame_h || self.dirty_w == 0 || self.dirty_h == 0 {
+            return Some(Self::empty());
+        }
+        let max_w = frame_w - self.dirty_x;
+        let max_h = frame_h - self.dirty_y;
+        let w = self.dirty_w.min(max_w);
+        let h = self.dirty_h.min(max_h);
+        let mut flags = self.damage_flags | RING_DAMAGE_FLAG_VALID;
+        if self.dirty_x == 0 && self.dirty_y == 0 && w == frame_w && h == frame_h {
+            flags |= RING_DAMAGE_FLAG_FULL_FRAME;
+        }
+        Some(Self { dirty_x: self.dirty_x, dirty_y: self.dirty_y, dirty_w: w, dirty_h: h, damage_flags: flags })
+    }
+}
+
 pub struct Frame {
     pub w: u32,
     pub h: u32,
@@ -152,6 +279,166 @@ fn atomic_u64_acq(b: &[u8], o: usize) -> u64 {
     // SAFETY: `b` is a page-aligned mmap and `o` is an 8-byte-aligned header offset within bounds.
     unsafe { (*(b.as_ptr().add(o) as *const std::sync::atomic::AtomicU64)).load(std::sync::atomic::Ordering::Acquire) }
 }
+#[inline]
+fn load_u32_acq_or_le(b: &[u8], o: usize) -> u32 {
+    if ((b.as_ptr() as usize) + o) % std::mem::align_of::<std::sync::atomic::AtomicU32>() == 0 {
+        atomic_u32_acq(b, o)
+    } else {
+        u32_at(b, o)
+    }
+}
+#[inline]
+fn load_u64_acq_or_le(b: &[u8], o: usize) -> u64 {
+    if ((b.as_ptr() as usize) + o) % std::mem::align_of::<std::sync::atomic::AtomicU64>() == 0 {
+        atomic_u64_acq(b, o)
+    } else {
+        u64_at(b, o)
+    }
+}
+
+/// Reads the `ring_hdr` v4 dirty-rect damage metadata for `slot_idx` / `slot_seq`.
+///
+/// Returns `None` cleanly for v1/v2/v3 rings (`version < 4`), absent/unvalidated damage fields,
+/// or torn concurrent writes where the damage sequence does not match `slot_seq`.
+pub fn read_slot_damage_v4(
+    hdr: &[u8],
+    slot_idx: usize,
+    slot_seq: u64,
+    frame_w: u32,
+    frame_h: u32,
+) -> Option<DamageRect> {
+    let min_len = RING_V4_SLOT_DAMAGE_OFFSET + RING_V4_MAX_SLOT_DAMAGE * RING_V4_SLOT_DAMAGE_STRIDE;
+    if hdr.len() < min_len || &hdr[..4] != b"SFBR" {
+        return None;
+    }
+    if load_u32_acq_or_le(hdr, 4) < RING_HDR_VERSION_V4 {
+        return None;
+    }
+    // Prefer the lock-free per-slot damage entry when present.
+    if slot_idx < RING_V4_MAX_SLOT_DAMAGE {
+        let base = RING_V4_SLOT_DAMAGE_OFFSET + slot_idx * RING_V4_SLOT_DAMAGE_STRIDE;
+        let seq_lo_before = load_u32_acq_or_le(hdr, base + 20);
+        let flags = load_u32_acq_or_le(hdr, base + 16);
+        if (flags & RING_DAMAGE_FLAG_VALID) != 0 && seq_lo_before == (slot_seq as u32) {
+            let dirty_x = load_u32_acq_or_le(hdr, base);
+            let dirty_y = load_u32_acq_or_le(hdr, base + 4);
+            let dirty_w = load_u32_acq_or_le(hdr, base + 8);
+            let dirty_h = load_u32_acq_or_le(hdr, base + 12);
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+            if load_u32_acq_or_le(hdr, base + 20) == seq_lo_before {
+                return DamageRect { dirty_x, dirty_y, dirty_w, dirty_h, damage_flags: flags }
+                    .clamped(frame_w, frame_h);
+            }
+            return None;
+        }
+        if (flags & RING_DAMAGE_FLAG_PER_SLOT) != 0 && seq_lo_before != (slot_seq as u32) {
+            // Per-slot writer is active and this slot's damage is stale/torn.
+            return None;
+        }
+    }
+    // Fallback to top-level v4 fields at offset 272..304 (supports simple flat v4 writers).
+    let dseq_before = load_u64_acq_or_le(hdr, RING_V4_DAMAGE_SEQ_OFF);
+    let flags = load_u32_acq_or_le(hdr, RING_V4_DAMAGE_FLAGS_OFF);
+    if (flags & RING_DAMAGE_FLAG_VALID) != 0 && (dseq_before == 0 || dseq_before == slot_seq) {
+        let dirty_x = load_u32_acq_or_le(hdr, RING_V4_DIRTY_X_OFF);
+        let dirty_y = load_u32_acq_or_le(hdr, RING_V4_DIRTY_Y_OFF);
+        let dirty_w = load_u32_acq_or_le(hdr, RING_V4_DIRTY_W_OFF);
+        let dirty_h = load_u32_acq_or_le(hdr, RING_V4_DIRTY_H_OFF);
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        if load_u64_acq_or_le(hdr, RING_V4_DAMAGE_SEQ_OFF) == dseq_before {
+            return DamageRect { dirty_x, dirty_y, dirty_w, dirty_h, damage_flags: flags }
+                .clamped(frame_w, frame_h);
+        }
+    }
+    None
+}
+
+/// Writes `ring_hdr` v4 dirty-rect damage fields into both the top-level header (`272..304`)
+/// and the per-slot table (`304 + 24 * slot_idx`). Does not alter bytes `0..272` (v3 prefix).
+pub fn write_slot_damage_v4(hdr: &mut [u8], slot_idx: usize, slot_seq: u64, rect: DamageRect) -> bool {
+    let min_len = RING_V4_SLOT_DAMAGE_OFFSET + RING_V4_MAX_SLOT_DAMAGE * RING_V4_SLOT_DAMAGE_STRIDE;
+    if hdr.len() < min_len {
+        return false;
+    }
+    let top_flags = rect.damage_flags | RING_DAMAGE_FLAG_VALID;
+    hdr[RING_V4_DIRTY_X_OFF..RING_V4_DIRTY_X_OFF + 4].copy_from_slice(&rect.dirty_x.to_le_bytes());
+    hdr[RING_V4_DIRTY_Y_OFF..RING_V4_DIRTY_Y_OFF + 4].copy_from_slice(&rect.dirty_y.to_le_bytes());
+    hdr[RING_V4_DIRTY_W_OFF..RING_V4_DIRTY_W_OFF + 4].copy_from_slice(&rect.dirty_w.to_le_bytes());
+    hdr[RING_V4_DIRTY_H_OFF..RING_V4_DIRTY_H_OFF + 4].copy_from_slice(&rect.dirty_h.to_le_bytes());
+    hdr[RING_V4_DAMAGE_FLAGS_OFF..RING_V4_DAMAGE_FLAGS_OFF + 4].copy_from_slice(&top_flags.to_le_bytes());
+    hdr[RING_V4_DAMAGE_FLAGS_OFF + 4..RING_V4_DAMAGE_FLAGS_OFF + 8].copy_from_slice(&0u32.to_le_bytes());
+    hdr[RING_V4_DAMAGE_SEQ_OFF..RING_V4_DAMAGE_SEQ_OFF + 8].copy_from_slice(&slot_seq.to_le_bytes());
+    if slot_idx < RING_V4_MAX_SLOT_DAMAGE {
+        let base = RING_V4_SLOT_DAMAGE_OFFSET + slot_idx * RING_V4_SLOT_DAMAGE_STRIDE;
+        let slot_flags = top_flags | RING_DAMAGE_FLAG_PER_SLOT;
+        hdr[base..base + 4].copy_from_slice(&rect.dirty_x.to_le_bytes());
+        hdr[base + 4..base + 8].copy_from_slice(&rect.dirty_y.to_le_bytes());
+        hdr[base + 8..base + 12].copy_from_slice(&rect.dirty_w.to_le_bytes());
+        hdr[base + 12..base + 16].copy_from_slice(&rect.dirty_h.to_le_bytes());
+        hdr[base + 16..base + 20].copy_from_slice(&slot_flags.to_le_bytes());
+        hdr[base + 20..base + 24].copy_from_slice(&(slot_seq as u32).to_le_bytes());
+    }
+    true
+}
+
+/// Computes the tightest bounding `DamageRect` covering all differing BGRA pixels between
+/// `prev_bgra` and `cur_bgra`. Identical rows are skipped via fast slice comparison.
+pub fn compute_frame_damage_rect(
+    prev_bgra: &[u8],
+    cur_bgra: &[u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> DamageRect {
+    let w = width as usize;
+    let h = height as usize;
+    let s = stride as usize;
+    let Some(row_bytes) = w.checked_mul(4) else { return DamageRect::full(width, height) };
+    let Some(need) = s.checked_mul(h) else { return DamageRect::full(width, height) };
+    if w == 0 || h == 0 || s < row_bytes || prev_bgra.len() < need || cur_bgra.len() < need {
+        return DamageRect::full(width, height);
+    }
+    let mut min_x = w;
+    let mut max_x = 0usize;
+    let mut min_y = h;
+    let mut max_y = 0usize;
+    for y in 0..h {
+        let off = y * s;
+        let prev_row = &prev_bgra[off..off + row_bytes];
+        let cur_row = &cur_bgra[off..off + row_bytes];
+        if prev_row == cur_row {
+            continue;
+        }
+        if y < min_y {
+            min_y = y;
+        }
+        max_y = y;
+        let mut lx = 0usize;
+        while lx < w && prev_row[lx * 4..lx * 4 + 4] == cur_row[lx * 4..lx * 4 + 4] {
+            lx += 1;
+        }
+        let mut rx = w - 1;
+        while rx > lx && prev_row[rx * 4..rx * 4 + 4] == cur_row[rx * 4..rx * 4 + 4] {
+            rx -= 1;
+        }
+        if lx < min_x {
+            min_x = lx;
+        }
+        if rx > max_x {
+            max_x = rx;
+        }
+    }
+    if min_y == h {
+        return DamageRect::empty();
+    }
+    let dw = (max_x - min_x + 1) as u32;
+    let dh = (max_y - min_y + 1) as u32;
+    if min_x == 0 && min_y == 0 && dw == width && dh == height {
+        DamageRect::full(width, height)
+    } else {
+        DamageRect::partial(min_x as u32, min_y as u32, dw, dh)
+    }
+}
 
 impl Ring {
     pub fn new(path: &Path) -> Ring {
@@ -284,8 +571,46 @@ impl Ring {
         Some((u32_at(mm, 16), u32_at(mm, 20)))
     }
 
+    /// The ring header protocol version (`1`, `2`, `3`, or `RING_HDR_VERSION_V4 = 4`), or `None` without a valid ring.
+    pub fn version(&mut self) -> Option<u32> {
+        let mm = self.header()?;
+        Some(atomic_u32_acq(mm, 4))
+    }
+
+    /// Returns the `ring_hdr` v4 dirty-rect damage for the latest published frame, or `None` on v1/v2/v3 rings.
+    pub fn latest_damage(&mut self) -> Option<DamageRect> {
+        let mm = self.header()?;
+        if atomic_u32_acq(mm, 4) < RING_HDR_VERSION_V4 {
+            return None;
+        }
+        let max_slots = (HDR - 64) / 32;
+        let nslots = (atomic_u32_acq(mm, 8) as usize).min(max_slots);
+        if nslots == 0 {
+            return None;
+        }
+        for _ in 0..4 {
+            let seq = atomic_u64_acq(mm, 32);
+            let latest = atomic_u32_acq(mm, 40) as usize;
+            if seq == 0 || latest >= nslots {
+                return None;
+            }
+            let o = 64 + 32 * latest;
+            let sseq = atomic_u64_acq(mm, o);
+            let (w, h) = (atomic_u32_acq(mm, o + 16), atomic_u32_acq(mm, o + 20));
+            if sseq == 0 || sseq < seq || w == 0 || h == 0 {
+                continue;
+            }
+            let dmg = read_slot_damage_v4(mm, latest, sseq, w, h);
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+            if atomic_u64_acq(mm, o) == sseq {
+                return dmg;
+            }
+        }
+        None
+    }
+
     pub fn latest(&mut self) -> Option<Frame> {
-        self.latest_with_opts(true, |f, px| Frame {
+        self.latest_with_damage_opts(true, |f, px, _dmg| Frame {
             w: f.w,
             h: f.h,
             stride: f.stride,
@@ -298,11 +623,21 @@ impl Ring {
     /// Share: runs `f` on the newest slot in place, without copying the frame (a Frame whose `bgra` is empty; the pixels
     /// are the slice), and returns its result if the slot was not rewritten meanwhile (retries up to 4 times on torn/stale reads).
     /// Streaming viewers and status pollers do not block up to 5 s on `held == 2`; one-shot `latest()` readers do.
-    pub fn latest_with<R>(&mut self, f: impl FnMut(&Frame, &[u8]) -> R) -> Option<R> {
-        self.latest_with_opts(false, f)
+    pub fn latest_with<R>(&mut self, mut f: impl FnMut(&Frame, &[u8]) -> R) -> Option<R> {
+        self.latest_with_damage_opts(false, |fr, px, _dmg| f(fr, px))
     }
 
-    fn latest_with_opts<R>(&mut self, wait_deferred: bool, mut f: impl FnMut(&Frame, &[u8]) -> R) -> Option<R> {
+    /// Like [`Ring::latest_with`], also passing the `ring_hdr` v4 [`DamageRect`] (`None` for v1/v2/v3 rings or
+    /// when damage metadata is absent/torn) verified under the same seqlock fence as the frame pixels.
+    pub fn latest_with_damage<R>(&mut self, f: impl FnMut(&Frame, &[u8], Option<DamageRect>) -> R) -> Option<R> {
+        self.latest_with_damage_opts(false, f)
+    }
+
+    fn latest_with_damage_opts<R>(
+        &mut self,
+        wait_deferred: bool,
+        mut f: impl FnMut(&Frame, &[u8], Option<DamageRect>) -> R,
+    ) -> Option<R> {
         if !self.open() {
             return None;
         }
@@ -349,8 +684,9 @@ impl Ring {
             if end > mm.len() {
                 return None;
             }
+            let dmg = read_slot_damage_v4(mm, latest, sseq, w, h);
             let fr = Frame { w, h, stride, seq: sseq, t_ns, bgra: Vec::new() };
-            let r = f(&fr, &mm[base..end]);
+            let r = f(&fr, &mm[base..end], dmg);
             std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
             if atomic_u64_acq(mm, o) == sseq {
                 return Some(r);
@@ -745,5 +1081,104 @@ mod tests {
         assert!(ring.stamped.is_none());
 
         let _ = std::fs::remove_file(&t);
+    }
+
+    #[test]
+    fn ring_hdr_v4_damage_roundtrip_and_v3_backward_compat() {
+        let t = std::env::temp_dir().join(format!("x86sim-ring-v4-compat-{}.ring", std::process::id()));
+        let (w, h, stride, nslots) = (100u32, 80u32, 400u32, 3u32);
+        let slot_bytes = stride * h;
+        let mut buf = vec![0u8; HDR + (slot_bytes * nslots) as usize];
+        buf[0..4].copy_from_slice(b"SFBR");
+        for (o, v) in [
+            (4usize, RING_HDR_VERSION_V3),
+            (8, nslots),
+            (12, slot_bytes),
+            (16, w),
+            (20, h),
+            (24, stride),
+        ] {
+            buf[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        buf[32..40].copy_from_slice(&11u64.to_le_bytes());
+        buf[40..44].copy_from_slice(&1u32.to_le_bytes());
+        // Write stats[0..10] at 192..272 so we verify v4 damage never overlaps v3 prefix.
+        for i in 0..10usize {
+            let v = 1000u64 + i as u64;
+            buf[192 + 8 * i..192 + 8 * (i + 1)].copy_from_slice(&v.to_le_bytes());
+        }
+        let o1 = 64 + 32;
+        buf[o1..o1 + 8].copy_from_slice(&11u64.to_le_bytes());
+        buf[o1 + 8..o1 + 16].copy_from_slice(&999u64.to_le_bytes());
+        for (k, v) in [(16usize, w), (20, h), (24, stride)] {
+            buf[o1 + k..o1 + k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        buf[HDR + slot_bytes as usize] = 0x5c;
+
+        // 1. v3 ring: latest_damage() & latest_with_damage() return None cleanly, stats & pixels intact.
+        std::fs::write(&t, &buf).unwrap();
+        let mut ring = Ring::new(&t);
+        assert_eq!(ring.version(), Some(RING_HDR_VERSION_V3));
+        assert_eq!(ring.latest_damage(), None);
+        let (seq, px0, dmg) = ring.latest_with_damage(|f, px, d| (f.seq, px[0], d)).unwrap();
+        assert_eq!((seq, px0, dmg), (11, 0x5c, None));
+        assert_eq!(ring.stats().unwrap()[9], 1009);
+
+        // 2. Upgrade to v4 and write partial damage into slot 1; verify v3 prefix bytes 0..272 unchanged (except version).
+        let v3_stats_snapshot = buf[192..272].to_vec();
+        buf[4..8].copy_from_slice(&RING_HDR_VERSION_V4.to_le_bytes());
+        let partial = DamageRect::partial(12, 20, 30, 15);
+        assert!(write_slot_damage_v4(&mut buf, 1, 11, partial));
+        assert_eq!(&buf[192..272], v3_stats_snapshot.as_slice());
+
+        std::fs::write(&t, &buf).unwrap();
+        let mut ring_v4 = Ring::new(&t);
+        assert_eq!(ring_v4.version(), Some(RING_HDR_VERSION_V4));
+        let got_dmg = ring_v4.latest_damage().expect("v4 ring must expose DamageRect");
+        assert_eq!((got_dmg.dirty_x, got_dmg.dirty_y, got_dmg.dirty_w, got_dmg.dirty_h), (12, 20, 30, 15));
+        assert!(got_dmg.is_valid() && !got_dmg.is_full_frame() && !got_dmg.is_empty());
+        let (seq2, px2, dmg2) = ring_v4.latest_with_damage(|f, px, d| (f.seq, px[0], d)).unwrap();
+        assert_eq!((seq2, px2), (11, 0x5c));
+        assert_eq!(dmg2, Some(got_dmg));
+        assert_eq!(ring_v4.stats().unwrap()[9], 1009);
+
+        // 3. Torn/stale per-slot damage_seq_lo must be rejected cleanly (returns None, no stale rect).
+        let slot1_seq_off = RING_V4_SLOT_DAMAGE_OFFSET + RING_V4_SLOT_DAMAGE_STRIDE + 20;
+        buf[slot1_seq_off..slot1_seq_off + 4].copy_from_slice(&9999u32.to_le_bytes());
+        assert_eq!(read_slot_damage_v4(&buf, 1, 11, w, h), None);
+
+        // 4. Simple flat v4 writer (writes only 272..292, leaves damage_seq==0 & slot_damage zeroed) works too.
+        buf[RING_V4_SLOT_DAMAGE_OFFSET..RING_V4_SLOT_DAMAGE_OFFSET + 96].fill(0);
+        buf[RING_V4_DAMAGE_SEQ_OFF..RING_V4_DAMAGE_SEQ_OFF + 8].fill(0);
+        let flat = read_slot_damage_v4(&buf, 1, 11, w, h).expect("flat v4 header must parse");
+        assert_eq!((flat.dirty_x, flat.dirty_y, flat.dirty_w, flat.dirty_h), (12, 20, 30, 15));
+
+        let _ = std::fs::remove_file(&t);
+    }
+
+    #[test]
+    fn compute_frame_damage_rect_finds_tight_bounds_and_empty() {
+        let (w, h) = (64u32, 48u32);
+        let stride = w * 4;
+        let prev = vec![0x20u8; (stride * h) as usize];
+        // Identical frame -> empty damage.
+        let same = compute_frame_damage_rect(&prev, &prev, w, h, stride);
+        assert!(same.is_valid() && same.is_empty());
+
+        // Mutate a 10x8 sub-rect at (14, 22).
+        let mut cur = prev.clone();
+        for y in 22..30usize {
+            for x in 14..24usize {
+                let off = y * (stride as usize) + x * 4;
+                cur[off..off + 4].copy_from_slice(&[0xff, 0x00, 0x80, 0xff]);
+            }
+        }
+        let dmg = compute_frame_damage_rect(&prev, &cur, w, h, stride);
+        assert_eq!(dmg, DamageRect::partial(14, 22, 10, 8));
+        assert_eq!(dmg.area(), 80);
+
+        // Out-of-bounds damage clamps safely to frame dimensions.
+        let clamped = DamageRect::partial(60, 44, 100, 100).clamped(w, h).unwrap();
+        assert_eq!((clamped.dirty_x, clamped.dirty_y, clamped.dirty_w, clamped.dirty_h), (60, 44, 4, 4));
     }
 }

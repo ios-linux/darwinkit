@@ -566,11 +566,31 @@ fn encode_vkmtl_frame_pooled(pool: &BufPool, op: u32, seq: u64, payload: &[u8]) 
     out
 }
 
+/// Installs a Windows console control handler (`SetConsoleCtrlHandler`) so Ctrl-C / Ctrl-Break /
+/// shutdown events flush any staged multi-SKU `.foz` pipeline cache data atomically before exit.
+pub fn install_ctrl_handler() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler_routine: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+    unsafe extern "system" fn on_ctrl(_ctrl_type: u32) -> i32 {
+        let _ = crate::foz_cache::flush_active_on_shutdown();
+        0
+    }
+    // SAFETY: static `extern "system"` callback registered for the life of the process.
+    unsafe {
+        let _ = SetConsoleCtrlHandler(Some(on_ctrl), 1);
+    }
+}
+
 /// Serves multiplexed VKMTL connections over stdin/stdout (`mtlvk.exe stdio-mux`).
 pub fn serve_stdio_mux(
     device: Device,
     gpu: &crate::gpus::Gpu,
-    #[cfg(feature = "surface-diag")] surface_diag: bool,
+    diag_mode: crate::diag::MtlvkDiagMode,
 ) -> Result<(), String> {
     serve_mux_io(
         device,
@@ -578,8 +598,7 @@ pub fn serve_stdio_mux(
         io::stdin(),
         io::stdout(),
         true,
-        #[cfg(feature = "surface-diag")]
-        surface_diag,
+        diag_mode,
     )
 }
 
@@ -819,7 +838,7 @@ pub fn serve_wsl_bridge(
     wsl_exe: &str,
     distro: &str,
     guest_sock: &str,
-    #[cfg(feature = "surface-diag")] surface_diag: bool,
+    diag_mode: crate::diag::MtlvkDiagMode,
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -913,8 +932,7 @@ pub fn serve_wsl_bridge(
                 tcp,
                 tcp_w,
                 false,
-                #[cfg(feature = "surface-diag")]
-                surface_diag,
+                diag_mode,
             ),
             Err(e) => Err(format!("clone upgraded hv_netvsc TCP socket: {e}")),
         }
@@ -927,8 +945,7 @@ pub fn serve_wsl_bridge(
             child_stdout,
             child_stdin,
             false,
-            #[cfg(feature = "surface-diag")]
-            surface_diag,
+            diag_mode,
         )
     };
     let _ = child.kill();
@@ -942,7 +959,7 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
     input: R,
     mut output: W,
     send_banner: bool,
-    #[cfg(feature = "surface-diag")] surface_diag: bool,
+    diag_mode: crate::diag::MtlvkDiagMode,
 ) -> Result<(), String> {
     if send_banner {
         let (banner, dev_name, registry_id) = build_gpu_banner(&device, gpu);
@@ -1052,8 +1069,7 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
                             if peer.is_empty() { "wsl2".into() } else { peer },
                             c_rx,
                             sink,
-                            #[cfg(feature = "surface-diag")]
-                            surface_diag,
+                            diag_mode,
                         );
                         let mut guard = conns_t.lock().unwrap();
                         let still_mine = guard.get(&conn_id).is_some_and(|(g, _)| *g == gen);
@@ -1115,6 +1131,7 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
     crate::conn::shutdown_pipeline_precompile();
     crate::hang::stop();
     crate::memstat::stop();
+    let _ = crate::foz_cache::flush_active_on_shutdown();
     drop(device);
     Ok(())
 }
@@ -1169,8 +1186,7 @@ mod tests {
                 "win-test".into(),
                 in_rx,
                 sink,
-                #[cfg(feature = "surface-diag")]
-                false,
+                crate::diag::MtlvkDiagMode::None,
             );
         });
 

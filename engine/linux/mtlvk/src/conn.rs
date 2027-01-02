@@ -1832,11 +1832,24 @@ enum Obj {
     Queue(CommandQueue),
     Event(SharedEvent),
     Lib(Library),
+    /// Wave S / E13: precompiled `DKSV` SPIR-V library loaded directly without AIR translation.
+    DksvLib(Arc<crate::spirv_cache::DksvLibrary>),
     /// a library function with the constant values it was made with
     Func(FunctionDescriptor),
+    /// Wave S / E13: precompiled `DKSV` SPIR-V entry point.
+    DksvFunc(crate::spirv_cache::DksvModule),
     Pso(ComputePipelineState),
+    /// Wave S / E13: precompiled `DKSV` SPIR-V compute pipeline validated directly on Vulkan.
+    DksvPso(#[allow(dead_code)] crate::spirv_cache::DksvModule),
     Sampler(SamplerState),
     Rps(RenderPipelineState),
+    /// Wave S / E13: precompiled `DKSV` SPIR-V render pipeline validated directly on Vulkan.
+    DksvRps {
+        #[allow(dead_code)]
+        vertex: crate::spirv_cache::DksvModule,
+        #[allow(dead_code)]
+        fragment: Option<crate::spirv_cache::DksvModule>,
+    },
     /// A render pipeline whose functions did not translate. The app gets a pipeline object anyway: draws with it are
     /// skipped. Refusing it (a nil pipeline) let the app draw with nil, and Apple's MTLSimImplementation in metalhostd
     /// aborts the whole host for that ("Attempting to draw with nil pipeline state"): every app lost its GPU connection
@@ -6365,7 +6378,6 @@ fn obj_del_ids<'a, 'b>(r: &'a mut Rd<'b>) -> ObjDelIds<'a, 'b> {
 
 pub type Sink = Arc<dyn Fn(u32, u64, &[u8]) + Send + Sync>;
 
-#[cfg(feature = "surface-diag")]
 #[derive(Default)]
 struct SurfaceDiag {
     tex_new_buf_calls: u64,
@@ -6414,7 +6426,6 @@ struct SurfaceDiag {
     proxy_offset_nonzero: u64,
 }
 
-#[cfg(feature = "surface-diag")]
 #[derive(Default)]
 struct ProxyBlits {
     count: u64,
@@ -6422,7 +6433,6 @@ struct ProxyBlits {
     unknown_bytes: u64,
 }
 
-#[cfg(feature = "surface-diag")]
 impl ProxyBlits {
     fn record(&mut self, texture: &Texture) {
         self.count += 1;
@@ -6439,7 +6449,6 @@ impl ProxyBlits {
     }
 }
 
-#[cfg(feature = "surface-diag")]
 impl SurfaceDiag {
     fn report(&self, conn: usize, final_report: bool) {
         eprintln!(
@@ -6581,10 +6590,90 @@ impl Drop for InFlightGuard {
     }
 }
 
+/// Unified Wave S / M3.2 + `TexShared` command-buffer retirement tracker.
+///
+/// Tracks exact in-flight monotonic CB sequence numbers across all queues on a connection and
+/// advances `safe_retired_seq` inside the existing GPU completion callback (zero duplicate fence
+/// polling, out-of-order multi-queue safe). Both deferred `TexShared` pooling and M3.2 CPU
+/// broker strip safety query `safe_retired_seq` with a single lock-free `Acquire` load.
+struct CbRetirementState {
+    next_seq: std::sync::atomic::AtomicU64,
+    safe_retired_seq: std::sync::atomic::AtomicU64,
+    in_flight_seqs: Mutex<BTreeSet<u64>>,
+}
+
+impl CbRetirementState {
+    fn new() -> Self {
+        Self {
+            next_seq: std::sync::atomic::AtomicU64::new(0),
+            safe_retired_seq: std::sync::atomic::AtomicU64::new(0),
+            in_flight_seqs: Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    fn begin_cb(&self) -> u64 {
+        let mut active = self
+            .in_flight_seqs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seq = self
+            .next_seq
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        active.insert(seq);
+        seq
+    }
+
+    fn finish_cb(&self, seq: u64) {
+        let mut active = self
+            .in_flight_seqs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.remove(&seq);
+        let safe = match active.iter().next().copied() {
+            Some(min_active) => min_active.saturating_sub(1),
+            None => self.next_seq.load(std::sync::atomic::Ordering::Acquire),
+        };
+        self.safe_retired_seq
+            .fetch_max(safe, std::sync::atomic::Ordering::Release);
+    }
+
+    #[inline]
+    fn safe_retired_seq(&self) -> u64 {
+        self.safe_retired_seq
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[inline]
+    fn is_seq_retired(&self, seq: u64) -> bool {
+        seq == 0 || seq <= self.safe_retired_seq()
+    }
+}
+
+struct CbRetirementGuard {
+    state: Arc<CbRetirementState>,
+    seq: u64,
+}
+
+impl Drop for CbRetirementGuard {
+    fn drop(&mut self) {
+        self.state.finish_cb(self.seq);
+    }
+}
+
+struct PendingTexRetirement {
+    retire_after_seq: u64,
+    key: TexPoolKey,
+    // Drop `tex` before `index` so the set-1 descriptor slot stays valid until VkImageView dies.
+    tex: Texture,
+    index: Option<Arc<HeldIndex>>,
+    bytes: u64,
+}
+
 pub struct State {
     device: Device,
-    #[cfg(feature = "surface-diag")]
-    surface_diag: Option<SurfaceDiag>,
+    diag_mode: crate::diag::MtlvkDiagMode,
+    surface_diag: Option<Box<SurfaceDiag>>,
     objs: IdMap<Obj>,
     /// The current encoder's pipeline is an Obj::RpsFailed / PsoFailed: its draws / dispatches are skipped
     skip_draws: Cell<bool>,
@@ -6732,6 +6821,9 @@ pub struct State {
     tex_pool_seq: u64,
     tex_pool_hits: u64,
     tex_pool_parks: u64,
+    cb_retirement: Arc<CbRetirementState>,
+    tex_last_cb_seq: IdMap<u64>,
+    pending_tex_retirements: VecDeque<PendingTexRetirement>,
     tex_view_parent: IdMap<u64>,
     tex_child_views: IdMap<u32>,
 }
@@ -7111,10 +7203,10 @@ impl Drop for State {
         }
         force_signal_deleted_events(&mut self.deleted_events);
         notify_wait_timeout_monitor();
-        #[cfg(feature = "surface-diag")]
         if let Some(diag) = &self.surface_diag {
             diag.report(self.conn, true);
         }
+        self.pending_tex_retirements.clear();
         self.objs.clear();
         for (_, key) in self.sampler_keys.drain() {
             give_sampler(&key);
@@ -7141,11 +7233,11 @@ impl State {
                 Obj::Tex(_) => 1,
                 Obj::Queue(_) => 2,
                 Obj::Event(_) => 3,
-                Obj::Lib(_) => 4,
-                Obj::Func(_) => 5,
-                Obj::Pso(_) | Obj::PsoFailed => 6,
+                Obj::Lib(_) | Obj::DksvLib(_) => 4,
+                Obj::Func(_) | Obj::DksvFunc(_) => 5,
+                Obj::Pso(_) | Obj::DksvPso(_) | Obj::PsoFailed => 6,
                 Obj::Sampler(_) => 7,
-                Obj::Rps(_) | Obj::RpsFailed => 8,
+                Obj::Rps(_) | Obj::DksvRps { .. } | Obj::RpsFailed => 8,
                 Obj::Dss(_) => 9,
             };
             n[k] += 1;
@@ -7256,7 +7348,6 @@ impl State {
         }
         let m = self.device.counters().metrics();
         eprintln!("mtlvk metrics: {m:?}");
-        #[cfg(feature = "surface-diag")]
         if let Some(diag) = &self.surface_diag {
             diag.report(self.conn, false);
             eprintln!(
@@ -7385,7 +7476,7 @@ impl State {
         }
         Ok(State {
             device,
-            #[cfg(feature = "surface-diag")]
+            diag_mode: crate::diag::MtlvkDiagMode::None,
             surface_diag: None,
             objs: IdMap::default(),
             skip_draws: Cell::new(false),
@@ -7476,9 +7567,44 @@ impl State {
             tex_pool_seq: 0,
             tex_pool_hits: 0,
             tex_pool_parks: 0,
+            cb_retirement: Arc::new(CbRetirementState::new()),
+            tex_last_cb_seq: IdMap::default(),
+            pending_tex_retirements: VecDeque::new(),
             tex_view_parent: IdMap::default(),
             tex_child_views: IdMap::default(),
         })
+    }
+
+    #[inline]
+    fn is_tex_gpu_idle(&self, tex_id: u64) -> bool {
+        let last_seq = self.tex_last_cb_seq.get(&tex_id).copied().unwrap_or(0);
+        self.cb_retirement.is_seq_retired(last_seq)
+    }
+
+    /// Unified M3.2 broker strip retirement check: verifies neither `src_root` nor `dst_root`
+    /// is referenced by any in-flight GPU CB on this connection (cross-connection activity is
+    /// already gated by `BrokerPlane::has_in_flight_gpu_ops()` in `pair_eligible_for_cpu_broker_blit`).
+    #[inline]
+    fn is_surface_pair_idle_for_cpu_broker(&self, src_root: u64, dst_root: u64) -> bool {
+        self.is_tex_gpu_idle(src_root) && self.is_tex_gpu_idle(dst_root)
+    }
+
+    /// Promotes deferred `TexShared` retirements whose last GPU CB has completed into `tex_pool`
+    /// using a single lock-free `Acquire` load (zero duplicate Vulkan fence polling).
+    fn reap_retired_textures(&mut self) {
+        if self.pending_tex_retirements.is_empty() {
+            return;
+        }
+        let safe = self.cb_retirement.safe_retired_seq();
+        let mut remaining = VecDeque::with_capacity(self.pending_tex_retirements.len());
+        while let Some(entry) = self.pending_tex_retirements.pop_front() {
+            if entry.retire_after_seq <= safe {
+                self.tex_pool_park(entry.key, entry.tex, entry.index, entry.bytes);
+            } else {
+                remaining.push_back(entry);
+            }
+        }
+        self.pending_tex_retirements = remaining;
     }
 
     /// Returns the lock-free cross-connection `TexAlphaState` for mip 0 / slice 0 of texture `id`.
@@ -7563,6 +7689,7 @@ impl State {
                     .clear();
             }
             self.pending_gpu_written_bufs.clear();
+            self.reap_retired_textures();
             return;
         }
         let cbs: Vec<CommandBuffer> = self
@@ -7588,6 +7715,7 @@ impl State {
                 .clear();
         }
         self.pending_gpu_written_bufs.clear();
+        self.reap_retired_textures();
     }
 
     /// Invalidates `alpha_state` on any writable texture bound in `active_pass` when the active
@@ -8226,6 +8354,8 @@ impl State {
                     let mut held = self.idx.remove(&id);
                     let removed_proxy_key = self.proxy_keys.remove(&id);
                     let was_helper_written = self.helper_written_tex.contains(&id);
+                    self.reap_retired_textures();
+                    let last_tex_seq = self.tex_last_cb_seq.remove(&id).unwrap_or(0);
                     if let Some(k) = removed_proxy_key {
                         // Each proxy and any identity TEX_VIEW holds its own refcounted Arc<HeldIndex>
                         // in `self.idx`, so dropping `shared_vram[k]` once the last proxy disappears
@@ -8239,14 +8369,25 @@ impl State {
                         && !has_children
                         && !was_helper_written
                         && !was_backing_buf
-                        && self.in_flight_gpu_cbs.count() == 0
                     {
-                        // TexPrivate is already pooled safely by metal2vulkan-runtime's retirement-gated
-                        // device-wide TexturePool; only pool TexShared here when zero GPU CBs are in-flight
-                        // so recycled textures can never race with active draws (darwinkit#32).
+                        // Unified M3.2 / TexShared CB retirement: park immediately if no in-flight GPU CB
+                        // references `id`; otherwise defer retirement in `pending_tex_retirements` (keeping
+                        // both `Texture` and its `Arc<HeldIndex>` alive) until its CB sequence retires.
                         if let (Some(Obj::Tex(tex)), Some((Kind::TexShared, bytes))) = (removed_obj, removed_kind) {
                             if let Some(key) = TexPoolKey::from_desc(tex.descriptor()) {
-                                self.tex_pool_park(key, tex, held.take(), bytes);
+                                if self.cb_retirement.is_seq_retired(last_tex_seq) {
+                                    self.tex_pool_park(key, tex, held.take(), bytes);
+                                } else if self.pending_tex_retirements.len() < MAX_TEX_POOL_ENTRIES / 2
+                                    && bytes <= MAX_TEX_POOL_SINGLE_BYTES
+                                {
+                                    self.pending_tex_retirements.push_back(PendingTexRetirement {
+                                        retire_after_seq: last_tex_seq,
+                                        key,
+                                        tex,
+                                        index: held.take(),
+                                        bytes,
+                                    });
+                                }
                             }
                         }
                     }
@@ -8278,13 +8419,11 @@ impl State {
                 None
             }
             TEX_GETBYTES => {
-                #[cfg(feature = "surface-diag")]
                 if let Some(diag) = &mut self.surface_diag {
                     diag.getbytes_calls += 1;
                 }
                 match self.tex_getbytes(&mut r) {
                     Ok(data) => {
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             diag.getbytes_bytes += data.len() as u64;
                         }
@@ -8443,25 +8582,77 @@ impl State {
             LIB_NEW => {
                 let (id, len) = (r.u64(), r.u64());
                 let data = r.bytes(len as usize);
-                match Library::parse(data) {
-                    Ok(l) => {
-                        // Metal's functionNames omits a Core Image library's extern functions
-                        let funcs: Vec<(u32, String)> = l.functions().filter(|f| !matches!(f.stage, FunctionStage::Extern)).map(|f| (function_type(f.stage), f.name.to_string())).collect();
+                // Wave S / E13 Seam A: check for precompiled `DKSV` SPIR-V inside `MTLB` or standalone
+                // `DKSV` stream before invoking `metal2vulkan::library::Library::parse` AIR lowering.
+                match crate::spirv_cache::try_extract_dksv_library(data) {
+                    Ok(Some(dksv_lib)) => {
+                        let spv_cache = crate::spirv_cache::global_spirv_cache();
+                        let lib_hash = crate::spirv_cache::sha256(data);
+                        let empty_consts_hash = crate::spirv_cache::sha256(&[]);
+                        let funcs: Vec<(u32, String)> = dksv_lib
+                            .modules
+                            .iter()
+                            .map(|m| {
+                                let key = crate::spirv_cache::SpirvCacheKey::from_hashes(
+                                    lib_hash,
+                                    &m.entry_name,
+                                    m.stage as u8,
+                                    empty_consts_hash,
+                                );
+                                if spv_cache.get(&key).is_none() {
+                                    let _ = spv_cache.put_bytes(&key, &m.spirv_bytes);
+                                }
+                                spv_cache.note_dksv_direct_load();
+                                (m.stage.to_metal_function_type(), m.entry_name.clone())
+                            })
+                            .collect();
                         let names: Vec<&str> = funcs.iter().map(|f| f.1.as_str()).collect();
                         w.i32(0).u32(funcs.len() as u32);
                         for (ty, n) in &funcs {
                             w.u32(*ty).text(n);
                         }
+                        self.diag_mode.emit_verbose("mtlvk_dksv_lib_new", || {
+                            let st = spv_cache.stats();
+                            format!(
+                                "\"lib_id\":{},\"bytes\":{},\"functions\":{},\"spv_mem_hits\":{},\"spv_disk_hits\":{},\"dksv_loads\":{}",
+                                id,
+                                len,
+                                funcs.len(),
+                                st.mem_hits,
+                                st.disk_hits,
+                                st.dksv_direct_loads,
+                            )
+                        });
                         if self.log {
-                            eprintln!("mtlvk: library {id:#x}: {len} bytes, functions {names:?}");
+                            eprintln!("mtlvk: DKSV library {id:#x}: {len} bytes, direct SPIR-V functions {names:?}");
                         }
-                        self.objs.insert(id, Obj::Lib(l));
+                        self.objs.insert(id, Obj::DksvLib(Arc::new(dksv_lib)));
                         self.lib_bytes.insert(id, data.to_vec());
                     }
                     Err(e) => {
-                        eprintln!("mtlvk: LIB_NEW {id:#x} ({len} bytes): {e}");
-                        w.i32(-1).u32(0).text(&e.to_string());
+                        eprintln!("mtlvk: LIB_NEW {id:#x} DKSV ({len} bytes): {e}");
+                        w.i32(-1).u32(0).text(&e);
                     }
+                    Ok(None) => match Library::parse(data) {
+                        Ok(l) => {
+                            // Metal's functionNames omits a Core Image library's extern functions
+                            let funcs: Vec<(u32, String)> = l.functions().filter(|f| !matches!(f.stage, FunctionStage::Extern)).map(|f| (function_type(f.stage), f.name.to_string())).collect();
+                            let names: Vec<&str> = funcs.iter().map(|f| f.1.as_str()).collect();
+                            w.i32(0).u32(funcs.len() as u32);
+                            for (ty, n) in &funcs {
+                                w.u32(*ty).text(n);
+                            }
+                            if self.log {
+                                eprintln!("mtlvk: library {id:#x}: {len} bytes, functions {names:?}");
+                            }
+                            self.objs.insert(id, Obj::Lib(l));
+                            self.lib_bytes.insert(id, data.to_vec());
+                        }
+                        Err(e) => {
+                            eprintln!("mtlvk: LIB_NEW {id:#x} ({len} bytes): {e}");
+                            w.i32(-1).u32(0).text(&e.to_string());
+                        }
+                    },
                 }
                 Some(w.0)
             }
@@ -8550,7 +8741,6 @@ impl State {
                 Some(w.0)
             }
             TEX_NEW_BUF => {
-                #[cfg(feature = "surface-diag")]
                 if let Some(diag) = &mut self.surface_diag {
                     diag.tex_new_buf_calls += 1;
                 }
@@ -8582,7 +8772,6 @@ impl State {
                 None
             }
             TEX_SURFACE_LAYOUT => {
-                #[cfg(feature = "surface-diag")]
                 if let Some(diag) = &mut self.surface_diag {
                     diag.broker_layout_queries += 1;
                 }
@@ -8596,14 +8785,12 @@ impl State {
                 };
                 match result {
                     Ok(layout) => {
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             diag.broker_layout_hits += 1;
                         }
                         w.i32(0).u32(layout.pitch).u64(layout.logical).u64(layout.mapped);
                     }
                     Err(e) => {
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             match e.kind {
                                 surface::LayoutMissKind::Decode => diag.broker_layout_miss_decode += 1,
@@ -8632,13 +8819,11 @@ impl State {
                 Some(w.0)
             }
             TEX_BIND_SURFACE => {
-                #[cfg(feature = "surface-diag")]
                 if let Some(diag) = &mut self.surface_diag {
                     diag.broker_bind_calls += 1;
                 }
                 match self.bind_surface(p, fd) {
                     Ok((rid, pitch)) => {
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             diag.broker_bind_hits += 1;
                         }
@@ -8730,7 +8915,6 @@ impl State {
             if shared {
                 if let Some(plane) = surface::BrokerPlane::lookup(key) {
                     if off == 0 && plane.buffer.length() == length {
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             diag.broker_lookup_hits += 1;
                         }
@@ -8739,7 +8923,6 @@ impl State {
                         self.broker_planes.insert(id, plane);
                         return Ok(false);
                     }
-                    #[cfg(feature = "surface-diag")]
                     if off == 0 {
                         if let Some(diag) = &mut self.surface_diag {
                             diag.broker_lookup_misses += 1;
@@ -8748,7 +8931,6 @@ impl State {
                     }
                     alias_plane = Some(plane);
                 } else if off == 0 {
-                    #[cfg(feature = "surface-diag")]
                     if let Some(diag) = &mut self.surface_diag {
                         diag.broker_lookup_misses += 1;
                         diag.broker_lookup_miss_not_found += 1;
@@ -8817,7 +8999,6 @@ impl State {
                 Ok((b, how)) => {
                     let is_udmabuf = how == "a udmabuf";
                     crate::bufstate::imported(is_udmabuf);
-                    #[cfg(feature = "surface-diag")]
                     if let Some(diag) = &mut self.surface_diag {
                         if is_udmabuf {
                             diag.udmabuf_imports += 1;
@@ -8859,7 +9040,6 @@ impl State {
             if let Some(plane) = alias_plane {
                 self.broker_plane_aliases.insert(id, plane);
             }
-            #[cfg(feature = "surface-diag")]
             if let Some(diag) = &mut self.surface_diag {
                 diag.mirror_buffers += 1;
             }
@@ -8903,6 +9083,19 @@ impl State {
         if r.short {
             return Err("truncated FUNC_NEW".into());
         }
+        if let Some(Obj::DksvLib(dksv)) = self.objs.get(&lib).cloned() {
+            let module = dksv
+                .function(&name)
+                .cloned()
+                .ok_or_else(|| format!("DKSV library {lib:#x} has no function '{name}'"))?;
+            let ty = module.stage.to_metal_function_type();
+            if self.log {
+                eprintln!("mtlvk: DKSV function {id:#x}: {name} type {ty} (direct SPIR-V)");
+            }
+            self.objs.insert(id, Obj::DksvFunc(module));
+            self.func_src.insert(id, (lib, name));
+            return Ok(ty);
+        }
         let l = self.lib(lib)?;
         let func = l.function(&name).map_err(err("new_function"))?;
         let ty = function_type(func.info().stage);
@@ -8916,9 +9109,28 @@ impl State {
         Ok(ty)
     }
 
+    fn validate_dksv_shader_module(&self, module: &crate::spirv_cache::DksvModule) -> Res<()> {
+        let info = ash::vk::ShaderModuleCreateInfo::default().code(&module.spirv_words);
+        let raw = self.device.raw();
+        // SAFETY: `module.spirv_words` was validated as aligned SPIR-V and `raw.device` is live.
+        let sm = unsafe { raw.device.create_shader_module(&info, None) }
+            .map_err(|e| format!("DKSV vkCreateShaderModule({}): {e:?}", module.entry_name))?;
+        // SAFETY: module created immediately above on `raw.device`.
+        unsafe { raw.device.destroy_shader_module(sm, None) };
+        Ok(())
+    }
+
     fn cps_new(&mut self, id: u64, f: u64, max_total: u32, multiple: bool, stage_input: Option<StageInputDescriptor>) -> Res<(u32, u32, u32, PipeBufWriteMask)> {
         if let Some((_, name)) = self.func_src.get(&f) {
             self.pso_names.insert(id, Arc::from(name.as_str()));
+        }
+        if let Some(Obj::DksvFunc(dksv_mod)) = self.objs.get(&f).cloned() {
+            self.validate_dksv_shader_module(&dksv_mod)?;
+            let mask = PipeBufWriteMask::FAIL_CLOSED;
+            let max = if max_total == 0 { 1024 } else { max_total.min(1024) };
+            self.sync.on_pipe_new(id, mask);
+            self.objs.insert(id, Obj::DksvPso(dksv_mod));
+            return Ok((32, max, 0, mask));
         }
         let f = self.func(f)?;
         let mut desc = ComputePipelineDescriptor::new(StageSource::Function(f.clone()));
@@ -9090,6 +9302,7 @@ impl State {
     fn tex_new(&mut self, id: u64, r: &mut Rd) -> Res<u64> {
         let desc = Self::texdesc(r)?;
         if KNOBS.tex_pool {
+            self.reap_retired_textures();
             if let Some(key) = TexPoolKey::from_desc(&desc) {
                 if let Some(entry) = self.tex_pool.get_mut(&key).and_then(Vec::pop) {
                     if self.tex_pool.get(&key).is_some_and(Vec::is_empty) {
@@ -9184,7 +9397,6 @@ impl State {
                             self.kinds.insert(id, (Kind::TexView, 0));
                             self.broker_planes.insert(id, plane);
                             self.broker_views_created += 1;
-                            #[cfg(feature = "surface-diag")]
                             if let Some(diag) = &mut self.surface_diag {
                                 diag.broker_views_created += 1;
                                 match desc.pixel_format {
@@ -9206,27 +9418,17 @@ impl State {
                             }
                             return Ok(rid);
                         }
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             diag.broker_view_miss_create += 1;
                         }
-                    } else {
-                        #[cfg(feature = "surface-diag")]
-                        if let Some(diag) = &mut self.surface_diag {
-                            diag.broker_view_miss_desc += 1;
-                        }
+                    } else if let Some(diag) = &mut self.surface_diag {
+                        diag.broker_view_miss_desc += 1;
                     }
-                } else {
-                    #[cfg(feature = "surface-diag")]
-                    if let Some(diag) = &mut self.surface_diag {
-                        diag.broker_view_miss_unsynced += 1;
-                    }
+                } else if let Some(diag) = &mut self.surface_diag {
+                    diag.broker_view_miss_unsynced += 1;
                 }
-            } else {
-                #[cfg(feature = "surface-diag")]
-                if let Some(diag) = &mut self.surface_diag {
-                    diag.broker_view_miss_no_plane += 1;
-                }
+            } else if let Some(diag) = &mut self.surface_diag {
+                diag.broker_view_miss_no_plane += 1;
             }
         }
         if self.vram_targets
@@ -9241,12 +9443,10 @@ impl State {
             && desc.width as u64 * desc.height as u64 >= *VRAM_MIN_PIXELS
         {
             let key = self.buf_keys.get(&buf).map(|k| (k.0, k.1, k.2 + offset, bpr, desc.width as u64, desc.height as u64, desc.pixel_format.as_raw()));
-            #[cfg(feature = "surface-diag")]
             if let Some(diag) = &mut self.surface_diag {
                 diag.proxy_eligible += 1;
             }
             let shared = key.and_then(|k| self.shared_vram.get(&k).map(|(v, _)| v.clone()));
-            #[cfg(feature = "surface-diag")]
             let reused = shared.is_some();
             let vram = match shared {
                 Some(v) => {
@@ -9281,7 +9481,6 @@ impl State {
             };
             match vram {
                 Ok(v) => {
-                    #[cfg(feature = "surface-diag")]
                     if let Some(diag) = &mut self.surface_diag {
                         diag.proxy_textures += 1;
                         match desc.pixel_format {
@@ -9338,7 +9537,6 @@ impl State {
         self.kinds.insert(id, (Kind::TexOverBuf, 0));
         self.sync.on_tex_new_buf(id, buf, shader_writable);
         self.tex_gen_state.borrow_mut().on_new(id, true);
-        #[cfg(feature = "surface-diag")]
         if let Some(diag) = &mut self.surface_diag {
             diag.over_buffer_textures += 1;
         }
@@ -9491,6 +9689,26 @@ impl State {
         let fname = |f: u64| self.func_src.get(&f).map_or("?", |(_, n)| n.as_str());
         let names: Arc<str> = if ff == 0 { Arc::from(fname(vf)) } else { Arc::from(format!("{}/{}", fname(vf), fname(ff))) };
         self.pso_names.insert(id, names.clone());
+        if let Some(Obj::DksvFunc(v_mod)) = self.objs.get(&vf).cloned() {
+            let f_mod = if ff != 0 {
+                match self.objs.get(&ff).cloned() {
+                    Some(Obj::DksvFunc(m)) => Some(m),
+                    _ => return Err(format!("DKSV vertex {vf:#x} paired with non-DKSV fragment {ff:#x}")),
+                }
+            } else {
+                None
+            };
+            self.validate_dksv_shader_module(&v_mod)?;
+            if let Some(ref fm) = f_mod {
+                self.validate_dksv_shader_module(fm)?;
+            }
+            let mask = PipeBufWriteMask::FAIL_CLOSED;
+            self.rps_has_stencil.insert(id, false);
+            self.rps_has_depth.insert(id, false);
+            self.sync.on_pipe_new(id, mask);
+            self.objs.insert(id, Obj::DksvRps { vertex: v_mod, fragment: f_mod });
+            return Ok(mask);
+        }
         let mut desc = RenderPipelineDescriptor::new(StageSource::Function(self.func(vf)?.clone()));
         if ff != 0 {
             desc.fragment = Some(StageSource::Function(self.func(ff)?.clone()));
@@ -11011,7 +11229,8 @@ impl State {
             C_RE_PIPELINE => {
                 let id = c.u64();
                 qstate.rps_id = id;
-                qstate.rps_failed = matches!(self.objs.get(&id), Some(Obj::RpsFailed));
+                qstate.rps_failed =
+                    matches!(self.objs.get(&id), Some(Obj::RpsFailed | Obj::DksvRps { .. }));
             }
             C_RE_BUFFER => {
                 let (b, off, stage, index) = (c.u64(), c.u64(), c.u32(), c.u32());
@@ -12385,7 +12604,7 @@ impl State {
                                 && KNOBS.cpu_premul_blit
                                 && !cb_has_unsignaled_wait
                                 && !cb_gpu_touched_all
-                                && self.in_flight_gpu_cbs.count() == 0
+                                && self.is_surface_pair_idle_for_cpu_broker(src_root, dst_root)
                                 && !cb_gpu_touched_roots.contains(&src_root)
                                 && !cb_gpu_touched_roots.contains(&dst_root);
                             if !(cpu_strips_ok
@@ -13541,7 +13760,6 @@ impl State {
         let written = std::mem::take(&mut *self.written.borrow_mut());
         let mut proxy_ranges: IdMap<(u64, u64)> = IdMap::default();
         let mut written_proxy_roots: IdSet = IdSet::default();
-        #[cfg(feature = "surface-diag")]
         let mut writebacks = self.surface_diag.as_ref().map(|_| ProxyBlits::default());
         if !written.is_empty() {
             let mut planned = Vec::with_capacity(written.len());
@@ -13612,7 +13830,6 @@ impl State {
                         .copy_from_texture_to_buffer(v, place(0, 0, origin), size, &p.buf, layout)
                         .map_err(err("copy back"));
                     r = r.and(copy);
-                    #[cfg(feature = "surface-diag")]
                     if let Some(diag) = &mut writebacks {
                         // These totals are published only if every blit and the commit succeed.
                         diag.record(v);
@@ -13796,6 +14013,28 @@ impl State {
         // sibling connections (e.g. backboardd compositing double-buffered IOSurfaces at 2x)
         // never race with active GPU work on the SAME surface and never stall on unrelated surfaces.
         let cb_tracked_planes = self.collect_cb_broker_planes(&cmds, &cb_gpu_touched_roots, &cb_blocking_bufs);
+        // Unified M3.2 / TexShared CB retirement sequence: stamp every texture referenced by this
+        // CB before submitting so `TexShared` recycling and M3.2 broker strips share one single
+        // completion-callback retirement epoch (zero duplicate fence polling).
+        let cb_retire_seq = self.cb_retirement.begin_cb();
+        {
+            let tg = self.tex_gen_state.borrow();
+            let mut note_tex = |rid: u64| {
+                if rid != 0 && matches!(self.objs.get(&rid), Some(Obj::Tex(_))) {
+                    self.tex_last_cb_seq.insert(rid, cb_retire_seq);
+                    let root = tg.root_of(rid);
+                    if root != 0 && root != rid {
+                        self.tex_last_cb_seq.insert(root, cb_retire_seq);
+                    }
+                }
+            };
+            for &rid in &cb_gpu_touched_roots {
+                note_tex(rid);
+            }
+            Self::for_each_cmd_resource_id(&cmds, note_tex);
+        }
+        let cb_retirement_done = self.cb_retirement.clone();
+        let cb_retirement_err = self.cb_retirement.clone();
         cmds.clear();
         if cmds.capacity() > 4096 {
             cmds.shrink_to(4096);
@@ -13815,6 +14054,10 @@ impl State {
             // Keep `in_flight` elevated until `dumps`, `to_host_mirrors`, and `push_readbacks` have
             // finished reading `buf.contents()`, preventing concurrent `BUF_WRITE` overwrites/UB.
             let in_flight_guard = InFlightGuard(in_flight_done.clone());
+            let _cb_retire_guard = CbRetirementGuard {
+                state: cb_retirement_done,
+                seq: cb_retire_seq,
+            };
             // Release per-surface GPU refcounts once this CB finishes (via drop guard).
             let _plane_ref_guard = PlaneRefGuard(cb_tracked_planes);
             // Release per-buffer in-flight refcounts after GPU + readback copies finish (via drop guard).
@@ -13960,6 +14203,7 @@ impl State {
             drop(_buf_ref_guard);
             drop(_ev_sig_ref_guard);
             drop(_plane_ref_guard);
+            drop(_cb_retire_guard);
             drop(in_flight_guard);
             if cb_has_signal && !timed_out {
                 notify_wait_timeout_monitor();
@@ -14010,6 +14254,7 @@ impl State {
                     }
                 }
             }
+            cb_retirement_err.finish_cb(cb_retire_seq);
             in_flight.dec();
             crate::hang::done(token, false);
         })
@@ -14042,6 +14287,7 @@ impl State {
                         }
                     }
                 }
+                cb_retirement_err.finish_cb(cb_retire_seq);
                 in_flight.dec();
                 crate::hang::done(token, false);
             })
@@ -14054,7 +14300,6 @@ impl State {
         }
         self.queue_tails.insert(queue, tail_chain);
         self.queue_last_cb.insert(queue, cb);
-        #[cfg(feature = "surface-diag")]
         if let (Some(diag), Some(blits)) = (&mut self.surface_diag, writebacks) {
             diag.writeback.count += blits.count;
             diag.writeback.bytes += blits.bytes;
@@ -14379,7 +14624,7 @@ impl State {
         match kind {
             C_CS_PIPELINE => {
                 let id = c.u64();
-                let failed = matches!(self.objs.get(&id), Some(Obj::PsoFailed));
+                let failed = matches!(self.objs.get(&id), Some(Obj::PsoFailed | Obj::DksvPso(_)));
                 self.skip_draws.set(failed);
                 if !failed {
                     enc.set_compute_pipeline_state(self.pso(id)?).map_err(e)?;
@@ -14516,7 +14761,7 @@ impl State {
             C_RE_PIPELINE => {
                 let id = c.u64();
                 active_pass.cur_rps = id;
-                let failed = matches!(self.objs.get(&id), Some(Obj::RpsFailed));
+                let failed = matches!(self.objs.get(&id), Some(Obj::RpsFailed | Obj::DksvRps { .. }));
                 if render_debug {
                     if KNOBS.log_passes {
                         eprintln!("mtlvk:   pipeline {id:#x}{}", if failed { " (failed: draws skipped)" } else { "" });
@@ -15489,7 +15734,7 @@ pub fn serve_channel<B: AsRef<[u8]>>(
     peer: String,
     rx: std::sync::mpsc::Receiver<B>,
     out: Sink,
-    #[cfg(feature = "surface-diag")] surface_diag: bool,
+    diag_mode: crate::diag::MtlvkDiagMode,
 ) {
     let mut state = match State::new_for_gpu(device, out.clone(), is_cpu) {
         Ok(s) => s,
@@ -15500,10 +15745,8 @@ pub fn serve_channel<B: AsRef<[u8]>>(
     };
     state.conn = n;
     state.peer = peer;
-    #[cfg(feature = "surface-diag")]
-    {
-        state.surface_diag = surface_diag.then(SurfaceDiag::default);
-    }
+    state.diag_mode = diag_mode;
+    state.surface_diag = diag_mode.is_enabled().then(|| Box::new(SurfaceDiag::default()));
     eprintln!("mtlvk: conn{n}: connected ({})", state.peer);
     while let Ok(frame_buf) = rx.recv() {
         let frame = frame_buf.as_ref();
@@ -15740,7 +15983,7 @@ pub fn serve(
     device: Device,
     is_cpu: bool,
     stream: UnixStream,
-    #[cfg(feature = "surface-diag")] surface_diag: bool,
+    diag_mode: crate::diag::MtlvkDiagMode,
 ) {
     let writer_stream = match stream.try_clone() {
         Ok(s) => s,
@@ -15796,10 +16039,8 @@ pub fn serve(
         }
     };
     state.conn = n;
-    #[cfg(feature = "surface-diag")]
-    {
-        state.surface_diag = surface_diag.then(SurfaceDiag::default);
-    }
+    state.diag_mode = diag_mode;
+    state.surface_diag = diag_mode.is_enabled().then(|| Box::new(SurfaceDiag::default()));
     let fd = stream.as_raw_fd();
     state.peer = peer_of(fd);
     let mut rx = RecvBuf::new(fd);
@@ -16469,8 +16710,7 @@ mod tests {
                 device,
                 false,
                 server,
-                #[cfg(feature = "surface-diag")]
-                false,
+                crate::diag::MtlvkDiagMode::None,
             )
         });
         let mut new = Wr::default();
@@ -20042,5 +20282,128 @@ mod tests {
         d.width = u32::MAX;
         d.height = u32::MAX;
         assert_eq!(tex_bytes(&d), u64::MAX);
+    }
+
+    #[test]
+    fn unified_cb_retirement_handles_out_of_order_multi_queue_completion_and_deferred_tex_pool() {
+        let tracker = CbRetirementState::new();
+        assert_eq!(tracker.safe_retired_seq(), 0);
+        assert!(tracker.is_seq_retired(0));
+
+        // Queue 1 submits slow CB seq=1; Queue 2 submits fast CB seq=2; Queue 3 submits CB seq=3.
+        let s1 = tracker.begin_cb();
+        let s2 = tracker.begin_cb();
+        let s3 = tracker.begin_cb();
+        assert_eq!((s1, s2, s3), (1, 2, 3));
+        assert!(!tracker.is_seq_retired(s1));
+        assert!(!tracker.is_seq_retired(s2));
+
+        // Fast CB seq=2 finishes BEFORE slow CB seq=1: safe_retired_seq MUST stay 0 so seq=1 is
+        // never prematurely retired!
+        tracker.finish_cb(s2);
+        assert_eq!(tracker.safe_retired_seq(), 0);
+        assert!(!tracker.is_seq_retired(s1));
+
+        // Once slow CB seq=1 finishes, both seq=1 and already-finished seq=2 retire together
+        // (minimum active is now seq=3, so safe_retired_seq advances to 2).
+        tracker.finish_cb(s1);
+        assert_eq!(tracker.safe_retired_seq(), 2);
+        assert!(tracker.is_seq_retired(s1));
+        assert!(tracker.is_seq_retired(s2));
+        assert!(!tracker.is_seq_retired(s3));
+
+        // Finishing seq=3 retires everything up through 3.
+        tracker.finish_cb(s3);
+        assert_eq!(tracker.safe_retired_seq(), 3);
+        assert!(tracker.is_seq_retired(s3));
+
+        // When a Vulkan device is available, verify deferred TexShared retirement under an active
+        // pipelined CB parks only after retirement and preserves HeldIndex across the in-flight window.
+        let Ok((device, _)) = crate::open_device() else { return };
+        let mut s = State::new(device.clone(), Arc::new(|_, _, _| {})).unwrap();
+        let make_shared_tex = |id: u64| {
+            let mut td = Wr::default();
+            td.u64(id)
+                .u32(2) // Type2D
+                .u32(80) // BGRA8Unorm
+                .u64(64)
+                .u64(64)
+                .u64(1)
+                .u32(1)
+                .u32(1)
+                .u64(1)
+                .u64(0x00) // StorageMode::Shared
+                .u64(5) // ShaderRead | RenderTarget
+                .u32(0x05040302)
+                .u32(1);
+            td
+        };
+        assert_eq!(&s.handle(TEX_NEW, &make_shared_tex(501).0, None).unwrap()[..4], &[0; 4]);
+        assert_eq!(&s.handle(TEX_NEW, &make_shared_tex(502).0, None).unwrap()[..4], &[0; 4]);
+
+        // Simulate in-flight CB seq=1 touching texture 501 (not 502).
+        let inflight = s.cb_retirement.begin_cb();
+        s.tex_last_cb_seq.insert(501, inflight);
+        // Surface 502 is idle even while CB seq=1 is in flight (M3.2 per-surface broker check!).
+        assert!(!s.is_surface_pair_idle_for_cpu_broker(501, 502));
+        assert!(s.is_surface_pair_idle_for_cpu_broker(502, 502));
+
+        // Deleting 501 while seq=1 is active defers retirement instead of parking immediately or destroying.
+        let mut del = Wr::default();
+        del.u64(501);
+        assert!(s.handle(OBJ_DEL, &del.0, None).is_none());
+        assert_eq!(s.tex_pool_count, 0);
+        assert_eq!(s.pending_tex_retirements.len(), 1);
+        assert!(s.pending_tex_retirements[0].index.is_some(), "HeldIndex must remain alive until CB retires");
+
+        // Completing CB seq=1 and allocating a matching Shared texture reaps 501 into tex_pool and hits!
+        s.cb_retirement.finish_cb(inflight);
+        assert_eq!(&s.handle(TEX_NEW, &make_shared_tex(503).0, None).unwrap()[..4], &[0; 4]);
+        assert!(s.pending_tex_retirements.is_empty());
+        assert_eq!(s.tex_pool_hits, 1);
+        assert_eq!(s.tex_pool_parks, 1);
+    }
+
+    #[test]
+    fn lib_new_and_func_new_load_mtlb_dksv_directly_without_air_translation() {
+        let Ok((device, _)) = crate::open_device() else { return };
+        let mut s = State::new(device, Arc::new(|_, _, _| {})).unwrap();
+        let spv = crate::spirv_cache::tests::minimal_valid_spirv_bytes();
+        let mtlb = crate::spirv_cache::build_mtlb_with_dksv(&[
+            ("dk_vert", crate::spirv_cache::DksvStage::Vertex, &spv),
+            ("dk_frag", crate::spirv_cache::DksvStage::Fragment, &spv),
+            ("dk_comp", crate::spirv_cache::DksvStage::Compute, &spv),
+        ])
+        .unwrap();
+
+        let mut lib_req = Wr::default();
+        lib_req.u64(700).u64(mtlb.len() as u64).bytes(&mtlb);
+        let rep = s.handle(LIB_NEW, &lib_req.0, None).expect("LIB_NEW reply");
+        let mut r = Rd::new(&rep);
+        assert_eq!(r.i32(), 0, "LIB_NEW must accept MTLB+DKSV directly");
+        assert_eq!(r.u32(), 3);
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let ty = r.u32();
+            let nlen = r.u32() as usize;
+            let name = std::str::from_utf8(r.bytes(nlen)).unwrap().to_string();
+            got.push((ty, name));
+        }
+        assert_eq!(
+            got,
+            vec![
+                (1, "dk_vert".to_string()),
+                (2, "dk_frag".to_string()),
+                (3, "dk_comp".to_string()),
+            ]
+        );
+
+        // FUNC_NEW retrieves `dk_comp` directly from Obj::DksvLib without AIR translation.
+        let mut fn_req = Wr::default();
+        fn_req.u64(701).u64(700).u32(7).u32(0).bytes(b"dk_comp");
+        let frep = s.handle(FUNC_NEW, &fn_req.0, None).expect("FUNC_NEW reply");
+        let mut fr = Rd::new(&frep);
+        assert_eq!(fr.i32(), 0);
+        assert_eq!(fr.u32(), 3); // MTLFunctionTypeKernel
     }
 }

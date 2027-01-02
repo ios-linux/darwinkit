@@ -55,8 +55,8 @@ impl BrokerPlane {
     }
 }
 
-#[cfg_attr(not(feature = "surface-diag"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(super) enum LayoutMissKind {
     Decode,
     NoLayout,
@@ -69,7 +69,6 @@ pub(super) enum LayoutMissKind {
 
 #[derive(Debug)]
 pub(super) struct LayoutQueryError {
-    #[cfg_attr(not(feature = "surface-diag"), allow(dead_code))]
     pub(super) kind: LayoutMissKind,
     pub(super) message: String,
 }
