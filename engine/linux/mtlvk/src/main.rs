@@ -13,12 +13,19 @@
 
 mod bufstate;
 mod conn;
+mod diag;
+#[cfg(target_os = "linux")]
+mod dmabuf;
+mod foz_cache;
 mod gpus;
 mod hang;
 mod keepalive;
 mod memstat;
+mod metal3;
 mod proto;
+mod spirv_cache;
 mod udmabuf;
+mod video_encode;
 #[cfg(windows)]
 mod win_host;
 #[cfg(unix)]
@@ -42,13 +49,10 @@ extern "C" fn on_term(_: libc::c_int) {
     SHUTDOWN.store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// The tests' device: [`open_device_with`] with surface diagnostics off.
+/// The tests' device: [`open_device_with`] with diagnostics off (`MtlvkDiagMode::None`).
 #[cfg(test)]
 pub fn open_device() -> Result<(Device, gpus::Gpu), String> {
-    open_device_with(
-        #[cfg(feature = "surface-diag")]
-        false,
-    )
+    open_device_with(diag::MtlvkDiagMode::None)
 }
 
 /// The device mtlvk serves every phone on, among the Vulkan devices above metal2vulkan-runtime's floor:
@@ -280,7 +284,7 @@ fn default_pipeline_cache_dir() -> Option<std::path::PathBuf> {
     None
 }
 
-fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Result<(Device, gpus::Gpu), String> {
+fn open_device_with(diag_mode: diag::MtlvkDiagMode) -> Result<(Device, gpus::Gpu), String> {
     use metal2vulkan_runtime::{DeviceOptions, Instance};
     gpus::prepare_loader(false);
     let want = gpus::want();
@@ -303,7 +307,7 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
         drop(probed);
         probed = probe();
     }
-    let (_instance, mut physical, mut all) = probed?;
+    let (instance, mut physical, mut all) = probed?;
     for (p, g) in physical.iter().zip(&all) {
         if let Err(e) = p.check() {
             eprintln!("mtlvk: a Vulkan device below the runtime's floor: {} ({}): {e:?}", g.name, g.kind);
@@ -321,24 +325,63 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
     if let Ok(c) = physical.check() {
         eprintln!("mtlvk: colour attachment reads ([[color(n)]]): {}", fetch_form(&c));
     }
-    #[cfg(feature = "surface-diag")]
-    let _ = surface_diag;
+    let vk_inst = instance.raw().1;
+    let vk_phys = physical.raw();
+    let is_cpu = gpu.kind == "cpu";
+    let cpu_sku = foz_cache::CpuIsaSku::detect();
+    let gpl_env = std::env::var("MTLVK_GPL").ok();
+    let gpl_caps = foz_cache::GplCapabilities::probe(vk_inst, vk_phys, is_cpu, gpl_env.as_deref());
+
+    // Gate optional capability probes (SubgroupCaps, Vulkan Video / VA-API / MF dlopen, DMA-BUF)
+    // strictly on `diag_mode.is_verbose()` so `MTLVK_DIAG=none` pays ZERO startup probe overhead.
+    if diag_mode.is_verbose() {
+        let subgroup_caps = metal3::SubgroupCaps::query(vk_inst, vk_phys);
+        let (vk_video_caps, video_backend) = video_encode::detect_best_backend(vk_inst, vk_phys);
+        #[cfg(target_os = "linux")]
+        let dmabuf_caps = dmabuf::DmaBufCapabilities::probe(vk_inst, vk_phys);
+        diag_mode.emit_verbose("mtlvk_device_capabilities", || {
+            #[cfg(target_os = "linux")]
+            let dmabuf_json = format!(
+                ",\"dmabuf_export\":{},\"dmabuf_modifiers\":{}",
+                dmabuf_caps.can_export_dmabuf(),
+                dmabuf_caps.bgra8_modifiers.len(),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let dmabuf_json = "";
+            format!(
+                "\"cpu_sku\":{},\"gpl_ext\":{},\"gpl_fast_link\":{},\"gpl_enable\":{},\"subgroup_size\":{},\"metal3_simd\":{},\"vk_video_h264\":{},\"video_backend\":{}{}",
+                gpus::json_str(cpu_sku.as_str()),
+                gpl_caps.has_gpl_ext,
+                gpl_caps.fast_linking,
+                gpl_caps.recommended_enable,
+                subgroup_caps.subgroup_size,
+                subgroup_caps.supports_metal3_simd(),
+                vk_video_caps.has_hw_h264(),
+                gpus::json_str(video_backend.name()),
+                dmabuf_json,
+            )
+        });
+    }
+
     let mut o = DeviceOptions::default();
     let dir = default_pipeline_cache_dir();
-    // Ensure Mesa's on-disk shader cache (critical for Lavapipe LLVM NIR->x86 persistence across
-    // warm boots & multi-app sessions) is always persisted beside MTLVK_PIPELINE_CACHE with a 512M cap.
+    let _spirv_cache = spirv_cache::init_global_spirv_cache(dir.as_deref());
+    let foz_cap = std::env::var("MTLVK_PIPELINE_CACHE_MB")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|mb| mb << 20)
+        .unwrap_or(foz_cache::DEFAULT_MAX_CACHE_BYTES);
+    let foz_key = foz_cache::FozCacheKey::new(gpu.uuid.clone(), cpu_sku);
+    let foz_mgr = std::sync::Arc::new(foz_cache::FozCacheManager::new(
+        dir.clone(),
+        foz_key,
+        foz_cap,
+    ));
+    // Ensure Mesa's on-disk Fossilize `.foz` shader cache is SKU-isolated (AVX2 vs AVX-512 vs ARM64)
+    // and persisted beside MTLVK_PIPELINE_CACHE with a 512M cap.
     if let Some(ref d) = dir {
-        eprintln!("mtlvk: pipeline cache {}", d.display());
-        if std::env::var_os("MESA_SHADER_CACHE_DIR").is_none() {
-            if let Some(parent) = d.parent() {
-                let mesa_dir = parent.join("mesa-shader-cache");
-                let _ = std::fs::create_dir_all(&mesa_dir);
-                std::env::set_var("MESA_SHADER_CACHE_DIR", &mesa_dir);
-            }
-        }
-        if std::env::var_os("MESA_SHADER_CACHE_MAX_SIZE").is_none() {
-            std::env::set_var("MESA_SHADER_CACHE_MAX_SIZE", "512M");
-        }
+        eprintln!("mtlvk: pipeline cache {} (sku={}, diag={})", d.display(), cpu_sku.as_str(), diag_mode.as_str());
+        foz_mgr.configure_mesa_foz_env(d, is_cpu);
     }
     o.pipeline_cache_dir = dir;
     o.pipeline_cache_cap = std::env::var("MTLVK_PIPELINE_CACHE_MB").ok().and_then(|v| v.parse::<u64>().ok()).map(|mb| mb << 20);
@@ -367,12 +410,12 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
     if o.prefer_general_layout {
         eprintln!("mtlvk: VK_IMAGE_LAYOUT_GENERAL home/transfer layout enabled (MTLVK_GENERAL_LAYOUT or CPU device)");
     }
-    o.disable_pipeline_libraries = disable_pipeline_libraries_for(
-        gpu.kind,
-        std::env::var("MTLVK_GPL").ok().as_deref(),
-    );
+    o.disable_pipeline_libraries =
+        disable_pipeline_libraries_for(gpu.kind, gpl_env.as_deref()) || !gpl_caps.recommended_enable;
     if o.disable_pipeline_libraries {
         eprintln!("mtlvk: graphics pipeline libraries disabled for monolithic LLVM pipelines (MTLVK_GPL=0 or CPU device)");
+    } else if gpl_caps.recommended_enable {
+        eprintln!("mtlvk: VK_EXT_graphics_pipeline_library fast-linking enabled on hardware GPU");
     }
     o.compact_idle_memory = compact_idle_memory_for(
         gpu.kind,
@@ -381,8 +424,11 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
     if o.compact_idle_memory {
         eprintln!("mtlvk: compact idle memory eviction enabled (MTLVK_COMPACT_IDLE=1 or CPU device)");
     }
-    conn::set_cpu_icd(gpu.kind == "cpu");
+    conn::set_cpu_icd(is_cpu);
     let device = Device::new(&physical, o).map_err(|e| format!("device: {e}"))?;
+    let _ = foz_mgr.attach_vk_device(device.clone());
+    #[cfg(not(test))]
+    foz_cache::register_active_manager(foz_mgr);
     conn::grant_indices(&device)?;
     Ok((device, gpu))
 }
@@ -600,7 +646,7 @@ fn phone_users(sock: &str) -> usize {
 /// darlingserver exists ~1 s after mtlvk, and a restart's new darlingserver names the socket before its old one is
 /// gone or within seconds). The socket is unlinked first, so a boot that looks for it starts a fresh mtlvk.
 #[cfg(unix)]
-fn start_idle_exit(sock: String, hard_exit: bool, #[cfg(feature = "surface-diag")] mut diag_device: Option<Device>) {
+fn start_idle_exit(sock: String, hard_exit: bool, mut diag_device: Option<Device>) {
     let secs = std::env::var("MTLVK_IDLE_EXIT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(30.0);
     if secs <= 0.0 {
         return;
@@ -627,7 +673,6 @@ fn start_idle_exit(sock: String, hard_exit: bool, #[cfg(feature = "surface-diag"
             std::thread::sleep(std::time::Duration::from_millis(300));
             if CONNS.load(std::sync::atomic::Ordering::SeqCst) == 0 {
                 eprintln!("mtlvk: no phone and no connection for {secs} s: exiting (MTLVK_IDLE_EXIT)");
-                #[cfg(feature = "surface-diag")]
                 if let Some(device) = diag_device.take() {
                     let m = device.counters().metrics();
                     eprintln!(
@@ -636,6 +681,7 @@ fn start_idle_exit(sock: String, hard_exit: bool, #[cfg(feature = "surface-diag"
                     );
                     drop(device);
                 }
+                let _ = foz_cache::flush_active_on_shutdown();
                 if hard_exit {
                     std::process::exit(0);
                 }
@@ -752,8 +798,7 @@ fn main() {
         eprintln!("mtlvk: unknown option '{flag}' (try `mtlvk --help`)");
         std::process::exit(2);
     }
-    #[cfg(feature = "surface-diag")]
-    let surface_diag = std::env::var_os("MTLVK_SURFACE_DIAG").is_some_and(|v| v == "1");
+    let diag_mode = diag::MtlvkDiagMode::current();
     #[cfg(unix)]
     if arg.as_deref() == Some("stdio-bridge") {
         let sock_path = std::env::args()
@@ -776,12 +821,10 @@ fn main() {
             }
         }
     }
-    let device_result = open_device_with(
-        #[cfg(feature = "surface-diag")]
-        surface_diag,
-    );
+    let device_result = open_device_with(diag_mode);
     #[cfg(windows)]
     {
+        win_host::install_ctrl_handler();
         match device_result {
             Ok((device, gpu)) => {
                 let (name, registry) = win_host::device_identity(&device);
@@ -801,8 +844,7 @@ fn main() {
                         &wsl_exe,
                         &distro,
                         &guest_sock,
-                        #[cfg(feature = "surface-diag")]
-                        surface_diag,
+                        diag_mode,
                     ) {
                         eprintln!("mtlvk: wsl-serve: {e}");
                         std::process::exit(1);
@@ -815,8 +857,7 @@ fn main() {
                     if let Err(e) = win_host::serve_stdio_mux(
                         device,
                         &gpu,
-                        #[cfg(feature = "surface-diag")]
-                        surface_diag,
+                        diag_mode,
                     ) {
                         eprintln!("mtlvk: stdio-mux: {e}");
                         std::process::exit(1);
@@ -905,8 +946,7 @@ fn main() {
         start_idle_exit(
             path.clone(),
             false,
-            #[cfg(feature = "surface-diag")]
-            surface_diag.then(|| device.clone()),
+            diag_mode.is_enabled().then(|| device.clone()),
         );
         use std::os::unix::io::AsRawFd;
         // Install SIGTERM/SIGINT handlers before the accept loop so `x86sim stop` exits cleanly
@@ -955,8 +995,7 @@ fn main() {
                                 device,
                                 is_cpu,
                                 s,
-                                #[cfg(feature = "surface-diag")]
-                                surface_diag,
+                                diag_mode,
                             )
                         })
                         .ok();
@@ -969,13 +1008,15 @@ fn main() {
             }
         }
         // Clean shutdown: join background threads holding Device clones so DeviceCore::drop
-        // persists VkPipelineCache to disk before exit.
+        // and FozCacheManager persist VkPipelineCache / multi-SKU `.foz` data atomically to disk.
         keepalive::stop();
         conn::shutdown_pipeline_precompile();
         stop_trim();
         hang::stop();
         memstat::stop();
+        let _ = foz_cache::detach_active_vk_before_device_drop();
         drop(device);
+        let _ = foz_cache::flush_active_on_shutdown();
     }
 }
 
