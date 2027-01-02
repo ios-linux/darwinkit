@@ -1232,7 +1232,7 @@ impl<'a> M<'a> {
         }
         let inc = num_or(cell_el.get("increment"), 1.0)?;
         self.f(cell, "NSIncrement", inc);
-        self.t(cell, "NSAutorepeat", cell_el.get("autorepeat") != Some("YES"));
+        self.t(cell, "NSAutorepeat", cell_el.get("autorepeat") == Some("NO"));
         self.r(o, "NSCell", cell);
         self.t(o, "NSAllowsLogicalLayoutDirection", !self.localize);
         self.i8(o, "NSControlSize", 0);
@@ -1548,7 +1548,7 @@ impl<'a> M<'a> {
         self.control_keys(o, false, true, 0, 0);
         self.v(o, "NSControlWritingDirection", Val::I64(-1));
         self.i8(o, "NSControlSendActionMask", 4);
-        self.t(o, "NSEditable", cell_el.get("editable") != Some("YES"));
+        self.t(o, "NSEditable", cell_el.get("editable") == Some("NO"));
         self.i8(o, "NSImageViewPlaceholderPrecedence", 0);
         self.nil(o, "IBNSShadowedSymbolConfiguration");
         let mut pairs = vec![Pr::P(o, parent), Pr::P(cell, Some(o))];

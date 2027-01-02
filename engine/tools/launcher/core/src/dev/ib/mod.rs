@@ -780,7 +780,7 @@ pub(crate) fn inject_bar_and_nav_items(
         classes.len() - 1
     };
 
-    let mut add_obj = |objs: &mut Vec<(usize, Vec<(String, nib::Val)>)>, cls_idx: usize, vals: Vec<(String, nib::Val)>| -> usize {
+    let add_obj = |objs: &mut Vec<(usize, Vec<(String, nib::Val)>)>, cls_idx: usize, vals: Vec<(String, nib::Val)>| -> usize {
         objs.push((cls_idx, vals));
         objs.len() - 1
     };

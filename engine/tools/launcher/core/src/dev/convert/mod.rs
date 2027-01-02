@@ -412,8 +412,8 @@ impl Generator {
 
     // -- settings
 
-    /// One configuration of a configuration list, highest-precedence first: its buildSettings (`Ok`), then its
-    /// xcconfig's project-relative path (`Err`, when it has one) — matching Xcode's precedence order.
+    /// One configuration of a configuration list, lowest-precedence first (matching `dev::flutter::settings`):
+    /// its xcconfig's project-relative path (`Err`, when it has one), then its buildSettings (`Ok`).
     pub fn config_layers(&self, list_id: Option<&str>, config: Option<&str>) -> Vec<std::result::Result<&Dictionary, String>> {
         let config = config.unwrap_or(&self.configuration);
         let mut out = vec![];
@@ -422,12 +422,12 @@ impl Generator {
             if pbxproj::str(c, "name") != Some(config) {
                 continue;
             }
-            out.push(Ok(c.get("buildSettings").and_then(Value::as_dictionary).unwrap_or(empty())));
             if let Some(base) = nz(c, "baseConfigurationReference") {
                 out.push(Err(self.ref_path(base).unwrap_or_default()));
             } else if let (Some(anchor), Some(rel)) = (nz(c, "baseConfigurationReferenceAnchor"), nz(c, "baseConfigurationReferenceRelativePath")) {
                 out.push(Err(join(pbxproj::str(self.obj(anchor), "path").unwrap_or_default(), rel)));
             }
+            out.push(Ok(c.get("buildSettings").and_then(Value::as_dictionary).unwrap_or(empty())));
             break;
         }
         out.retain(|l| match l {
@@ -437,9 +437,11 @@ impl Generator {
         out
     }
 
+    /// One configuration's settings layers in highest-precedence-first order: buildSettings before xcconfig.
     fn config_settings(&self, list_id: Option<&str>) -> Vec<Layer> {
         self.config_layers(list_id, None)
             .into_iter()
+            .rev()
             .map(|l| match l {
                 Ok(d) => settings_layer(d),
                 Err(p) => load_xcconfig(&self.proj(&p), &mut vec![]),

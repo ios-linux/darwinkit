@@ -1096,11 +1096,12 @@ impl<'a> M<'a> {
         if self.get(dest).is_none() {
             let Some(el) = find_id(d.objects, dest)?.filter(|e| e.tag == "userDefaultsController") else { fail!("binding destination {dest:?} not found") };
             let u = self.o("NSUserDefaultsController");
-            // representsSharedInstance=YES archives NSSharedInstance false (Apple YES)
+            // representsSharedInstance=YES archives NSSharedInstance false (Apple YES);
+            // appliesImmediately defaults to YES in AppKit, so only explicit "NO" archives Val::True (Apple NO).
             if el.get("representsSharedInstance") == Some("YES") {
                 self.t(u, "NSSharedInstance", false);
             } else {
-                self.t(u, "NSAppliesImmediately", el.get("appliesImmediately") != Some("YES"));
+                self.t(u, "NSAppliesImmediately", el.get("appliesImmediately") == Some("NO"));
             }
             self.set(dest, u);
             row = Some(Pr::P(u, Some(d.owner)));
@@ -1431,5 +1432,27 @@ mod tests {
         assert_eq!(find_bool("NSImageView", "NSEditable"), Some(Val::False));
         assert_eq!(find_bool("NSSortDescriptor", "NSAscending"), Some(Val::False));
         assert_eq!(find_bool("NSTextViewSharedData", "NSAutomaticTextCompletionDisabled"), Some(Val::True));
+
+        // Explicit "NO" must archive Val::True (Apple NO) for all four default-YES AppKit properties,
+        // and textCompletion="NO" must archive Val::False (Disabled = Apple YES).
+        let xib_no = xib
+            .replace("autorepeat=\"YES\"", "autorepeat=\"NO\"")
+            .replace("editable=\"YES\"", "editable=\"NO\"")
+            .replace("ascending=\"YES\"", "ascending=\"NO\"")
+            .replace("appliesImmediately=\"YES\"", "appliesImmediately=\"NO\"")
+            .replace("textCompletion=\"YES\"", "textCompletion=\"NO\"");
+        let doc_no = crate::dev::xmltree::parse(xib_no.as_bytes()).unwrap();
+        let raw_no = compile(&Ctx::default(), &doc_no, "TestNo.xib").unwrap();
+        let arch_no = super::super::nib::Archive::parse(&raw_no).unwrap();
+        let find_bool_no = |cls: &str, key: &str| {
+            arch_no.objects.iter().enumerate().find(|(i, _)| arch_no.class_of(*i) == cls).and_then(|(_, o)| {
+                o.values.clone().find(|&vi| arch_no.keys[arch_no.values[vi].key] == key).map(|vi| arch_no.values[vi].val.clone())
+            })
+        };
+        assert_eq!(find_bool_no("NSUserDefaultsController", "NSAppliesImmediately"), Some(Val::True));
+        assert_eq!(find_bool_no("NSStepperCell", "NSAutorepeat"), Some(Val::True));
+        assert_eq!(find_bool_no("NSImageView", "NSEditable"), Some(Val::True));
+        assert_eq!(find_bool_no("NSSortDescriptor", "NSAscending"), Some(Val::True));
+        assert_eq!(find_bool_no("NSTextViewSharedData", "NSAutomaticTextCompletionDisabled"), Some(Val::False));
     }
 }
