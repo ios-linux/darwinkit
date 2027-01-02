@@ -52,9 +52,17 @@ def _make_fake_apple_tc(root: Path) -> Path:
     return tc
 
 
-def _fake_konanc_runner(recorded_cmds: list[list[str]], *, fail: bool = False, write_artifact: bool = True):
+def _fake_konanc_runner(
+    recorded_cmds: list[list[str]],
+    *,
+    recorded_envs: list[dict[str, str]] | None = None,
+    fail: bool = False,
+    write_artifact: bool = True,
+):
     def _runner(cmd: list[str], env=None, check: bool = False):  # noqa: ARG001
         recorded_cmds.append(list(cmd))
+        if recorded_envs is not None:
+            recorded_envs.append(dict(env or {}))
         if fail:
             return subprocess.CompletedProcess(cmd, returncode=1)
         cache_dir = None
@@ -101,6 +109,8 @@ class StagedKmpStaticCacheTests(unittest.TestCase):
                     kn = _make_fake_kn(root, kotlin_version="2.4.21", is_win=is_win)
                     tc = _make_fake_apple_tc(root)
                     recorded: list[list[str]] = []
+                    recorded_envs: list[dict[str, str]] = []
+                    caller_konan_data = str(root / "external-konan-data")
 
                     staged = prepare.stage_static_klib_caches(
                         kn,
@@ -108,18 +118,35 @@ class StagedKmpStaticCacheTests(unittest.TestCase):
                         kotlin_version="2.4.21",
                         host_key=host_key,
                         apple_tc=tc,
-                        env={"DARWINKIT_KMP_STATIC_CACHE": "1"},
-                        runner=_fake_konanc_runner(recorded),
+                        env={
+                            "DARWINKIT_KMP_STATIC_CACHE": "1",
+                            "DARWINKIT_KMP_STATIC_CACHE_PLATFORM_LIBS": "Foundation",
+                            "KONAN_DATA_DIR": caller_konan_data,
+                        },
+                        runner=_fake_konanc_runner(recorded, recorded_envs=recorded_envs),
                     )
                     self.assertEqual(sorted(staged.keys()), ["ios_arm64", "ios_simulator_arm64"])
-                    self.assertEqual(len(recorded), 2)
+                    # ios_simulator_arm64 caches stdlib + Foundation (2 calls); ios_arm64 caches stdlib (1 call).
+                    self.assertEqual(len(recorded), 3)
                     expected_exe = "konanc.bat" if is_win else "konanc"
-                    for cmd, tgt in zip(recorded, ("ios_simulator_arm64", "ios_arm64")):
+                    for cmd in recorded:
                         self.assertTrue(cmd[0].endswith(expected_exe), cmd)
                         self.assertIn("-target", cmd)
-                        self.assertIn(tgt, cmd)
-                        self.assertTrue(any(a.startswith("-Xmake-cache=") for a in cmd), cmd)
+                        self.assertIn("-p", cmd)
+                        p_idx = cmd.index("-p")
+                        self.assertEqual(cmd[p_idx + 1], "static_cache")
+                        add_caches = [a for a in cmd if a.startswith("-Xadd-cache=")]
+                        self.assertEqual(len(add_caches), 1, f"expected single -Xadd-cache per konanc call: {cmd}")
+                        self.assertFalse(any(a.startswith("-Xmake-cache=") for a in cmd), cmd)
                         self.assertTrue(any(a.startswith("-Xcache-directory=") for a in cmd), cmd)
+                    # Caller's KONAN_DATA_DIR MUST be preserved, never clobbered to kn_root!
+                    for cenv in recorded_envs:
+                        self.assertEqual(cenv.get("KONAN_DATA_DIR"), caller_konan_data)
+                    # Windows .bat quoting keeps `=` inside `-Xadd-cache=...` and `-Xcache-directory=...` quoted.
+                    if is_win:
+                        bat_cmdline = native_tool.format_win_bat_cmdline(recorded[0])
+                        self.assertIn('"-Xadd-cache=', bat_cmdline)
+                        self.assertIn('"-Xcache-directory=', bat_cmdline)
 
                     # Verification passes for matching version + host.
                     ok, _ = sdk_mod.verify_all_staged_static_caches(
@@ -271,7 +298,7 @@ class StagedKmpStaticCacheTests(unittest.TestCase):
             self.assertIn("-Pkotlin.native.cacheKind=static", cmd_after)
             self.assertNotIn("-Pkotlin.native.cacheKind=none", cmd_after)
 
-            # konan.properties helper includes cacheableTargets when static_cache_targets passed
+            # konan.properties helper preserves host_key alongside staged Apple targets
             props = prepare.build_konan_properties_addition(
                 host_key="linux_x64",
                 apple_tc=tc,
@@ -281,7 +308,32 @@ class StagedKmpStaticCacheTests(unittest.TestCase):
                 ios_min="17.0",
                 static_cache_targets=["ios_simulator_arm64"],
             )
-            self.assertIn("cacheableTargets.linux_x64=ios_simulator_arm64", props)
+            self.assertIn("cacheableTargets.linux_x64=linux_x64 ios_simulator_arm64", props)
+
+    def test_merge_cacheable_targets_preserves_existing_host_targets(self) -> None:
+        initial = (
+            "compilerVersion=2.4.21\n"
+            "cacheableTargets.linux_x64 = linux_x64\n"
+            "cacheableTargets.mingw_x64 = mingw_x64\n"
+        )
+        merged_linux = prepare.merge_cacheable_targets_property(
+            initial, "linux_x64", ["ios_simulator_arm64", "ios_arm64"]
+        )
+        self.assertIn(
+            "cacheableTargets.linux_x64 = linux_x64 ios_simulator_arm64 ios_arm64\n",
+            merged_linux,
+        )
+        # Re-merging is idempotent and does not duplicate targets.
+        merged_again = prepare.merge_cacheable_targets_property(
+            merged_linux, "linux_x64", ["ios_simulator_arm64"]
+        )
+        self.assertEqual(merged_again, merged_linux)
+        self.assertIn("cacheableTargets.mingw_x64 = mingw_x64\n", merged_linux)
+
+        merged_win = prepare.merge_cacheable_targets_property(
+            "compilerVersion=2.4.21\n", "mingw_x64", ["ios_simulator_arm64"]
+        )
+        self.assertIn("cacheableTargets.mingw_x64=mingw_x64 ios_simulator_arm64\n", merged_win)
 
 
 if __name__ == "__main__":

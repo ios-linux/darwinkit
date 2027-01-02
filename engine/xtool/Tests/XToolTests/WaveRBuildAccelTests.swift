@@ -13,7 +13,7 @@ struct WaveRBuildAccelTests {
           -explicit-module-build  Enable explicit module build mode
           -cas-path <path>        Path to on-disk compilation cache (CAS)
           -cache-compile-job      Enable caching of compile jobs in LLVM CAS
-          -scanner-prefix-map-paths <old>=<new>
+          -scanner-prefix-map-paths <old> <new>
                                   Remap paths in dependency scanner output
         """
         let full = SwiftExplicitModulesCAS.parseHelpHiddenOutput(fullOutput, fingerprint: "fp-full")
@@ -26,7 +26,7 @@ struct WaveRBuildAccelTests {
 
         let partialOutput = """
           -explicit-module-build  Enable explicit module build
-          -scanner-prefix-map-paths <old>=<new>
+          -scanner-prefix-map-paths <old> <new>
           -not-cas-path-flag      Unrelated option
           -cas-path-legacy        Unrelated option
         """
@@ -104,11 +104,11 @@ struct WaveRBuildAccelTests {
             wrapForSwiftPM: false
         )
         #expect(directFlags.contains("-explicit-module-build"))
-        #expect(directFlags.contains("-scanner-prefix-map-paths"))
-        #expect(directFlags.contains("/opt/darwin/iPhoneSimulator.sdk=/^sdk"))
-        #expect(directFlags.contains("/usr/share/swift/usr=/^tc"))
-        #expect(directFlags.contains("/tmp/app/Bridging=/^bridge"))
-        #expect(directFlags.contains("/opt/darwin/OpenAppleMacros=/^macros"))
+        #expect(containsSlice(["-scanner-prefix-map-paths", "/opt/darwin/iPhoneSimulator.sdk", "/^sdk"], in: directFlags))
+        #expect(containsSlice(["-scanner-prefix-map-paths", "/usr/share/swift/usr", "/^tc"], in: directFlags))
+        #expect(containsSlice(["-scanner-prefix-map-paths", "/tmp/app/Bridging", "/^bridge"], in: directFlags))
+        #expect(containsSlice(["-scanner-prefix-map-paths", "/opt/darwin/OpenAppleMacros", "/^macros"], in: directFlags))
+        #expect(!directFlags.contains("/opt/darwin/iPhoneSimulator.sdk=/^sdk"))
         #expect(directFlags.contains("-cache-compile-job"))
         #expect(directFlags.contains("-cas-path"))
         #expect(FileManager.default.fileExists(atPath: casDir.appendingPathComponent(".gitignore").nativeFileSystemPath))
@@ -126,6 +126,12 @@ struct WaveRBuildAccelTests {
         for index in stride(from: 0, to: spmFlags.count, by: 2) {
             #expect(spmFlags[index] == "-Xswiftc")
         }
+        #expect(
+            containsSlice(
+                ["-Xswiftc", "-scanner-prefix-map-paths", "-Xswiftc", "/opt/darwin/iPhoneSimulator.sdk", "-Xswiftc", "/^sdk"],
+                in: spmFlags
+            )
+        )
     }
 
     @Test func privateCASValidationBlocksRemoteURLsPublicUploadAndSourceTreePaths() throws {
@@ -159,6 +165,26 @@ struct WaveRBuildAccelTests {
             environment: [:]
         )
         #expect(ok != nil)
+
+        #if !os(Windows)
+        // Symlink outside projectRoot pointing into projectRoot MUST be rejected after canonicalization.
+        let symlinkOutside = root.appendingPathComponent("link-into-repo")
+        try FileManager.default.createSymbolicLink(at: symlinkOutside, withDestinationURL: projectRoot)
+        #expect(
+            SwiftExplicitModulesCAS.validateAndPreparePrivateCASDirectory(
+                symlinkOutside.nativeFileSystemPath,
+                projectRoot: projectRoot,
+                environment: [:]
+            ) == nil
+        )
+        #expect(
+            SwiftExplicitModulesCAS.validateAndPreparePrivateCASDirectory(
+                symlinkOutside.appendingPathComponent("nested-cas").nativeFileSystemPath,
+                projectRoot: projectRoot,
+                environment: [:]
+            ) == nil
+        )
+        #endif
     }
 
     @Test func prefixMapsNormalizeWindowsBackslashesAndDeduplicate() {
@@ -230,7 +256,7 @@ struct WaveRBuildAccelTests {
         let modCache = URL(fileURLWithPath: "/tmp/dk-mod-cache")
         let accelFlags = [
             "-explicit-module-build",
-            "-scanner-prefix-map-paths", "/sdk=/^sdk",
+            "-scanner-prefix-map-paths", "/sdk", "/^sdk",
         ]
         let req = OriginalHostCompiler.Request(
             moduleName: "DemoApp",
@@ -295,5 +321,15 @@ struct WaveRBuildAccelTests {
         #expect(parsed.packOptions.explicitModules)
         #expect(parsed.packOptions.casDir == "/tmp/dk-cas")
         #expect(parsed.packOptions.hotReload)
+    }
+
+    private func containsSlice(_ needle: [String], in haystack: [String]) -> Bool {
+        guard !needle.isEmpty, haystack.count >= needle.count else { return false }
+        for idx in 0...(haystack.count - needle.count) {
+            if Array(haystack[idx..<(idx + needle.count)]) == needle {
+                return true
+            }
+        }
+        return false
     }
 }

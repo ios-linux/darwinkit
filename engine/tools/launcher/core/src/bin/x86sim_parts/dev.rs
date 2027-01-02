@@ -420,16 +420,55 @@ fn watch_project(
     sock: Option<&Path>,
 ) -> anyhow::Result<i32> {
     use dev::hotreload::{
-        execute_patch_plan, inject_patch, EditCompatibility, GuestEndpoint, InjectResult,
-        PatchSession, PatchTargetConfig,
+        execute_patch_plan, find_hotreload_runtime_dylib, inject_patch, stage_hotreload_runtime,
+        EditCompatibility, GuestEndpoint, InjectResult, PatchSession, PatchTargetConfig,
     };
 
-    if hot_reload {
-        std::env::set_var("DARWINKIT_HOT_RELOAD", "1");
-    }
     let inst = dev::pick_phone(phone)?;
     let root = project_dir.canonicalize().unwrap_or_else(|_| project_dir.to_path_buf());
     let proj = dev::project(&root)?;
+    let bundle = dev::sdk_bundle();
+    let patch_dir = inst.dir.join("data/tmp/darwinkit-hotreload");
+    std::fs::create_dir_all(&patch_dir)?;
+
+    let mut live_patch_active = false;
+    if hot_reload {
+        std::env::set_var("DARWINKIT_HOT_RELOAD", "1");
+        let candidates = vec![
+            dev::repo_root_dir().join("host/hotreload/arm64/libDKHotReload.dylib"),
+            dev::repo_root_dir().join("engine/host/hotreload/arm64/libDKHotReload.dylib"),
+            bundle.join("toolset/lib/libDKHotReload.dylib"),
+            dev::xdg("XDG_DATA_HOME", ".local/share").join("darwinkit/lib/libDKHotReload.dylib"),
+        ];
+        if let Some(dylib_path) = find_hotreload_runtime_dylib(&candidates) {
+            let guest_sock_owned = sock.map(|s| {
+                let data_root = inst.dir.join("data");
+                if let Ok(rel) = s.strip_prefix(&data_root) {
+                    format!("/{}", rel.to_string_lossy().replace('\\', "/"))
+                } else {
+                    s.to_string_lossy().into_owned()
+                }
+            });
+            let envs = stage_hotreload_runtime(
+                &dylib_path,
+                &patch_dir,
+                port,
+                guest_sock_owned.as_deref(),
+            )?;
+            for (k, v) in &envs {
+                std::env::set_var(k, v);
+            }
+            live_patch_active = true;
+            println!(
+                "== hot-reload runtime staged from {} (DYLD_INSERT_LIBRARIES=/tmp/darwinkit-hotreload/libDKHotReload.dylib)",
+                dylib_path.display()
+            );
+        } else {
+            eprintln!(
+                "hot-reload: libDKHotReload.dylib not found (build with engine/host/hotreload/build.sh or set DARWINKIT_HOTRELOAD_DYLIB); falling back to full rebuild on edits"
+            );
+        }
+    }
 
     let run_opts = dev::RunOpts {
         release: false,
@@ -438,9 +477,11 @@ fn watch_project(
         args: vec![],
     };
     let res = dev::run(&root, &inst, &run_opts, &mut |l| println!("{l}"))?;
-    println!("== watching {} ({}, hot_reload={hot_reload})", proj.name, res.bundle_id);
+    println!(
+        "== watching {} ({}, hot_reload={hot_reload}, live_patch={live_patch_active})",
+        proj.name, res.bundle_id
+    );
 
-    let bundle = dev::sdk_bundle();
     let plat_dir = match inst.platform.as_str() {
         "tvos" => "AppleTVSimulator",
         "watchos" => "WatchSimulator",
@@ -459,8 +500,6 @@ fn watch_project(
     let swiftc = dev::which("swiftc").unwrap_or_else(|| PathBuf::from("swiftc"));
     let clang = dev::which("clang").unwrap_or_else(|| PathBuf::from("clang"));
     let lld = bundle.join("toolset/bin/ld64.lld");
-    let patch_dir = inst.dir.join("data/tmp/darwinkit-hotreload");
-    std::fs::create_dir_all(&patch_dir)?;
 
     let cfg = PatchTargetConfig {
         module_name: proj.name.clone(),
@@ -495,7 +534,7 @@ fn watch_project(
             continue;
         }
         for (changed_path, compat) in events {
-            if !hot_reload {
+            if !live_patch_active {
                 println!("== changed {}: rebuilding and relaunching", changed_path.display());
                 let _ = dev::run(&root, &inst, &run_opts, &mut |l| println!("{l}"));
                 continue;
@@ -522,7 +561,7 @@ fn watch_project(
                         match inject_patch(&endpoint, &guest_path) {
                             Ok(InjectResult::Applied { sequence, classes_patched, guest_ms }) => {
                                 println!(
-                                    "hot-reload: patch-{sequence}.dylib applied in {} ms (compile={} ms, guest={guest_ms:.1} ms, classes={classes_patched}, 0 restarts)",
+                                    "hot-reload: patch-{sequence}.dylib applied in {} ms (compile={} ms, guest={guest_ms:.1} ms, patched={classes_patched}, 0 restarts)",
                                     t0.elapsed().as_millis(),
                                     compile_dur.as_millis()
                                 );
@@ -541,7 +580,10 @@ fn watch_project(
                         eprintln!("hot-reload patch compile failed: {e:#}");
                     }
                 },
-                Err(e) => eprintln!("hot-reload plan failed: {e:#}"),
+                Err(e) => {
+                    eprintln!("hot-reload fallback ({e:#}); rebuilding and relaunching");
+                    let _ = dev::run(&root, &inst, &run_opts, &mut |l| println!("{l}"));
+                }
             }
         }
     }

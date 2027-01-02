@@ -44,6 +44,60 @@ class BazelOverlayTests(unittest.TestCase):
         self.assertIn("darwinkit_xcode_config", mod)
         self.assertIn("darwinkit_apple_toolchains", mod)
 
+    def test_darwinkit_toolchains_bzl_generates_real_toolchain_targets(self) -> None:
+        src = (BAZEL_DIR / "darwinkit_toolchains.bzl").read_text(encoding="utf-8")
+        # Evaluate the pure Starlark template functions in an isolated namespace with stub Bazel globals.
+        ns: dict[str, object] = {
+            "repository_rule": lambda **kwargs: kwargs,
+            "module_extension": lambda **kwargs: kwargs,
+        }
+        exec(compile(src, "darwinkit_toolchains.bzl", "exec"), ns)
+
+        generated: dict[str, str] = {}
+
+        class _FakeOs:
+            environ = {
+                "DARWIN_SDK_BUNDLE": "/opt/darwin-sdk",
+                "DARWINKIT_METALC": "/usr/local/bin/darwinkit-metalc",
+                "DARWINKIT_CACHE_URL": "http://127.0.0.1:9090",
+            }
+
+        class _FakeRepoCtx:
+            os = _FakeOs()
+
+            def file(self, path: str, content: str) -> None:
+                generated[path] = content
+
+        ns["_darwinkit_toolchains_repo_impl"](_FakeRepoCtx())
+        self.assertIn("toolchain_info.bzl", generated)
+        self.assertIn("BUILD.bazel", generated)
+
+        # Both generated Starlark files must be syntactically valid.
+        ast.parse(generated["toolchain_info.bzl"], filename="toolchain_info.bzl")
+        ast.parse(generated["BUILD.bazel"], filename="BUILD.bazel")
+
+        info_bzl = generated["toolchain_info.bzl"]
+        self.assertIn("platform_common.ToolchainInfo", info_bzl)
+        self.assertIn("darwinkit_apple_toolchain = rule(", info_bzl)
+        self.assertIn("'/opt/darwin-sdk'", info_bzl)
+
+        build_bazel = generated["BUILD.bazel"]
+        self.assertIn('load(":toolchain_info.bzl", "darwinkit_apple_toolchain")', build_bazel)
+        self.assertIn('toolchain_type(name = "apple_cross_toolchain_type")', build_bazel)
+        self.assertIn("toolchain(\n", build_bazel)
+        self.assertIn("exec_compatible_with =", build_bazel)
+        self.assertIn("target_compatible_with =", build_bazel)
+        self.assertIn('toolchain_type = ":apple_cross_toolchain_type"', build_bazel)
+        # Verify Linux & Windows exec platforms x iOS & macOS target platforms are registered.
+        for tc in (
+            "linux_x86_64_to_ios_arm64",
+            "linux_arm64_to_ios_arm64",
+            "windows_x86_64_to_ios_arm64",
+            "windows_arm64_to_macos_arm64",
+        ):
+            self.assertIn(f'name = "{tc}"', build_bazel)
+            self.assertIn(f'toolchain = ":{tc}_impl"', build_bazel)
+
 
 if __name__ == "__main__":
     unittest.main()

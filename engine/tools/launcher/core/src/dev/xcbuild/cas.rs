@@ -249,8 +249,18 @@ fn persist_probe_cache(cache_path: &Path, fp: &str, caps: &ToolchainCapabilities
     }
     if let Ok(json) = serde_json::to_vec_pretty(&disk_map) {
         let tmp = cache_path.with_extension(format!("tmp.{}", std::process::id()));
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, cache_path);
+        if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, cache_path).is_err() {
+            #[cfg(windows)]
+            {
+                let _ = std::fs::remove_file(cache_path);
+                if std::fs::rename(&tmp, cache_path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 }
@@ -268,6 +278,30 @@ fn lexical_clean(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Resolves symlinks on the deepest existing ancestor of `path` and re-appends any non-existent
+/// lexical tail components, ensuring consistent path comparisons across symlinked directories.
+fn canonicalize_with_ancestor(path: &Path) -> PathBuf {
+    let cleaned = lexical_clean(path);
+    let mut cur = cleaned.as_path();
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(cur) {
+            let mut out = real;
+            for comp in tail.into_iter().rev() {
+                out.push(comp);
+            }
+            return lexical_clean(&out);
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) if parent != cur => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return cleaned,
+        }
+    }
 }
 
 /// Validates and initializes a strictly local, private CAS directory outside `src_root`.
@@ -297,11 +331,20 @@ pub fn validate_private_cas_dir(
     } else {
         std::env::current_dir().ok()?.join(cas_path)
     };
-    let abs_cas = lexical_clean(&raw_abs);
+    let abs_cas = canonicalize_with_ancestor(&raw_abs);
     let norm_cas = normalize_map_path(&abs_cas.to_string_lossy());
-    if let Some(src) = src_root {
-        let abs_src = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
-        let norm_src = normalize_map_path(&abs_src.to_string_lossy());
+    let abs_src = src_root.map(|src| {
+        let src_abs = if src.is_absolute() {
+            src.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(src))
+                .unwrap_or_else(|_| src.to_path_buf())
+        };
+        canonicalize_with_ancestor(&src_abs)
+    });
+    if let Some(ref resolved_src) = abs_src {
+        let norm_src = normalize_map_path(&resolved_src.to_string_lossy());
         #[cfg(windows)]
         let (cas_cmp, src_cmp) = (norm_cas.to_ascii_lowercase(), norm_src.to_ascii_lowercase());
         #[cfg(not(windows))]
@@ -312,15 +355,31 @@ pub fn validate_private_cas_dir(
         }
     }
     std::fs::create_dir_all(&abs_cas).ok()?;
-    let gitignore = abs_cas.join(".gitignore");
+    let final_cas = std::fs::canonicalize(&abs_cas).unwrap_or(abs_cas);
+    let final_norm_cas = normalize_map_path(&final_cas.to_string_lossy());
+    if let Some(ref resolved_src) = abs_src {
+        let norm_src = normalize_map_path(&resolved_src.to_string_lossy());
+        #[cfg(windows)]
+        let (cas_cmp, src_cmp) = (
+            final_norm_cas.to_ascii_lowercase(),
+            norm_src.to_ascii_lowercase(),
+        );
+        #[cfg(not(windows))]
+        let (cas_cmp, src_cmp) = (final_norm_cas.clone(), norm_src);
+        if !src_cmp.is_empty() && (cas_cmp == src_cmp || cas_cmp.starts_with(&format!("{src_cmp}/")))
+        {
+            return None;
+        }
+    }
+    let gitignore = final_cas.join(".gitignore");
     if !gitignore.exists() {
         let _ = std::fs::write(&gitignore, "*\n");
     }
-    let marker = abs_cas.join(".darwinkit-private-cas");
+    let marker = final_cas.join(".darwinkit-private-cas");
     if !marker.exists() {
         let _ = std::fs::write(&marker, "private-local-only=1\n");
     }
-    Some(norm_cas)
+    Some(final_norm_cas)
 }
 
 /// Builds explicit-module, scanner-prefix-map, and private CAS flags for `swiftc`.
@@ -338,7 +397,8 @@ pub fn swift_flags(
     if caps.scanner_prefix_map_paths {
         for (real, virt) in paths.mappings() {
             flags.push("-scanner-prefix-map-paths".to_string());
-            flags.push(format!("{real}={virt}"));
+            flags.push(real);
+            flags.push(virt.to_string());
         }
     }
     let public_upload = parse_truthy(std::env::var("DARWINKIT_PUBLIC_UPLOAD").ok().as_deref());
@@ -376,7 +436,7 @@ mod tests {
         let full = "  -explicit-module-build  Enable explicit modules\n\
                     -cas-path <dir>         CAS directory\n\
                     -cache-compile-job      Cache compile jobs\n\
-                    -scanner-prefix-map-paths <old>=<new>\n";
+                    -scanner-prefix-map-paths <old> <new>\n";
         let caps = parse_help_hidden(full, "fp1".into());
         assert!(caps.explicit_module_build);
         assert!(caps.cas_path);
@@ -426,10 +486,19 @@ mod tests {
         };
         let flags = swift_flags(&cfg, &full, &paths, Some(&src_root));
         assert!(flags.contains(&"-explicit-module-build".to_string()));
-        assert!(flags.contains(&"C:/sdks/iPhoneSimulator.sdk=/^sdk".to_string()));
-        assert!(flags.contains(&"/usr/share/swift/usr=/^tc".to_string()));
-        assert!(flags.contains(&"/work/App/Bridging=/^bridge".to_string()));
-        assert!(flags.contains(&"/opt/darwin/OpenAppleMacros=/^macros".to_string()));
+        assert!(flags
+            .windows(3)
+            .any(|w| w == ["-scanner-prefix-map-paths", "C:/sdks/iPhoneSimulator.sdk", "/^sdk"]));
+        assert!(flags
+            .windows(3)
+            .any(|w| w == ["-scanner-prefix-map-paths", "/usr/share/swift/usr", "/^tc"]));
+        assert!(flags
+            .windows(3)
+            .any(|w| w == ["-scanner-prefix-map-paths", "/work/App/Bridging", "/^bridge"]));
+        assert!(flags
+            .windows(3)
+            .any(|w| w == ["-scanner-prefix-map-paths", "/opt/darwin/OpenAppleMacros", "/^macros"]));
+        assert!(!flags.contains(&"C:/sdks/iPhoneSimulator.sdk=/^sdk".to_string()));
         assert!(flags.contains(&"-cache-compile-job".to_string()));
         assert!(flags.contains(&"-cas-path".to_string()));
         assert!(cas_dir.join(".gitignore").is_file());
@@ -451,6 +520,22 @@ mod tests {
         assert!(validate_private_cas_dir(&inside.to_string_lossy(), Some(&src_root), false).is_none());
         assert!(validate_private_cas_dir(&outside.to_string_lossy(), Some(&src_root), true).is_none());
         assert!(validate_private_cas_dir(&outside.to_string_lossy(), Some(&src_root), false).is_some());
+
+        #[cfg(unix)]
+        {
+            let link_to_repo = root.join("symlink-to-repo");
+            std::os::unix::fs::symlink(&src_root, &link_to_repo).unwrap();
+            assert!(
+                validate_private_cas_dir(&link_to_repo.to_string_lossy(), Some(&src_root), false)
+                    .is_none()
+            );
+            assert!(validate_private_cas_dir(
+                &link_to_repo.join("nested-cas").to_string_lossy(),
+                Some(&src_root),
+                false
+            )
+            .is_none());
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

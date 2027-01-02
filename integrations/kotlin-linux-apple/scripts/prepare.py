@@ -19,6 +19,7 @@ _BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BASE / "patch-compiler"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compile import fetch_maven  # noqa: E402
+import native_tool as native_tool_mod  # noqa: E402
 import sdk as sdk_mod  # noqa: E402
 
 
@@ -246,8 +247,72 @@ def build_konan_properties_addition(
         ])
     staged_list = [t for t in dict.fromkeys(static_cache_targets) if t in sdk_mod.STATIC_CACHE_TARGETS]
     if staged_list:
-        lines.append(f"cacheableTargets.{host_key}={' '.join(staged_list)}")
+        merged_targets = list(dict.fromkeys([host_key, *staged_list]))
+        lines.append(f"cacheableTargets.{host_key}={' '.join(merged_targets)}")
     return "\n".join(lines) + "\n"
+
+
+def merge_cacheable_targets_property(
+    props_text: str,
+    host_key: str,
+    new_targets: Sequence[str],
+) -> str:
+    """Merge ``new_targets`` into ``cacheableTargets.<host_key>`` without dropping existing host targets."""
+    to_add = [t for t in dict.fromkeys(new_targets) if t in sdk_mod.STATIC_CACHE_TARGETS]
+    if not to_add:
+        return props_text
+    key_re = re.compile(rf"^(\s*cacheableTargets\.{re.escape(host_key)}\s*[=:])(.*)$")
+    lines = props_text.splitlines(keepends=True)
+    last_idx = None
+    for idx, line in enumerate(lines):
+        if key_re.match(line.rstrip("\r\n")):
+            last_idx = idx
+    if last_idx is not None:
+        raw = lines[last_idx]
+        ending = "\r\n" if raw.endswith("\r\n") else ("\n" if raw.endswith("\n") else "")
+        body = raw[:-len(ending)] if ending else raw
+        m = key_re.match(body)
+        assert m is not None
+        prefix, existing_val = m.group(1), m.group(2)
+        merged = list(dict.fromkeys([*existing_val.split(), *to_add]))
+        sep = " " if existing_val.startswith(" ") else ""
+        nl = ending or "\n"
+        lines[last_idx] = f"{prefix}{sep}{' '.join(merged)}{nl}"
+        return "".join(lines)
+    merged = list(dict.fromkeys([host_key, *to_add]))
+    suffix = "" if (not props_text or props_text.endswith("\n")) else "\n"
+    return f"{props_text}{suffix}cacheableTargets.{host_key}={' '.join(merged)}\n"
+
+
+def build_konanc_static_cache_cmd(
+    konanc: Path,
+    target: str,
+    klib: Path,
+    cache_dir: Path,
+) -> list[str]:
+    """Build the real Kotlin/Native ``konanc -p static_cache`` command for one klib."""
+    return [
+        str(konanc),
+        "-target", target,
+        "-p", "static_cache",
+        f"-Xadd-cache={klib}",
+        f"-Xcache-directory={cache_dir}",
+        "-g",
+    ]
+
+
+def _invoke_konanc(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    runner: Callable[..., subprocess.CompletedProcess],
+    is_win: bool,
+) -> subprocess.CompletedProcess:
+    if runner is subprocess.run or runner is native_tool_mod.run_bat_safe:
+        if os.name == "nt" and is_win and cmd and cmd[0].lower().endswith((".bat", ".cmd")):
+            return subprocess.run(native_tool_mod.format_win_bat_cmdline(cmd), env=env, check=False)
+        return subprocess.run(cmd, env=env, check=False)
+    return runner(cmd, env=env, check=False)
 
 
 def konanc_executable(kn_dir: Path, is_win: bool | None = None) -> Path:
@@ -278,10 +343,10 @@ def build_static_klib_cache(
     apple_tc: Path | None = None,
     extra_klibs: Sequence[Path] = (),
     env: Mapping[str, str] | None = None,
-    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    runner: Callable[..., subprocess.CompletedProcess] = native_tool_mod.run_bat_safe,
     force: bool = False,
 ) -> Path:
-    """Build a staged static klib cache for an Apple target using ``konanc -Xmake-cache``.
+    """Build a staged static klib cache for an Apple target using ``konanc -p static_cache``.
 
     Compiles into a temporary staging directory under ``klib/cache/`` and swaps atomically into
     ``klib/cache/<target>-gSTATIC`` only after compiled cache artifacts exist and the verification
@@ -320,8 +385,9 @@ def build_static_klib_cache(
             if plat_klib.exists():
                 klibs_to_cache.append(plat_klib)
 
+    # Preserve caller's KONAN_DATA_DIR (never overwrite it with kn_root, where dependencies/llvm-*
+    # does not live).
     child_env = dict(src_env)
-    child_env["KONAN_DATA_DIR"] = str(kn_root)
     if apple_tc is not None:
         path_key = next((k for k in child_env if k.lower() == "path"), "PATH")
         path_sep = ";" if is_win else ":"
@@ -340,26 +406,19 @@ def build_static_klib_cache(
     built_klibs: list[str] = []
     try:
         for klib in klibs_to_cache:
-            cmd = [
-                str(konanc),
-                "-target", target,
-                f"-Xmake-cache={klib}",
-                f"-Xcache-directory={staging_dir}",
-                "-g",
-            ]
-            # Include staging_dir as an existing cache directory when caching dependent klibs after stdlib.
-            if built_klibs:
-                cmd.append(f"-Xadd-cache={stdlib_klib}")
-            res = runner(cmd, env=child_env, check=False)
+            # `-Xcache-directory={staging_dir}` serves both as the output root and as the cache
+            # lookup directory for previously built dependencies (such as stdlib).
+            cmd = build_konanc_static_cache_cmd(konanc, target, klib, staging_dir)
+            res = _invoke_konanc(cmd, env=child_env, runner=runner, is_win=is_win)
             if getattr(res, "returncode", 1) != 0:
                 raise RuntimeError(
-                    f"konanc -Xmake-cache failed for target={target} klib={klib} (exit {res.returncode})"
+                    f"konanc -p static_cache failed for target={target} klib={klib} (exit {res.returncode})"
                 )
             built_klibs.append(str(klib))
 
         if not sdk_mod._has_compiled_cache_artifacts(staging_dir):
             raise RuntimeError(
-                f"konanc -Xmake-cache succeeded for {target} but produced no compiled static cache artifacts in {staging_dir}"
+                f"konanc -p static_cache succeeded for {target} but produced no compiled static cache artifacts in {staging_dir}"
             )
 
         manifest = {
@@ -406,7 +465,7 @@ def stage_static_klib_caches(
     apple_tc: Path | None = None,
     extra_klibs: Sequence[Path] = (),
     env: Mapping[str, str] | None = None,
-    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    runner: Callable[..., subprocess.CompletedProcess] = native_tool_mod.run_bat_safe,
     force: bool = False,
 ) -> dict[str, Path]:
     """Build and verify staged static klib caches for ``targets`` when ``DARWINKIT_KMP_STATIC_CACHE=1``."""
@@ -578,8 +637,12 @@ def main() -> None:
         if not ok:
             sys.exit("Staged KMP static klib cache verification failed: " + "; ".join(reasons))
         if staged:
-            with props_file.open("a", encoding="utf-8", newline="\n") as f:
-                f.write(f"cacheableTargets.{host_key}={' '.join(staged.keys())}\n")
+            merged_props = merge_cacheable_targets_property(
+                props_file.read_text(encoding="utf-8"),
+                host_key,
+                list(staged.keys()),
+            )
+            props_file.write_text(merged_props, encoding="utf-8", newline="\n")
             print(
                 f"Staged static klib caches ({', '.join(staged.keys())}) at {kn_dir / 'klib/cache'}",
                 flush=True,

@@ -203,7 +203,7 @@ mod tests {
         assert_eq!(st_gr, 200);
         assert_eq!(got_gr, b"gradle");
 
-        // 5. Path traversal rejected.
+        // 5. Path traversal rejected on GET and MKCOL.
         assert_eq!(
             http_exchange(
                 addr,
@@ -212,8 +212,123 @@ mod tests {
             .0,
             400
         );
+        assert_eq!(
+            http_exchange(
+                addr,
+                b"MKCOL /sccache/../../evil HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-token\r\n\r\n"
+            )
+            .0,
+            400
+        );
+
+        // 6. Chunked transfer with multiple trailers drains cleanly, while bad chunk CRLF returns 400.
+        let chunked_trailers = b"PUT /trailerkey01 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-token\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-Trailer-A: 1\r\nX-Trailer-B: 2\r\n\r\n";
+        assert_eq!(http_exchange(addr, chunked_trailers).0, 200);
+        let (st_tr, got_tr) = http_exchange(
+            addr,
+            b"GET /trailerkey01 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-token\r\n\r\n",
+        );
+        assert_eq!(st_tr, 200);
+        assert_eq!(got_tr, b"hello");
+
+        let bad_crlf = b"PUT /badcrlf01 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-token\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n";
+        assert_eq!(http_exchange(addr, bad_crlf).0, 400);
 
         server.stop();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_server_defends_against_oversized_headers_and_spoofed_content_length_oom() {
+        let dir = unique_dir("dos");
+        let store = CacheStore::open(&dir, 4 * 1024 * 1024).unwrap();
+        let server = CacheServer::bind(
+            "127.0.0.1:0",
+            store,
+            ServerConfig {
+                auth_token: None,
+                max_object_bytes: 2 * 1024 * 1024,
+            },
+        )
+        .unwrap()
+        .serve_background();
+        let addr = server.addr();
+
+        // 1. Unterminated oversized header line (> 64 KiB) returns 431 without unbounded allocation.
+        let mut big_hdr = b"GET /healthz HTTP/1.1\r\nX-Huge: ".to_vec();
+        big_hdr.resize(big_hdr.len() + 70 * 1024, b'A');
+        big_hdr.extend_from_slice(b"\r\n\r\n");
+        let mut sock0 = TcpStream::connect(addr).unwrap();
+        let _ = sock0.write_all(&big_hdr);
+        let _ = sock0.flush();
+        let mut raw_resp0 = Vec::new();
+        let _ = sock0.read_to_end(&mut raw_resp0);
+        let resp0_str = std::str::from_utf8(&raw_resp0).unwrap();
+        assert!(resp0_str.starts_with("HTTP/1.1 431 "), "{resp0_str}");
+
+        // 2. Spoofed 16 GiB Content-Length with Expect: 100-continue MUST reject with 413
+        //    WITHOUT emitting `100 Continue` and WITHOUT allocating memory.
+        let mut sock = TcpStream::connect(addr).unwrap();
+        sock.write_all(
+            b"PUT /hugeobj HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 17179869184\r\n\r\n",
+        )
+        .unwrap();
+        sock.flush().unwrap();
+        let mut raw_resp = Vec::new();
+        sock.read_to_end(&mut raw_resp).unwrap();
+        let resp_str = std::str::from_utf8(&raw_resp).unwrap();
+        assert!(!resp_str.starts_with("HTTP/1.1 100 "), "must not send 100 Continue before validating Content-Length: {resp_str}");
+        assert!(resp_str.starts_with("HTTP/1.1 413 "), "{resp_str}");
+
+        // 3. Spoofed Content-Length (1 MiB, within limit) with immediate EOF (0 body bytes) MUST
+        //    stream cleanly, return 400 Bad Request, and leave no `.tmp.*` files behind.
+        let mut sock2 = TcpStream::connect(addr).unwrap();
+        sock2
+            .write_all(b"PUT /truncobj HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048576\r\n\r\n")
+            .unwrap();
+        let _ = sock2.shutdown(std::net::Shutdown::Write);
+        let mut raw_resp2 = Vec::new();
+        sock2.read_to_end(&mut raw_resp2).unwrap();
+        let resp2_str = std::str::from_utf8(&raw_resp2).unwrap();
+        assert!(resp2_str.starts_with("HTTP/1.1 400 "), "{resp2_str}");
+        // Verify TempFileGuard cleaned up any `.tmp.*` staging file on truncated stream error.
+        let mut stack = vec![dir.clone()];
+        while let Some(cur) = stack.pop() {
+            for ent in std::fs::read_dir(&cur).unwrap().flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    assert!(!name.starts_with(".tmp."), "leaked temp file: {}", p.display());
+                }
+            }
+        }
+
+        server.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_sha256_hasher_matches_nist_vectors_and_chunked_boundaries() {
+        use crate::sha256::Sha256Hasher;
+
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+
+        for len in [0usize, 1, 55, 56, 57, 63, 64, 65, 128, 4099] {
+            let data: Vec<u8> = (0..len).map(|i| (i * 31 + 7) as u8).collect();
+            let mut h = Sha256Hasher::new();
+            for chunk in data.chunks(7) {
+                h.update(chunk);
+            }
+            assert_eq!(h.finalize_hex(), sha256_hex(&data), "mismatch at len={len}");
+        }
     }
 }

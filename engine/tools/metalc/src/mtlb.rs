@@ -2,8 +2,8 @@
 //!
 //! Binary layout:
 //! - Standard 88-byte Apple `MTLB` header (`magic = b"MTLB"`, format 2.4, file size, 4 sections)
-//! - Function list (`n_funcs: u32 LE` + entries with `FUNC`, `NAME`, `TYPE`, `HASH`, `OFFT`,
-//!   `VERS`, `MDSZ`, `ENDT` + trailing `ENDT`)
+//! - Function list (`n_funcs: u32 LE` + entries with standard Apple `MTLB` tags
+//!   `NAME`, `TYPE`, `HASH`, `OFFT`, `VERS`, `MDSZ`, `ENDT` + trailing `ENDT`)
 //! - Public and private metadata sections (`4u32 LE` + `ENDT` per function)
 //! - Bitcode/payload section containing per-function `DKSV` envelopes at `bitcode_off + OFFT.bitcode`:
 //!   - `magic: [u8; 4] = *b"DKSV"`
@@ -296,11 +296,11 @@ pub fn pack_mtlb(functions: &[MtlbFunction], opts: &MtlbOptions) -> Result<Vec<u
         private_meta.extend_from_slice(b"ENDT");
     }
 
-    // Build function list entries (`FUNC`, `NAME`, `TYPE`, `HASH`, `OFFT`, `VERS`, `MDSZ`, `ENDT`).
+    // Build function list entries matching Apple's standard `MTLB` tags (`NAME`, `TYPE`, `HASH`,
+    // `OFFT`, `VERS`, `MDSZ`, `ENDT`) and M7's `LIB_NEW` parser cleanly.
     let mut func_entries = Vec::new();
     for (idx, func) in functions.iter().enumerate() {
         let mut body = Vec::new();
-        push_tag(&mut body, b"FUNC", &(idx as u32).to_le_bytes())?;
         let mut name_z = func.name.as_bytes().to_vec();
         name_z.push(0);
         push_tag(&mut body, b"NAME", &name_z)?;

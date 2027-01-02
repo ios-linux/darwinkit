@@ -3,8 +3,8 @@
 use crate::mtlb::ShaderStage;
 use std::collections::HashMap;
 
-/// Compilation error distinguishing syntax errors from unsupported Tier-2 Metal features that
-/// should fall back cleanly to Apple's `metal` toolchain / pooled `metal-worker`.
+/// Compilation error distinguishing I/O/invalid input from unsupported Tier-2 Metal features that
+/// must fall back cleanly (CLI exit code 42) to Apple's `metal` toolchain / pooled `metal-worker`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompileError {
     Tier2Required { feature: String, reason: String },
@@ -148,23 +148,40 @@ pub struct MslModule {
     pub entries: Vec<EntryPoint>,
 }
 
-/// Scans raw MSL source for Metal 3 / Tier-2 features unsupported by the Tier-1 SPIR-V frontend.
+/// Scans raw MSL source for Metal features unsupported by the Tier-1 SPIR-V frontend, returning
+/// `CompileError::Tier2Required` so `darwinkit-metalc` exits 42 and triggers Tier-2 Apple `metal`.
 pub fn detect_tier2_features(source: &str) -> Result<(), CompileError> {
     let cleaned = strip_comments(source);
-    let checks: &[(&str, &str)] = &[
+    let substring_checks: &[(&str, &str)] = &[
         ("[[function_constant(", "function constants require Tier-2 AIR specialization"),
         ("[[stitchable]]", "stitchable visible functions require Tier-2 Metal"),
         ("[[visible]]", "visible function tables require Tier-2 Metal"),
         ("[[intersection", "raytracing intersection functions require Tier-2 Metal"),
+        ("[[threadgroup(", "threadgroup memory bindings require Tier-2 Metal"),
         ("raytracing::", "Metal raytracing requires Tier-2 Metal"),
         ("acceleration_structure", "raytracing acceleration structures require Tier-2 Metal"),
         ("indirect_command_buffer", "indirect command buffers require Tier-2 Metal"),
         ("simdgroup_matrix", "simdgroup matrix ops require Tier-2 Metal"),
         ("threadgroup_barrier(", "threadgroup shared-memory barriers require Tier-2 Metal"),
-        ("mesh ", "mesh shaders require Tier-2 Metal"),
-        ("object ", "object shaders require Tier-2 Metal"),
+        ("&&", "short-circuit logical && requires Tier-2 Metal"),
+        ("||", "short-circuit logical || requires Tier-2 Metal"),
+        ("+=", "compound assignment += requires Tier-2 Metal"),
+        ("-=", "compound assignment -= requires Tier-2 Metal"),
+        ("*=", "compound assignment *= requires Tier-2 Metal"),
+        ("/=", "compound assignment /= requires Tier-2 Metal"),
+        ("++", "increment operator ++ requires Tier-2 Metal"),
+        ("--", "decrement operator -- requires Tier-2 Metal"),
+        ("<<", "bit-shift operator << requires Tier-2 Metal"),
+        (">>", "bit-shift operator >> requires Tier-2 Metal"),
+        ("?", "ternary operator ?: requires Tier-2 Metal"),
+        ("^", "bitwise xor operator ^ requires Tier-2 Metal"),
+        ("~", "bitwise not operator ~ requires Tier-2 Metal"),
+        ("#ifdef", "conditional preprocessor #ifdef requires Tier-2 Metal"),
+        ("#ifndef", "conditional preprocessor #ifndef requires Tier-2 Metal"),
+        ("#if ", "conditional preprocessor #if requires Tier-2 Metal"),
+        ("#if(", "conditional preprocessor #if requires Tier-2 Metal"),
     ];
-    for (needle, reason) in checks {
+    for (needle, reason) in substring_checks {
         if cleaned.contains(needle) {
             return Err(CompileError::Tier2Required {
                 feature: needle.trim().to_string(),
@@ -172,16 +189,77 @@ pub fn detect_tier2_features(source: &str) -> Result<(), CompileError> {
             });
         }
     }
-    // Check word-boundary keywords for Tier-2 entry qualifiers
-    for kw in ["intersection", "visible"] {
+
+    // Word-boundary checks avoid false positives on identifiers like `vertex_mesh` or `game_object`.
+    let word_checks: &[(&str, &str)] = &[
+        ("mesh", "'mesh' shader stage requires Tier-2 Metal"),
+        ("object", "'object' shader stage requires Tier-2 Metal"),
+        ("intersection", "'intersection' shader stage requires Tier-2 Metal"),
+        ("visible", "'visible' shader stage requires Tier-2 Metal"),
+        ("for", "for-loops require Tier-2 Metal"),
+        ("while", "while-loops require Tier-2 Metal"),
+        ("do", "do-while loops require Tier-2 Metal"),
+        ("switch", "switch statements require Tier-2 Metal"),
+        ("float2x2", "matrix types require Tier-2 Metal"),
+        ("float3x3", "matrix types require Tier-2 Metal"),
+        ("float4x4", "matrix types require Tier-2 Metal"),
+        ("half2x2", "matrix types require Tier-2 Metal"),
+        ("half3x3", "matrix types require Tier-2 Metal"),
+        ("half4x4", "matrix types require Tier-2 Metal"),
+        ("texture1d", "texture1d requires Tier-2 Metal"),
+        ("texture3d", "texture3d requires Tier-2 Metal"),
+        ("texturecube", "texturecube requires Tier-2 Metal"),
+        ("texture2d_array", "texture2d_array requires Tier-2 Metal"),
+        ("depth2d", "depth2d requires Tier-2 Metal"),
+        ("atomic_uint", "atomics require Tier-2 Metal"),
+        ("atomic_int", "atomics require Tier-2 Metal"),
+        ("ushort", "16-bit integer types require Tier-2 Metal"),
+        ("short", "16-bit integer types require Tier-2 Metal"),
+        ("uchar", "8-bit integer types require Tier-2 Metal"),
+        ("char", "8-bit integer types require Tier-2 Metal"),
+        ("constexpr", "constexpr declarations require Tier-2 Metal"),
+        ("template", "C++ templates require Tier-2 Metal"),
+    ];
+    for (kw, reason) in word_checks {
         if has_word(&cleaned, kw) {
+            // For `mesh` and `object`, only treat them as shader stage qualifiers when not used as
+            // ordinary parameter/variable names followed by `.`/`;`/`)`/`,`/`=`/`[`.
+            if (*kw == "mesh" || *kw == "object") && !has_stage_qualifier(&cleaned, kw) {
+                continue;
+            }
             return Err(CompileError::Tier2Required {
-                feature: kw.to_string(),
-                reason: format!("'{kw}' shader stage requires Tier-2 Metal"),
+                feature: (*kw).to_string(),
+                reason: (*reason).to_string(),
             });
         }
     }
     Ok(())
+}
+
+fn has_stage_qualifier(text: &str, kw: &str) -> bool {
+    let bytes = text.as_bytes();
+    let klen = kw.len();
+    let mut start = 0;
+    while let Some(rel) = text[start..].find(kw) {
+        let i = start + rel;
+        let end = i + klen;
+        let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        let next_ok = end < bytes.len() && bytes[end].is_ascii_whitespace();
+        if prev_ok && next_ok {
+            // Stage qualifier is followed by a return type or `[[...]]` attribute (identifier or `[`).
+            let after = text[end..].trim_start();
+            if after.starts_with('[')
+                || after
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+            {
+                return true;
+            }
+        }
+        start = i + 1;
+    }
+    false
 }
 
 fn has_word(text: &str, word: &str) -> bool {
@@ -201,7 +279,7 @@ fn has_word(text: &str, word: &str) -> bool {
     false
 }
 
-/// Strips `//` line comments and `/* ... */` block comments while preserving line breaks.
+/// UTF-8 safe stripping of `//` line comments and `/* ... */` block comments while preserving line breaks.
 pub fn strip_comments(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
@@ -224,8 +302,10 @@ pub fn strip_comments(src: &str) -> String {
                 i += 2;
             }
         } else {
-            out.push(bytes[i] as char);
-            i += 1;
+            // Advance by one valid UTF-8 scalar value to preserve non-ASCII text intact.
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
         }
     }
     out
@@ -321,7 +401,7 @@ enum Token {
     Bang,
 }
 
-fn tokenize(src: &str) -> Vec<Token> {
+fn tokenize(src: &str) -> Result<Vec<Token>, CompileError> {
     let bytes = src.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -341,12 +421,29 @@ fn tokenize(src: &str) -> Vec<Token> {
         }
         if b.is_ascii_digit() || (b == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()) {
             let start = i;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.')
-            {
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.') {
+                // Scientific notation exponent sign (e.g. `1e-5f`, `1.0E+3`).
+                if matches!(bytes[i], b'e' | b'E')
+                    && i + 1 < bytes.len()
+                    && matches!(bytes[i + 1], b'+' | b'-')
+                {
+                    i += 2;
+                    continue;
+                }
                 i += 1;
             }
-            out.push(Token::Number(src[start..i].to_string()));
+            let raw = &src[start..i];
+            if raw.starts_with("0x")
+                || raw.starts_with("0X")
+                || raw.contains('e')
+                || raw.contains('E')
+            {
+                return Err(CompileError::Tier2Required {
+                    feature: format!("literal '{raw}'"),
+                    reason: "hex/scientific numeric literals require Tier-2 Metal".into(),
+                });
+            }
+            out.push(Token::Number(raw.to_string()));
             continue;
         }
         let next = bytes.get(i + 1).copied();
@@ -392,11 +489,15 @@ fn tokenize(src: &str) -> Vec<Token> {
             (b'=', _) => { out.push(Token::Eq); i += 1; }
             (b'!', _) => { out.push(Token::Bang); i += 1; }
             _ => {
-                i += 1;
+                let ch = src[i..].chars().next().unwrap();
+                return Err(CompileError::Tier2Required {
+                    feature: format!("token '{ch}'"),
+                    reason: format!("unsupported MSL syntax token '{ch}' requires Tier-2 Metal"),
+                });
             }
         }
     }
-    out
+    Ok(out)
 }
 
 struct Parser {
@@ -443,20 +544,20 @@ impl Parser {
         if self.eat(expected) {
             Ok(())
         } else {
-            Err(CompileError::ParseError(format!(
-                "expected {:?}, found {:?}",
-                expected,
-                self.peek()
-            )))
+            Err(CompileError::Tier2Required {
+                feature: format!("syntax near {:?}", self.peek()),
+                reason: format!("expected {:?}, found {:?} (unsupported Tier-1 syntax)", expected, self.peek()),
+            })
         }
     }
 
     fn expect_ident(&mut self) -> Result<String, CompileError> {
         match self.next() {
             Some(Token::Ident(s)) => Ok(s),
-            other => Err(CompileError::ParseError(format!(
-                "expected identifier, found {other:?}"
-            ))),
+            other => Err(CompileError::Tier2Required {
+                feature: format!("token {other:?}"),
+                reason: format!("expected identifier, found {other:?}"),
+            }),
         }
     }
 
@@ -484,15 +585,23 @@ impl Parser {
                     self.pos += 1;
                     entries.push(self.parse_entry_point(stage)?);
                 }
-                _ => {
+                Token::Semi => {
                     self.pos += 1;
+                }
+                other => {
+                    // Top-level helper functions, global constants, typedefs, enums, etc. -> Tier-2 fallback.
+                    return Err(CompileError::Tier2Required {
+                        feature: format!("top-level declaration {other:?}"),
+                        reason: "non-entry top-level MSL declarations/helpers require Tier-2 Metal".into(),
+                    });
                 }
             }
         }
         if entries.is_empty() {
-            return Err(CompileError::ParseError(
-                "no Metal entry-point functions (vertex/fragment/kernel) found".into(),
-            ));
+            return Err(CompileError::Tier2Required {
+                feature: "empty entry points".into(),
+                reason: "no Tier-1 Metal entry-point functions (vertex/fragment/kernel) found".into(),
+            });
         }
         Ok(MslModule {
             structs: self.structs.clone(),
@@ -506,7 +615,6 @@ impl Parser {
         self.expect(&Token::LBrace)?;
         let mut fields = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
-            // Detect pointer fields inside structs (e.g. `device const float* src;` -> gpuAddress Tier-2).
             if matches!(
                 self.peek(),
                 Some(Token::Ident(s)) if matches!(s.as_str(), "device" | "constant" | "threadgroup")
@@ -524,6 +632,12 @@ impl Parser {
                 });
             }
             let fname = self.expect_ident()?;
+            if self.peek() == Some(&Token::LBracket) && self.peek_at(1) != Some(&Token::LBracket) {
+                return Err(CompileError::Tier2Required {
+                    feature: "struct fixed array".into(),
+                    reason: format!("struct '{name}' field '{fname}' uses fixed-size array"),
+                });
+            }
             let attr = self.parse_optional_attr()?;
             self.expect(&Token::Semi)?;
             fields.push(StructField {
@@ -549,7 +663,6 @@ impl Parser {
             }
         }
         self.expect(&Token::RParen)?;
-        // Optional trailing return attribute like `[[color(0)]]`
         let _ = self.parse_optional_attr()?;
         let body = self.parse_block()?;
         Ok(EntryPoint {
@@ -608,12 +721,10 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> Result<MslType, CompileError> {
-        // Optional `const`
         if matches!(self.peek(), Some(Token::Ident(s)) if s == "const") {
             self.pos += 1;
         }
         let mut name = self.expect_ident()?;
-        // Skip optional `metal::` namespace prefix
         if name == "metal" && self.eat(&Token::DoubleColon) {
             name = self.expect_ident()?;
         }
@@ -622,11 +733,15 @@ impl Parser {
             let elem_ty = self.parse_type()?;
             let elem = match elem_ty {
                 MslType::Scalar(s) => s,
-                _ => ScalarKind::Float,
+                _ => {
+                    return Err(CompileError::Tier2Required {
+                        feature: "texture2d element type".into(),
+                        reason: "non-scalar texture2d element type requires Tier-2 Metal".into(),
+                    })
+                }
             };
             let mut write = false;
             if self.eat(&Token::Comma) {
-                // `access::read` / `access::write` / `access::sample`
                 let first = self.expect_ident()?;
                 let mode = if first == "access" && self.eat(&Token::DoubleColon) {
                     self.expect_ident()?
@@ -644,7 +759,13 @@ impl Parser {
         if let Some(ty) = parse_builtin_type(&name) {
             return Ok(ty);
         }
-        Ok(MslType::Struct(name))
+        if self.structs.contains_key(&name) {
+            return Ok(MslType::Struct(name));
+        }
+        Err(CompileError::Tier2Required {
+            feature: format!("type '{name}'"),
+            reason: format!("unsupported MSL type '{name}' requires Tier-2 Metal"),
+        })
     }
 
     fn parse_optional_attr(&mut self) -> Result<Option<Attr>, CompileError> {
@@ -655,13 +776,17 @@ impl Parser {
         let attr_name = self.expect_ident()?;
         let index = if self.eat(&Token::LParen) {
             let num = match self.next() {
-                Some(Token::Number(n)) => n
-                    .parse::<u32>()
-                    .map_err(|e| CompileError::ParseError(format!("invalid attr index {n}: {e}")))?,
+                Some(Token::Number(n)) => n.parse::<u32>().map_err(|e| {
+                    CompileError::Tier2Required {
+                        feature: format!("attr index '{n}'"),
+                        reason: format!("non-integer attribute index: {e}"),
+                    }
+                })?,
                 other => {
-                    return Err(CompileError::ParseError(format!(
-                        "expected numeric attribute argument, found {other:?}"
-                    )))
+                    return Err(CompileError::Tier2Required {
+                        feature: format!("attr arg {other:?}"),
+                        reason: "non-literal attribute argument requires Tier-2 Metal".into(),
+                    })
                 }
             };
             self.expect(&Token::RParen)?;
@@ -927,12 +1052,18 @@ impl Parser {
                 let trimmed = raw.trim_end_matches(['f', 'F', 'u', 'U', 'h', 'H']);
                 if trimmed.contains('.') {
                     let v = trimmed.parse::<f32>().map_err(|e| {
-                        CompileError::ParseError(format!("invalid float literal '{raw}': {e}"))
+                        CompileError::Tier2Required {
+                            feature: format!("float literal '{raw}'"),
+                            reason: format!("unsupported float literal syntax: {e}"),
+                        }
                     })?;
                     Ok(Expr::FloatLit(v))
                 } else {
                     let v = trimmed.parse::<i64>().map_err(|e| {
-                        CompileError::ParseError(format!("invalid int literal '{raw}': {e}"))
+                        CompileError::Tier2Required {
+                            feature: format!("int literal '{raw}'"),
+                            reason: format!("unsupported int literal syntax: {e}"),
+                        }
                     })?;
                     Ok(Expr::IntLit(v))
                 }
@@ -942,9 +1073,10 @@ impl Parser {
                 self.expect(&Token::RParen)?;
                 Ok(e)
             }
-            other => Err(CompileError::ParseError(format!(
-                "unexpected token in expression: {other:?}"
-            ))),
+            other => Err(CompileError::Tier2Required {
+                feature: format!("expression {other:?}"),
+                reason: format!("unsupported MSL expression token {other:?} requires Tier-2 Metal"),
+            }),
         }
     }
 }
@@ -974,11 +1106,11 @@ pub fn parse_builtin_type(name: &str) -> Option<MslType> {
 }
 
 /// Parses an MSL source file into a typed Tier-1 `MslModule`, returning `CompileError::Tier2Required`
-/// if any unsupported Tier-2 feature is encountered.
+/// if any unsupported Tier-2 feature or syntax is encountered.
 pub fn parse_msl(source: &str, defines: &[(String, String)]) -> Result<MslModule, CompileError> {
     detect_tier2_features(source)?;
     let preprocessed = preprocess_msl(source, defines);
-    let tokens = tokenize(&preprocessed);
+    let tokens = tokenize(&preprocessed)?;
     let mut parser = Parser::new(tokens);
     parser.parse_module()
 }

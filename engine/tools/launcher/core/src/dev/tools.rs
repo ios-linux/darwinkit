@@ -136,22 +136,33 @@ pub const TOOLS: &[Tool] = &[
 ];
 
 #[cfg(windows)]
+fn metalc_mode_windows() -> &'static str {
+    if let Some(m) = super::var("DARWINKIT_METALC_MODE") {
+        match m.trim().to_ascii_lowercase().as_str() {
+            "darling" | "off" | "disabled" | "0" => return "darling",
+            "tier1" | "strict" | "only" => return "tier1",
+            "auto" | "1" | "on" => return "auto",
+            _ => {}
+        }
+    }
+    if let Some(t) = super::var("DARWINKIT_METALC") {
+        if matches!(t.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off") {
+            return "darling";
+        }
+    }
+    "auto"
+}
+
+#[cfg(windows)]
 fn find_metalc_windows() -> Option<PathBuf> {
     if let Some(p) = super::var("DARWINKIT_METALC") {
         let lower = p.to_ascii_lowercase();
-        if matches!(lower.as_str(), "0" | "false" | "no" | "off") {
-            return None;
+        if !matches!(lower.as_str(), "0" | "1" | "true" | "false" | "yes" | "no" | "off" | "on") {
+            let pb = PathBuf::from(&p);
+            if pb.is_file() {
+                return Some(pb);
+            }
         }
-        let pb = PathBuf::from(&p);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    if super::var("DARWINKIT_METALC_MODE")
-        .map(|s| s.to_ascii_lowercase())
-        .is_some_and(|m| matches!(m.as_str(), "darling" | "off" | "disabled" | "0"))
-    {
-        return None;
     }
     if let Ok(exe) = crate::canonical_current_exe() {
         if let Some(dir) = exe.parent() {
@@ -171,17 +182,36 @@ fn find_metalc_windows() -> Option<PathBuf> {
 #[cfg(windows)]
 fn run_metal_tool_windows(tool: &str, argv: Vec<OsString>) -> Result<i32> {
     let args = strings(argv);
-    if let Some(bin) = find_metalc_windows() {
-        let status = std::process::Command::new(&bin)
-            .arg(tool)
-            .args(&args)
-            .status()
-            .with_context(|| format!("running darwinkit-metalc ({})", bin.display()))?;
-        let code = status.code().unwrap_or(1);
-        if code != 42 {
-            return Ok(code);
+    let mode = metalc_mode_windows();
+    if mode != "darling" {
+        match find_metalc_windows() {
+            Some(bin) => {
+                let status = std::process::Command::new(&bin)
+                    .arg(tool)
+                    .args(&args)
+                    .status()
+                    .with_context(|| format!("running darwinkit-metalc ({})", bin.display()))?;
+                let code = status.code().unwrap_or(1);
+                if code == 42 {
+                    if mode == "tier1" {
+                        anyhow::bail!(
+                            "shader requires Tier-2 Metal features under DARWINKIT_METALC_MODE=tier1"
+                        );
+                    }
+                    eprintln!(
+                        "metal: Tier-1 darwinkit-metalc requested Tier-2 fallback; delegating to guest {tool}"
+                    );
+                } else {
+                    return Ok(code);
+                }
+            }
+            None if mode == "tier1" => {
+                anyhow::bail!(
+                    "DARWINKIT_METALC_MODE=tier1 requested, but darwinkit-metalc.exe was not found"
+                );
+            }
+            None => {}
         }
-        eprintln!("metal: Tier-1 darwinkit-metalc requested Tier-2 fallback; delegating to guest {tool}");
     }
     crate::sim_backend::run_guest_tool(tool, &args)
 }

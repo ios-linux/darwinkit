@@ -193,6 +193,15 @@ fn run_compile(args: &[String]) -> i32 {
                 );
                 return EXIT_TIER2_FALLBACK;
             }
+            Err(CompileError::ParseError(msg)) => {
+                // Any MSL construct outside Tier-1's grammar delegates to Tier-2 Apple `metal`
+                // (exit 42) so Auto mode either compiles valid MSL or surfaces Apple's exact error.
+                eprintln!(
+                    "darwinkit-metalc: {} unsupported by Tier-1 parser ({msg}); falling back to Tier-2",
+                    input.display()
+                );
+                return EXIT_TIER2_FALLBACK;
+            }
             Err(err) => {
                 eprintln!("darwinkit-metalc: {}: {err}", input.display());
                 return 1;

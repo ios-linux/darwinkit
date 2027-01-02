@@ -1,8 +1,9 @@
 //! Thread-safe on-disk content-addressable store (CAS), Action Cache (AC), sccache WebDAV store,
 //! and Gradle Remote Build Cache store with deterministic LRU eviction and SHA-256 verification.
 
-use crate::sha256::sha256_hex;
+use crate::sha256::{sha256_hex, Sha256Hasher};
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -174,16 +175,61 @@ impl CacheStore {
     /// Stores `data` under `(ns, raw_key)`, enforcing SHA-256 verification for `Namespace::Cas`
     /// and running deterministic LRU eviction to keep total bytes `<= max_bytes`.
     pub fn put(&self, ns: Namespace, raw_key: &str, data: &[u8]) -> Result<(), StoreError> {
+        let mut cursor = std::io::Cursor::new(data);
+        self.put_from_reader(ns, raw_key, &mut cursor, self.max_bytes)
+            .map(|_| ())
+    }
+
+    /// Streams an object from `reader` directly into a temporary file using a fixed 64 KiB buffer
+    /// (constant memory regardless of object size), computing SHA-256 incrementally for
+    /// `Namespace::Cas`, enforcing `object_limit.min(self.max_bytes)` while reading, and
+    /// atomically moving the finalized file into place.
+    pub fn put_from_reader<R: Read>(
+        &self,
+        ns: Namespace,
+        raw_key: &str,
+        reader: &mut R,
+        object_limit: u64,
+    ) -> Result<u64, StoreError> {
         let (key, dst) = self.resolve_key_path(ns, raw_key)?;
-        let size = data.len() as u64;
-        if size > self.max_bytes {
-            return Err(StoreError::TooLarge {
-                size,
-                limit: self.max_bytes,
-            });
+        let effective_limit = object_limit.min(self.max_bytes);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| StoreError::Io(e.to_string()))?;
         }
-        if ns == Namespace::Cas {
-            let actual = sha256_hex(data);
+        let seq = self.tmp_seq.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".tmp.{}.{seq}", std::process::id());
+        let tmp = dst.with_file_name(tmp_name);
+        let mut guard = TempFileGuard::new(tmp.clone());
+
+        let mut file = std::fs::File::create(&tmp).map_err(|e| StoreError::Io(e.to_string()))?;
+        let mut hasher = (ns == Namespace::Cas).then(Sha256Hasher::new);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(StoreError::Io(e.to_string())),
+            };
+            total = total.saturating_add(n as u64);
+            if total > effective_limit {
+                return Err(StoreError::TooLarge {
+                    size: total,
+                    limit: effective_limit,
+                });
+            }
+            file.write_all(&buf[..n])
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+            if let Some(h) = hasher.as_mut() {
+                h.update(&buf[..n]);
+            }
+        }
+        file.flush().map_err(|e| StoreError::Io(e.to_string()))?;
+        drop(file);
+
+        if let Some(h) = hasher {
+            let actual = h.finalize_hex();
             if actual != key {
                 return Err(StoreError::DigestMismatch {
                     expected: key,
@@ -191,28 +237,9 @@ impl CacheStore {
                 });
             }
         }
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| StoreError::Io(e.to_string()))?;
-        }
-        let seq = self.tmp_seq.fetch_add(1, Ordering::Relaxed);
-        let tmp_name = format!(
-            ".tmp.{}.{seq}",
-            std::process::id()
-        );
-        let tmp = dst.with_file_name(tmp_name);
-        std::fs::write(&tmp, data).map_err(|e| StoreError::Io(e.to_string()))?;
-        if let Err(err) = std::fs::rename(&tmp, &dst) {
-            let _ = std::fs::remove_file(&tmp);
-            // Windows rename fails if destination already exists; remove destination and retry once.
-            #[cfg(windows)]
-            {
-                let _ = err;
-                let _ = std::fs::remove_file(&dst);
-                std::fs::write(&dst, data).map_err(|e2| StoreError::Io(e2.to_string()))?;
-            }
-            #[cfg(not(windows))]
-            return Err(StoreError::Io(err.to_string()));
-        }
+
+        replace_file_atomic(&tmp, &dst)?;
+        guard.defuse();
 
         let mut g = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         g.access_clock += 1;
@@ -221,16 +248,16 @@ impl CacheStore {
             (ns, key),
             IndexEntry {
                 path: dst,
-                size,
+                size: total,
                 last_access: clock,
             },
         ) {
             g.bytes_used = g.bytes_used.saturating_sub(prev.size);
         }
-        g.bytes_used = g.bytes_used.saturating_add(size);
+        g.bytes_used = g.bytes_used.saturating_add(total);
         g.puts += 1;
         evict_locked(&mut g, self.max_bytes);
-        Ok(())
+        Ok(total)
     }
 
     /// Reads an object from `(ns, raw_key)`, updating its LRU timestamp on hit.
@@ -326,6 +353,49 @@ impl CacheStore {
         let mut g = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         evict_locked(&mut g, self.max_bytes);
         Ok(())
+    }
+}
+
+struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn defuse(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Atomically moves `tmp` into `dst`. On Windows, if `rename` fails because `dst` already exists,
+/// removes `dst` and retries `rename(tmp, dst)` (never deleting `tmp` early or doing a non-atomic
+/// direct write).
+fn replace_file_atomic(tmp: &Path, dst: &Path) -> Result<(), StoreError> {
+    match std::fs::rename(tmp, dst) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            #[cfg(windows)]
+            {
+                let _ = err;
+                let _ = std::fs::remove_file(dst);
+                std::fs::rename(tmp, dst).map_err(|e2| StoreError::Io(e2.to_string()))
+            }
+            #[cfg(not(windows))]
+            {
+                Err(StoreError::Io(err.to_string()))
+            }
+        }
     }
 }
 

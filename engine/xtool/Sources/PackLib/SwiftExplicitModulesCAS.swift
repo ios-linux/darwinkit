@@ -301,10 +301,11 @@ public enum SwiftExplicitModulesCAS {
         if uploadFlag == "1" || uploadFlag == "true" || uploadFlag == "yes" {
             return nil
         }
-        let casURL = URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+        let casURL = canonicalizeWithExistingAncestor(URL(fileURLWithPath: trimmed, isDirectory: true))
         let normCAS = normalizeMapPath(casURL.nativeFileSystemPath)
-        if let projectRoot {
-            let normProject = normalizeMapPath(projectRoot.standardizedFileURL.nativeFileSystemPath)
+        let resolvedProjectRoot = projectRoot.map { canonicalizeWithExistingAncestor($0) }
+        if let resolvedProjectRoot {
+            let normProject = normalizeMapPath(resolvedProjectRoot.nativeFileSystemPath)
             #if os(Windows)
             let casCmp = normCAS.lowercased()
             let projCmp = normProject.lowercased()
@@ -319,18 +320,52 @@ public enum SwiftExplicitModulesCAS {
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: casURL, withIntermediateDirectories: true)
-            let gitignoreURL = casURL.appendingPathComponent(".gitignore")
+            let finalCAS = casURL.resolvingSymlinksInPath().standardizedFileURL
+            if let resolvedProjectRoot {
+                let finalNormCAS = normalizeMapPath(finalCAS.nativeFileSystemPath)
+                let normProject = normalizeMapPath(resolvedProjectRoot.nativeFileSystemPath)
+                #if os(Windows)
+                let casCmp = finalNormCAS.lowercased()
+                let projCmp = normProject.lowercased()
+                #else
+                let casCmp = finalNormCAS
+                let projCmp = normProject
+                #endif
+                if !projCmp.isEmpty && (casCmp == projCmp || casCmp.hasPrefix(projCmp + "/")) {
+                    return nil
+                }
+            }
+            let gitignoreURL = finalCAS.appendingPathComponent(".gitignore")
             if !fm.fileExists(atPath: gitignoreURL.nativeFileSystemPath) {
                 try Data("*\n".utf8).write(to: gitignoreURL, options: .atomic)
             }
-            let markerURL = casURL.appendingPathComponent(".darwinkit-private-cas")
+            let markerURL = finalCAS.appendingPathComponent(".darwinkit-private-cas")
             if !fm.fileExists(atPath: markerURL.nativeFileSystemPath) {
                 try Data("private-local-only=1\n".utf8).write(to: markerURL, options: .atomic)
             }
+            return finalCAS.nativeFileSystemPath
         } catch {
             return nil
         }
-        return casURL.nativeFileSystemPath
+    }
+
+    private static func canonicalizeWithExistingAncestor(_ url: URL) -> URL {
+        let fm = FileManager.default
+        var current = url.standardizedFileURL
+        var tail: [String] = []
+        while !fm.fileExists(atPath: current.nativeFileSystemPath) {
+            let parent = current.deletingLastPathComponent()
+            if parent.nativeFileSystemPath == current.nativeFileSystemPath {
+                break
+            }
+            tail.append(current.lastPathComponent)
+            current = parent
+        }
+        var resolved = current.resolvingSymlinksInPath().standardizedFileURL
+        for component in tail.reversed() {
+            resolved.appendPathComponent(component)
+        }
+        return resolved.standardizedFileURL
     }
 
     /// Computes explicit-module, scanner-prefix-map, and private CAS flags for either direct `swiftc`
@@ -350,7 +385,7 @@ public enum SwiftExplicitModulesCAS {
         var rawFlags: [String] = ["-explicit-module-build"]
         if capabilities.scannerPrefixMapPaths {
             for mapping in paths.mappings() {
-                rawFlags += ["-scanner-prefix-map-paths", "\(mapping.real)=\(mapping.virtual)"]
+                rawFlags += ["-scanner-prefix-map-paths", mapping.real, mapping.virtual]
             }
         }
         if let requestedCAS = config.casDirectory,

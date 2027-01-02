@@ -1,8 +1,8 @@
 //! Zero-Darling Tier-1 Metal Shader Compiler (`darwinkit-metalc`).
 //!
 //! Compiles standard Metal Shading Language (`.metal`) vertex, fragment, and compute shaders
-//! directly to SPIR-V 1.3 and packs them inside spec-valid Apple `MTLB` containers with
-//! `FUNC`/`NAME`/`TYPE`/`HASH`/`OFFT`/`VERS`/`MDSZ`/`ENDT` tags and `DKSV` SPIR-V payloads.
+//! directly to validated SPIR-V 1.3 and packs them inside spec-valid Apple `MTLB` containers with
+//! `NAME`/`TYPE`/`HASH`/`OFFT`/`VERS`/`MDSZ`/`ENDT` tags and `DKSV` SPIR-V payloads (Seam A).
 
 pub mod msl;
 pub mod mtlb;
@@ -118,12 +118,24 @@ mod tests {
         }
     "#;
 
+    fn extract_instructions(spirv: &[u8]) -> Vec<(u16, Vec<u32>)> {
+        let words = spirv::validate_spirv_bytes(spirv).expect("valid SPIR-V");
+        let mut out = Vec::new();
+        let mut i = 5;
+        while i < words.len() {
+            let count = (words[i] >> 16) as usize;
+            let op = (words[i] & 0xffff) as u16;
+            out.push((op, words[i + 1..i + count].to_vec()));
+            i += count;
+        }
+        out
+    }
+
     #[test]
     fn seam_a_exact_mtlb_tags_and_dksv_envelope_round_trip() {
         let bytes = compile_msl_to_mtlb(SAMPLE_COMPUTE_MSL, &[], &MtlbOptions::default())
             .expect("Tier-1 compute shader compiles");
 
-        // Verify raw MTLB header magic and layout.
         assert!(bytes.len() > MTLB_HEADER_SIZE);
         assert_eq!(&bytes[0..4], &MTLB_MAGIC);
         assert_eq!(u16::from_le_bytes(bytes[6..8].try_into().unwrap()), 2);
@@ -132,16 +144,14 @@ mod tests {
         let parsed = parse_mtlb(&bytes).expect("round-trip MTLB parse succeeds");
         assert_eq!(parsed.functions.len(), 1);
         let f = &parsed.functions[0];
-        assert_eq!(f.func_index, Some(0));
         assert_eq!(f.name, "vadd");
         assert_eq!(f.stage, ShaderStage::Compute);
-        // Verify exact required Apple MTLB function-list tags are present in order.
+        // Exact Apple MTLB function-list tag order aligned with M7's parser.
         assert_eq!(
             f.raw_tags,
-            vec![*b"FUNC", *b"NAME", *b"TYPE", *b"HASH", *b"OFFT", *b"VERS", *b"MDSZ", *b"ENDT"]
+            vec![*b"NAME", *b"TYPE", *b"HASH", *b"OFFT", *b"VERS", *b"MDSZ", *b"ENDT"]
         );
 
-        // Verify exact Seam A DKSV envelope byte layout at bitcode_offset + OFFT.bitcode.
         let env_start = (parsed.bitcode_offset + f.bitcode_offset) as usize;
         let env_end = env_start + f.payload_size as usize;
         let env = &bytes[env_start..env_end];
@@ -158,11 +168,85 @@ mod tests {
         assert_eq!(&spirv[0..4], &SPIRV_MAGIC_LE);
         assert_eq!(20 + entry_len + spirv_len, env.len());
 
-        // Validate SPIR-V word framing independently.
         let words = spirv::validate_spirv_bytes(spirv).expect("SPIR-V binary structurally valid");
         assert_eq!(words[0], 0x0723_0203);
         assert_eq!(f.dksv.entry_name, "vadd");
         assert_eq!(f.dksv.spirv_bytes, spirv);
+    }
+
+    #[test]
+    fn spirv_spec_fragcoord_bool_consts_std140_alignment_signed_ops_and_vector_extract() {
+        // 1. Fragment [[position]] MUST be BuiltIn FragCoord (15), NEVER BuiltIn Position (0).
+        let render = compile_msl_to_functions(SAMPLE_RENDER_MSL, &[]).unwrap();
+        let frag_insns = extract_instructions(&render[1].spirv_bytes);
+        let frag_builtins: Vec<u32> = frag_insns
+            .iter()
+            .filter(|(op, ops)| *op == 71 && ops.len() >= 3 && ops[1] == 11)
+            .map(|(_, ops)| ops[2])
+            .collect();
+        assert!(frag_builtins.contains(&15), "Fragment must use BuiltIn FragCoord (15): {frag_builtins:?}");
+        assert!(!frag_builtins.contains(&0), "Fragment must NOT use BuiltIn Position (0): {frag_builtins:?}");
+        // Fragment sample emits OpImageSampleImplicitLod (87).
+        assert!(frag_insns.iter().any(|(op, _)| *op == 87));
+
+        // 2. OpConstantTrue (41) / OpConstantFalse (42) + std140 aligned struct offsets (0, 8, 16)
+        //    + signed OpSLessThan (177) & OpSDiv (135) + OpLogicalNot (168) + vector type cast.
+        let msl = r#"
+            #include <metal_stdlib>
+            using namespace metal;
+            struct AlignedUniforms {
+                float a;
+                float2 b;
+                float4 c;
+            };
+            kernel void math_spec(device const int* inp [[buffer(0)]],
+                                  device int* outp [[buffer(1)]],
+                                  constant AlignedUniforms& u [[buffer(2)]],
+                                  texture2d<float> tex [[texture(0)]],
+                                  sampler smp [[sampler(0)]],
+                                  uint2 g [[thread_position_in_grid]]) {
+                bool flag = true;
+                bool off = false;
+                bool inv = !flag;
+                int x = inp[g.x];
+                if (x < 0) {
+                    outp[g.x] = x / -2;
+                }
+                if (inv) {
+                    float2 uv = float2(g);
+                    float4 s = tex.sample(smp, uv, level(0.0));
+                    float unused_f = u.a + u.b.x + u.c.w + s.x;
+                }
+                if (off) {
+                    outp[g.x] = -x;
+                }
+            }
+        "#;
+        let funcs = compile_msl_to_functions(msl, &[]).expect("spec test shader compiles");
+        let insns = extract_instructions(&funcs[0].spirv_bytes);
+        // OpConstantTrue (41) & OpConstantFalse (42) emitted for bools, OpLogicalNot (168) for `!flag`, OpSNegate (126) for `-x`.
+        assert!(insns.iter().any(|(op, _)| *op == 41), "missing OpConstantTrue (41)");
+        assert!(insns.iter().any(|(op, _)| *op == 42), "missing OpConstantFalse (42)");
+        assert!(insns.iter().any(|(op, _)| *op == 168), "missing OpLogicalNot (168)");
+        assert!(insns.iter().any(|(op, _)| *op == 126), "missing OpSNegate (126)");
+        // Signed comparison OpSLessThan (177) and signed division OpSDiv (135).
+        assert!(insns.iter().any(|(op, _)| *op == 177), "missing OpSLessThan (177)");
+        assert!(insns.iter().any(|(op, _)| *op == 135), "missing OpSDiv (135)");
+        // Compute shader texture.sample emits OpImageSampleExplicitLod (88), NEVER ImplicitLod (87).
+        assert!(insns.iter().any(|(op, _)| *op == 88), "missing OpImageSampleExplicitLod (88)");
+        assert!(!insns.iter().any(|(op, _)| *op == 87), "compute shader must not emit ImplicitLod (87)");
+        // Member offsets for `float a; float2 b; float4 c;` MUST be aligned: 0, 8, 16!
+        let mut offsets: Vec<(u32, u32)> = insns
+            .iter()
+            .filter(|(op, ops)| *op == 72 && ops.len() >= 4 && ops[2] == 35)
+            .map(|(_, ops)| (ops[1], ops[3]))
+            .collect();
+        // Filter to the 3-member AlignedUniforms struct offsets (0, 8, 16).
+        offsets.retain(|(m, off)| (*m == 1 && *off == 8) || (*m == 2 && *off == 16));
+        assert!(offsets.contains(&(1, 8)), "float2 after float must align to offset 8: {offsets:?}");
+        assert!(offsets.contains(&(2, 16)), "float4 after float2 must align to offset 16: {offsets:?}");
+        // float2(uint2) emits OpConvertUToF (112) after extracting UInt component.
+        assert!(insns.iter().any(|(op, _)| *op == 112), "missing OpConvertUToF (112)");
     }
 
     #[test]
@@ -188,32 +272,84 @@ mod tests {
         assert_eq!(parsed.functions[1].stage, ShaderStage::Fragment);
         assert_eq!(parsed.functions[2].name, "vadd");
         assert_eq!(parsed.functions[2].stage, ShaderStage::Compute);
-        for (idx, func) in parsed.functions.iter().enumerate() {
-            assert_eq!(func.func_index, Some(idx as u32));
+        for func in &parsed.functions {
             assert_eq!(&func.dksv.spirv_bytes[0..4], &SPIRV_MAGIC_LE);
             spirv::validate_spirv_bytes(&func.dksv.spirv_bytes).unwrap();
         }
     }
 
     #[test]
-    fn tier2_features_trigger_clean_fallback_error() {
-        let fconst_msl = r#"
-            #include <metal_stdlib>
+    fn unsupported_tier2_features_never_miscompile_and_return_tier2_fallback() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "function_constant",
+                "using namespace metal; constant float fc [[function_constant(0)]]; kernel void k(device float* y [[buffer(0)]], uint i [[thread_position_in_grid]]) { y[i] = fc; }",
+            ),
+            (
+                "for_loop",
+                "using namespace metal; kernel void k(device float* y [[buffer(0)]], uint i [[thread_position_in_grid]]) { for (uint j = 0; j < 4; j = j + 1) { y[i] = 1.0; } }",
+            ),
+            (
+                "ternary",
+                "using namespace metal; kernel void k(device float* y [[buffer(0)]], uint i [[thread_position_in_grid]]) { y[i] = (i < 4) ? 1.0 : 0.0; }",
+            ),
+            (
+                "float4x4",
+                "using namespace metal; struct M { float4x4 mvp; }; kernel void k(constant M& m [[buffer(0)]]) {}",
+            ),
+            (
+                "builtin_sin",
+                "using namespace metal; kernel void k(device float* y [[buffer(0)]], uint i [[thread_position_in_grid]]) { y[i] = sin(y[i]); }",
+            ),
+            (
+                "tex_read",
+                "using namespace metal; kernel void k(texture2d<float> t [[texture(0)]], device float4* o [[buffer(0)]], uint2 g [[thread_position_in_grid]]) { o[g.x] = t.read(g); }",
+            ),
+            (
+                "bang_on_int",
+                "using namespace metal; kernel void k(device int* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { if (!a[i]) { a[i] = 1; } }",
+            ),
+            (
+                "device_struct_buffer",
+                "using namespace metal; struct P { float x; }; kernel void k(device P* a [[buffer(0)]], uint i [[thread_position_in_grid]]) {}",
+            ),
+            (
+                "hex_literal",
+                "using namespace metal; kernel void k(device uint* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] = 0xFF; }",
+            ),
+            (
+                "scientific_literal",
+                "using namespace metal; kernel void k(device float* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] = 1e-5f; }",
+            ),
+            (
+                "invalid_swizzle",
+                "using namespace metal; kernel void k(device float2* a [[buffer(0)]], device float* b [[buffer(1)]], uint i [[thread_position_in_grid]]) { b[i] = a[i].z; }",
+            ),
+            (
+                "float_bitwise",
+                "using namespace metal; kernel void k(device float* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] = a[i] & 1.0; }",
+            ),
+        ];
+        for (name, src) in cases {
+            let err = compile_msl_to_mtlb(src, &[], &MtlbOptions::default()).unwrap_err();
+            assert!(
+                matches!(err, CompileError::Tier2Required { .. }),
+                "case '{name}' expected Tier2Required (exit 42), got {err:?}"
+            );
+        }
+
+        // Identifiers containing `mesh` or `object` as variable names (NOT stage qualifiers) MUST NOT falsely trigger Tier-2!
+        let var_named_mesh = r#"
+            // UTF-8 comment: café 🚀
             using namespace metal;
-            constant float fc_scale [[function_constant(0)]];
-            kernel void fconst(device float* y [[buffer(0)]], uint i [[thread_position_in_grid]]) {
-                y[i] = fc_scale;
+            kernel void k(device const float* mesh_buf [[buffer(0)]],
+                          device float* object_out [[buffer(1)]],
+                          uint i [[thread_position_in_grid]]) {
+                float object = mesh_buf[i];
+                object_out[i] = object + 1.0;
             }
         "#;
-        let err = compile_msl_to_mtlb(fconst_msl, &[], &MtlbOptions::default()).unwrap_err();
-        assert!(matches!(err, CompileError::Tier2Required { .. }), "{err}");
-
-        let ray_msl = r#"
-            using namespace metal;
-            kernel void rt(raytracing::acceleration_structure<> a [[buffer(0)]]) {}
-        "#;
-        let err2 = compile_msl_to_mtlb(ray_msl, &[], &MtlbOptions::default()).unwrap_err();
-        assert!(matches!(err2, CompileError::Tier2Required { .. }), "{err2}");
+        assert!(compile_msl_to_mtlb(var_named_mesh, &[], &MtlbOptions::default()).is_ok());
     }
 
     #[test]

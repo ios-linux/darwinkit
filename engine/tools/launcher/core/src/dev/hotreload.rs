@@ -196,21 +196,28 @@ fn strip_comments_and_strings(src: &str) -> String {
             }
         } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                if bytes[i] == b'\n' {
-                    out.push('\n');
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    if bytes[i] == b'\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
                 }
-                i += 1;
-            }
-            if i + 1 < bytes.len() {
-                i += 2;
             }
         } else if bytes[i] == b'"' {
             out.push('"');
             i += 1;
             while i < bytes.len() {
                 if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
+                    let next_ch = src[i + 1..].chars().next().unwrap_or(' ');
+                    i += 1 + next_ch.len_utf8();
                     continue;
                 }
                 if bytes[i] == b'"' {
@@ -220,12 +227,16 @@ fn strip_comments_and_strings(src: &str) -> String {
                 }
                 if bytes[i] == b'\n' {
                     out.push('\n');
+                    i += 1;
+                } else {
+                    let ch = src[i..].chars().next().unwrap();
+                    i += ch.len_utf8();
                 }
-                i += 1;
             }
         } else {
-            out.push(bytes[i] as char);
-            i += 1;
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
         }
     }
     out
@@ -469,12 +480,640 @@ pub struct PatchTargetConfig {
 pub struct PatchPlan {
     pub sequence: u32,
     pub source_file: PathBuf,
+    pub generated_patch_source: Option<PathBuf>,
     pub output_dylib: PathBuf,
     pub program: PathBuf,
     pub args: Vec<String>,
 }
 
+/// Generates a genuine Swift `@_dynamicReplacement(for: ...)` patch source file from `edited_src`
+/// so `swiftc` emits real `__swift5_replace` metadata that the Swift runtime activates on `dlopen`.
+///
+/// Fails cleanly with an error (triggering full rebuild) when no dynamically replaceable functions
+/// or computed properties exist in the edited file.
+pub fn generate_swift_replacement_source(
+    module_name: &str,
+    source_file_name: &str,
+    edited_src: &str,
+    sequence: u32,
+) -> Result<String> {
+    let mut imports: Vec<String> = Vec::new();
+    let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    let mut rep_counter: usize = 0;
+
+    // Collect top-level imports and walk declarations with comment/string-aware brace tracking.
+    let bytes = edited_src.as_bytes();
+    let mut line_starts = vec![0usize];
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            line_starts.push(idx + 1);
+        }
+    }
+
+    let mut brace_depth: i32 = 0;
+    let mut type_stack: Vec<(String, String, i32)> = Vec::new();
+    let mut pending_attrs: Vec<String> = Vec::new();
+    let mut line_idx = 0usize;
+
+    while line_idx < line_starts.len() {
+        let start_byte = line_starts[line_idx];
+        let end_byte = if line_idx + 1 < line_starts.len() {
+            line_starts[line_idx + 1]
+        } else {
+            edited_src.len()
+        };
+        let raw_line = &edited_src[start_byte..end_byte];
+        let stripped_line = strip_comments_and_strings(raw_line);
+        let trimmed = stripped_line.trim();
+
+        if trimmed.is_empty() {
+            line_idx += 1;
+            continue;
+        }
+
+        // Preserve top-level import lines (excluding duplicate import of the patched module itself).
+        if brace_depth == 0
+            && (trimmed.starts_with("import ")
+                || trimmed.starts_with("@_exported import ")
+                || trimmed.starts_with("@testable import "))
+        {
+            let clean_imp = raw_line.trim();
+            let imp_mod = clean_imp.split_whitespace().last().unwrap_or("");
+            if imp_mod != module_name && !imports.iter().any(|existing| existing == clean_imp) {
+                imports.push(clean_imp.to_string());
+            }
+            pending_attrs.clear();
+            line_idx += 1;
+            continue;
+        }
+
+        // Standalone attribute line preceding a declaration (e.g. `@ViewBuilder`, `@MainActor`).
+        if trimmed.starts_with('@') && !trimmed.contains('{') && !trimmed.contains(' ') {
+            if is_replaceable_attr(trimmed) {
+                pending_attrs.push(raw_line.trim().to_string());
+            }
+            line_idx += 1;
+            continue;
+        }
+
+        // Detect enclosing type or extension declaration.
+        if let Some((kind, name, _)) = parse_swift_type_header_or_extension(trimmed) {
+            pending_attrs.clear();
+            let full_name = if let Some((parent, _, _)) = type_stack.last() {
+                format!("{parent}.{name}")
+            } else {
+                name
+            };
+            let (opens, closes) = count_braces_in_code(trimmed);
+            if opens > closes {
+                type_stack.push((full_name, kind, brace_depth + 1));
+            }
+            brace_depth += opens - closes;
+            while type_stack.last().is_some_and(|(_, _, d)| brace_depth < *d) {
+                type_stack.pop();
+            }
+            line_idx += 1;
+            continue;
+        }
+
+        // Candidate dynamically replaceable declaration at top level or direct member of a concrete type.
+        let enclosing = match type_stack.last() {
+            None if brace_depth == 0 => Some(None),
+            Some((tname, tkind, tdepth))
+                if brace_depth == *tdepth && tkind != "protocol" =>
+            {
+                Some(Some(tname.clone()))
+            }
+            _ => None,
+        };
+
+        if let Some(target_type) = enclosing {
+            if let Some(decl_kind) = classify_replaceable_swift_decl(trimmed) {
+                if let Some((block_end, next_line_idx)) =
+                    find_matching_brace_block(edited_src, start_byte, &line_starts, line_idx)
+                {
+                    let block_src = edited_src[start_byte..block_end].trim();
+                    if let Some(emitted) = rewrite_swift_decl_to_replacement(
+                        block_src,
+                        &pending_attrs,
+                        decl_kind,
+                        sequence,
+                        rep_counter,
+                    ) {
+                        rep_counter += 1;
+                        if let Some((_, members)) =
+                            groups.iter_mut().find(|(owner, _)| *owner == target_type)
+                        {
+                            members.push(emitted);
+                        } else {
+                            groups.push((target_type, vec![emitted]));
+                        }
+                    }
+                    pending_attrs.clear();
+                    line_idx = next_line_idx;
+                    continue;
+                }
+            }
+        }
+
+        pending_attrs.clear();
+        let (opens, closes) = count_braces_in_code(trimmed);
+        brace_depth += opens - closes;
+        while type_stack.last().is_some_and(|(_, _, d)| brace_depth < *d) {
+            type_stack.pop();
+        }
+        line_idx += 1;
+    }
+
+    if rep_counter == 0 {
+        bail!(
+            "no dynamically replaceable Swift functions or computed properties found in '{source_file_name}'; full rebuild required"
+        );
+    }
+
+    let mut out = String::new();
+    out.push_str(&format!(
+        "// Generated by DarwinKit Hot-Reload (patch {sequence} for {source_file_name})\n"
+    ));
+    for imp in &imports {
+        out.push_str(imp);
+        out.push('\n');
+    }
+    let escaped_file = source_file_name.replace('\\', "\\\\").replace('"', "\\\"");
+    out.push_str(&format!(
+        "@_private(sourceFile: \"{escaped_file}\") import {module_name}\n\n"
+    ));
+
+    for (owner, members) in groups {
+        match owner {
+            None => {
+                for m in members {
+                    out.push_str(&m);
+                    out.push_str("\n\n");
+                }
+            }
+            Some(type_name) => {
+                out.push_str(&format!("extension {type_name} {{\n"));
+                for m in members {
+                    for line in m.lines() {
+                        out.push_str("    ");
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                    out.push('\n');
+                }
+                out.push_str("}\n\n");
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplaceableDeclKind {
+    Func,
+    ComputedVar,
+}
+
+fn is_replaceable_attr(attr: &str) -> bool {
+    let base = attr.split('(').next().unwrap_or(attr);
+    !matches!(
+        base,
+        "@State"
+            | "@Binding"
+            | "@ObservedObject"
+            | "@StateObject"
+            | "@EnvironmentObject"
+            | "@Environment"
+            | "@Published"
+            | "@AppStorage"
+            | "@SceneStorage"
+            | "@FocusState"
+            | "@objc"
+            | "@nonobjc"
+            | "@IBAction"
+            | "@IBOutlet"
+            | "@_dynamicReplacement"
+    )
+}
+
+fn parse_swift_type_header_or_extension(line: &str) -> Option<(String, String, String)> {
+    if let Some(found) = parse_swift_type_header(line) {
+        return Some(found);
+    }
+    let before_brace = line.split('{').next().unwrap_or("").trim();
+    let tokens: Vec<&str> = before_brace.split_whitespace().collect();
+    for (idx, &tok) in tokens.iter().enumerate() {
+        if tok == "extension" {
+            let raw_name = tokens.get(idx + 1)?;
+            let name = raw_name
+                .split(['<', ':', '{'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !name.is_empty() {
+                return Some((
+                    "extension".to_string(),
+                    name.to_string(),
+                    normalize_ws(&tokens[idx..].join(" ")),
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn count_braces_in_code(cleaned_line: &str) -> (i32, i32) {
+    let opens = cleaned_line.chars().filter(|&c| c == '{').count() as i32;
+    let closes = cleaned_line.chars().filter(|&c| c == '}').count() as i32;
+    (opens, closes)
+}
+
+fn classify_replaceable_swift_decl(cleaned_trimmed: &str) -> Option<ReplaceableDeclKind> {
+    let words: Vec<&str> = cleaned_trimmed.split_whitespace().collect();
+    if words.contains(&"final") {
+        return None;
+    }
+    if words.contains(&"func") {
+        return Some(ReplaceableDeclKind::Func);
+    }
+    if let Some(var_pos) = words.iter().position(|&w| w == "var") {
+        let rest = words[var_pos..].join(" ");
+        let eq_idx = rest.find('=');
+        let brace_idx = rest.find('{');
+        let is_computed = match (eq_idx, brace_idx) {
+            (None, Some(_)) => true,
+            (Some(e), Some(b)) if b < e => true,
+            _ => false,
+        };
+        if is_computed {
+            return Some(ReplaceableDeclKind::ComputedVar);
+        }
+    }
+    None
+}
+
+/// Finds the matching closing `}` of a declaration starting at `start_byte` (comment/string-aware)
+/// and returns `(end_byte_exclusive, next_line_idx)`.
+fn find_matching_brace_block(
+    src: &str,
+    start_byte: usize,
+    line_starts: &[usize],
+    start_line_idx: usize,
+) -> Option<(usize, usize)> {
+    let bytes = src.as_bytes();
+    let mut i = start_byte;
+    let mut depth = 0i32;
+    let mut saw_open = false;
+
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut cdepth = 1usize;
+            while i < bytes.len() && cdepth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    cdepth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    cdepth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    let ch = src[i + 1..].chars().next().unwrap_or(' ');
+                    i += 1 + ch.len_utf8();
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                let ch = src[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if bytes[i] == b'{' {
+            depth += 1;
+            saw_open = true;
+            i += 1;
+        } else if bytes[i] == b'}' {
+            depth -= 1;
+            i += 1;
+            if saw_open && depth == 0 {
+                let end_byte = i;
+                let mut next_line = start_line_idx + 1;
+                while next_line < line_starts.len() && line_starts[next_line] < end_byte {
+                    next_line += 1;
+                }
+                return Some((end_byte, next_line));
+            }
+        } else {
+            let ch = src[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+        }
+    }
+    None
+}
+
+fn rewrite_swift_decl_to_replacement(
+    block: &str,
+    pending_attrs: &[String],
+    kind: ReplaceableDeclKind,
+    sequence: u32,
+    counter: usize,
+) -> Option<String> {
+    let kw = match kind {
+        ReplaceableDeclKind::Func => "func",
+        ReplaceableDeclKind::ComputedVar => "var",
+    };
+    let kw_pos = find_keyword_token(block, kw)?;
+    let prefix = block[..kw_pos].trim();
+    let after_kw = block[kw_pos + kw.len()..].trim_start();
+
+    // Extract preserved inline attributes and modifiers from prefix.
+    let mut attrs: Vec<String> = pending_attrs.to_vec();
+    let mut mods: Vec<String> = Vec::new();
+    for tok in split_prefix_tokens(prefix) {
+        if tok.starts_with('@') {
+            if is_replaceable_attr(&tok) && !attrs.contains(&tok) {
+                attrs.push(tok);
+            }
+        } else if matches!(
+            tok.as_str(),
+            "static" | "class" | "mutating" | "nonmutating"
+        ) {
+            mods.push(tok);
+        } else if tok == "final" {
+            return None;
+        }
+    }
+
+    let name_len = after_kw
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if name_len == 0 {
+        return None;
+    }
+    let orig_name = &after_kw[..name_len];
+    let rest = &after_kw[name_len..];
+    let replacement_ident = format!("__dk_hotreload_{sequence}_{counter}_{orig_name}");
+
+    let attr_for = match kind {
+        ReplaceableDeclKind::ComputedVar => format!("@_dynamicReplacement(for: {orig_name})"),
+        ReplaceableDeclKind::Func => {
+            let labels = extract_swift_param_labels(rest)?;
+            format!("@_dynamicReplacement(for: {orig_name}({labels}))")
+        }
+    };
+
+    let mut out = String::new();
+    for a in attrs {
+        out.push_str(&a);
+        out.push('\n');
+    }
+    out.push_str(&attr_for);
+    out.push('\n');
+    if !mods.is_empty() {
+        out.push_str(&mods.join(" "));
+        out.push(' ');
+    }
+    out.push_str(kw);
+    out.push(' ');
+    out.push_str(&replacement_ident);
+    out.push_str(rest);
+    Some(out)
+}
+
+fn find_keyword_token(s: &str, kw: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let klen = kw.len();
+    let mut i = 0;
+    while i + klen <= bytes.len() {
+        if &bytes[i..i + klen] == kw.as_bytes() {
+            let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let next_ok = i + klen == bytes.len()
+                || !(bytes[i + klen].is_ascii_alphanumeric() || bytes[i + klen] == b'_');
+            if prev_ok && next_ok {
+                return Some(i);
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+    None
+}
+
+fn split_prefix_tokens(prefix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut paren = 0i32;
+    for ch in prefix.chars() {
+        match ch {
+            '(' => {
+                paren += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                paren = (paren - 1).max(0);
+                cur.push(ch);
+            }
+            c if c.is_whitespace() && paren == 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Extracts Swift `@_dynamicReplacement(for: name(<labels>))` argument label sequence from
+/// the function signature suffix starting after the function name (e.g. `<T>(prefix p: String, _ n: Int)`
+/// -> `"prefix:_:"`, `()` -> `""`).
+fn extract_swift_param_labels(after_name: &str) -> Option<String> {
+    let mut i = 0usize;
+    let bytes = after_name.as_bytes();
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    // Skip optional generic parameter list `<...>`.
+    if i < bytes.len() && bytes[i] == b'<' {
+        let mut depth = 0i32;
+        while i < bytes.len() {
+            if bytes[i] == b'<' {
+                depth += 1;
+            } else if bytes[i] == b'>' {
+                depth -= 1;
+                if depth == 0 {
+                    i += 1;
+                    break;
+                }
+            }
+            i += 1;
+        }
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
+    if i >= bytes.len() || bytes[i] != b'(' {
+        return None;
+    }
+    i += 1;
+    let param_start = i;
+    let mut depth = 1i32;
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if depth > 0 {
+            i += 1;
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let param_list = after_name[param_start..i].trim();
+    if param_list.is_empty() {
+        return Some(String::new());
+    }
+
+    // Split top-level parameters separated by `,`.
+    let mut params = Vec::new();
+    let mut cur_start = 0usize;
+    let mut p_depth = 0i32;
+    let mut b_depth = 0i32;
+    let mut a_depth = 0i32;
+    let pbytes = param_list.as_bytes();
+    let mut j = 0;
+    while j < pbytes.len() {
+        match pbytes[j] {
+            b'(' => p_depth += 1,
+            b')' => p_depth -= 1,
+            b'[' => b_depth += 1,
+            b']' => b_depth -= 1,
+            b'<' => a_depth += 1,
+            b'>' => a_depth -= 1,
+            b'"' => {
+                j += 1;
+                while j < pbytes.len() && pbytes[j] != b'"' {
+                    if pbytes[j] == b'\\' && j + 1 < pbytes.len() {
+                        j += 2;
+                    } else {
+                        j += 1;
+                    }
+                }
+            }
+            b',' if p_depth == 0 && b_depth == 0 && a_depth == 0 => {
+                params.push(param_list[cur_start..j].trim());
+                cur_start = j + 1;
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    params.push(param_list[cur_start..].trim());
+
+    let mut labels = String::new();
+    for param in params {
+        let head = param.split(':').next()?.trim();
+        let label = head
+            .split_whitespace()
+            .find(|tok| !tok.starts_with('@'))?;
+        labels.push_str(label);
+        labels.push(':');
+    }
+    Some(labels)
+}
+
+/// Locates a prebuilt `libDKHotReload.dylib` for simulator injection.
+pub fn find_hotreload_runtime_dylib(extra_candidates: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(env_path) = std::env::var_os("DARWINKIT_HOTRELOAD_DYLIB") {
+        let p = PathBuf::from(env_path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for cand in extra_candidates {
+        if cand.is_file() {
+            return Some(cand.clone());
+        }
+    }
+    None
+}
+
+/// Stages `libDKHotReload.dylib` into `patch_dir` and returns the `SIMCTL_CHILD_*` environment
+/// variables that `simctl launch` forwards into the simulator app process.
+pub fn stage_hotreload_runtime(
+    host_dylib: &Path,
+    patch_dir: &Path,
+    port: u16,
+    guest_sock: Option<&str>,
+) -> Result<Vec<(String, String)>> {
+    std::fs::create_dir_all(patch_dir)?;
+    let staged = patch_dir.join("libDKHotReload.dylib");
+    std::fs::copy(host_dylib, &staged).with_context(|| {
+        format!(
+            "staging hot-reload runtime {} -> {}",
+            host_dylib.display(),
+            staged.display()
+        )
+    })?;
+    let mut envs = vec![
+        (
+            "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES".to_string(),
+            "/tmp/darwinkit-hotreload/libDKHotReload.dylib".to_string(),
+        ),
+        (
+            "SIMCTL_CHILD_DARWINKIT_HOTRELOAD_DIR".to_string(),
+            "/tmp/darwinkit-hotreload".to_string(),
+        ),
+    ];
+    if let Some(s) = guest_sock {
+        envs.push(("SIMCTL_CHILD_DARWINKIT_HOTRELOAD_SOCK".to_string(), s.to_string()));
+    } else {
+        envs.push((
+            "SIMCTL_CHILD_DARWINKIT_HOTRELOAD_PORT".to_string(),
+            port.to_string(),
+        ));
+    }
+    Ok(envs)
+}
+
 /// Plans a fast single-file incremental compile & link producing `patch-<N>.dylib`.
+/// For Swift files, generates a real `@_dynamicReplacement(for: ...)` patch file (`patch-<N>.swift`)
+/// inside `cfg.patch_output_dir` so `swiftc` emits `__swift5_replace` metadata.
 pub fn plan_patch_compile(
     cfg: &PatchTargetConfig,
     source_file: &Path,
@@ -491,6 +1130,28 @@ pub fn plan_patch_compile(
 
     match ext.as_str() {
         "swift" => {
+            let edited_src = std::fs::read_to_string(source_file).with_context(|| {
+                format!("reading modified Swift source {}", source_file.display())
+            })?;
+            let file_name = source_file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Patch.swift");
+            let replacement_src = generate_swift_replacement_source(
+                &cfg.module_name,
+                file_name,
+                &edited_src,
+                sequence,
+            )?;
+            std::fs::create_dir_all(&cfg.patch_output_dir)?;
+            let generated_swift = cfg.patch_output_dir.join(format!("patch-{sequence}.swift"));
+            std::fs::write(&generated_swift, &replacement_src).with_context(|| {
+                format!(
+                    "writing generated Swift dynamic replacement patch {}",
+                    generated_swift.display()
+                )
+            })?;
+
             let mut args = vec![
                 "-target".into(),
                 cfg.triple.clone(),
@@ -543,12 +1204,13 @@ pub fn plan_patch_compile(
                 ]
                 .map(String::from),
             );
-            args.push(source_file.to_string_lossy().into_owned());
+            args.push(generated_swift.to_string_lossy().into_owned());
             args.push("-o".into());
             args.push(output_dylib.to_string_lossy().into_owned());
             Ok(PatchPlan {
                 sequence,
                 source_file: source_file.to_path_buf(),
+                generated_patch_source: Some(generated_swift),
                 output_dylib,
                 program: cfg.swiftc.clone(),
                 args,
@@ -593,6 +1255,7 @@ pub fn plan_patch_compile(
             Ok(PatchPlan {
                 sequence,
                 source_file: source_file.to_path_buf(),
+                generated_patch_source: None,
                 output_dylib,
                 program: cfg.clang.clone(),
                 args,
@@ -951,6 +1614,41 @@ mod tests {
             ]
         );
 
+        let tmp_root = std::env::temp_dir().join(format!(
+            "darwinkit-hotreload-plan-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let patch_out = tmp_root.join("patches");
+        std::fs::create_dir_all(&tmp_root).unwrap();
+        let swift_file = tmp_root.join("ContentView.swift");
+        std::fs::write(
+            &swift_file,
+            r#"
+import SwiftUI
+
+struct ContentView: View {
+    @State var count: Int = 0
+    // UTF-8 comment: café 🚀
+    var body: some View {
+        Text("Café \(count)")
+    }
+    @MainActor
+    func formatTitle(prefix p: String, _ value: Int) -> String {
+        return "\(p): \(value)"
+    }
+}
+
+func helperSum(_ a: Int, b: Int) -> Int {
+    return a + b
+}
+"#,
+        )
+        .unwrap();
+
         let cfg = PatchTargetConfig {
             module_name: "DemoApp".into(),
             triple: "arm64-apple-ios17.0-simulator".into(),
@@ -964,11 +1662,21 @@ mod tests {
             header_search_paths: vec![],
             bridging_header: None,
             extra_swift_flags: vec!["-explicit-module-build".into()],
-            patch_output_dir: PathBuf::from("/tmp/dk-patches"),
+            patch_output_dir: patch_out.clone(),
         };
 
-        let swift_plan = plan_patch_compile(&cfg, Path::new("/app/ContentView.swift"), 3).unwrap();
-        assert_eq!(swift_plan.output_dylib, PathBuf::from("/tmp/dk-patches/patch-3.dylib"));
+        let swift_plan = plan_patch_compile(&cfg, &swift_file, 3).unwrap();
+        assert_eq!(swift_plan.output_dylib, patch_out.join("patch-3.dylib"));
+        let gen_swift = swift_plan.generated_patch_source.as_ref().expect("generated Swift replacement file");
+        assert_eq!(gen_swift, &patch_out.join("patch-3.swift"));
+        let gen_text = std::fs::read_to_string(gen_swift).unwrap();
+        assert!(gen_text.contains("@_private(sourceFile: \"ContentView.swift\") import DemoApp"), "{gen_text}");
+        assert!(gen_text.contains("extension ContentView {"), "{gen_text}");
+        assert!(gen_text.contains("@_dynamicReplacement(for: body)"), "{gen_text}");
+        assert!(gen_text.contains("@_dynamicReplacement(for: formatTitle(prefix:_:))"), "{gen_text}");
+        assert!(gen_text.contains("@_dynamicReplacement(for: helperSum(_:b:))"), "{gen_text}");
+        assert!(gen_text.contains("Text(\"Café \\(count)\")"), "{gen_text}");
+        assert!(swift_plan.args.contains(&gen_swift.to_string_lossy().into_owned()));
         assert!(swift_plan.args.contains(&"-emit-library".to_string()));
         assert!(swift_plan.args.contains(&"-enable-implicit-dynamic".to_string()));
         assert!(swift_plan.args.contains(&"-enable-private-imports".to_string()));
@@ -976,10 +1684,29 @@ mod tests {
         assert!(swift_plan.args.contains(&"@rpath/patch-3.dylib".to_string()));
         assert!(swift_plan.args.contains(&"-explicit-module-build".to_string()));
 
+        // A Swift file containing ONLY stored properties / init has no dynamically replaceable decls -> Err (fallback).
+        let unreplaceable = "struct Model { let id: Int\n init(id: Int) { self.id = id }\n }";
+        assert!(generate_swift_replacement_source("DemoApp", "Model.swift", unreplaceable, 1).is_err());
+
+        // Stage runtime dylib produces SIMCTL_CHILD_DYLD_INSERT_LIBRARIES + port/dir env vars.
+        let fake_dylib = tmp_root.join("libDKHotReload.dylib");
+        std::fs::write(&fake_dylib, b"fake-macho").unwrap();
+        let envs = stage_hotreload_runtime(&fake_dylib, &patch_out, 19842, None).unwrap();
+        assert!(patch_out.join("libDKHotReload.dylib").is_file());
+        assert!(envs.iter().any(|(k, v)| k == "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES" && v == "/tmp/darwinkit-hotreload/libDKHotReload.dylib"));
+        assert!(envs.iter().any(|(k, v)| k == "SIMCTL_CHILD_DARWINKIT_HOTRELOAD_PORT" && v == "19842"));
+        assert!(envs.iter().any(|(k, v)| k == "SIMCTL_CHILD_DARWINKIT_HOTRELOAD_DIR" && v == "/tmp/darwinkit-hotreload"));
+
         let objc_plan = plan_patch_compile(&cfg, Path::new("/app/Controller.m"), 4).unwrap();
-        assert_eq!(objc_plan.output_dylib, PathBuf::from("/tmp/dk-patches/patch-4.dylib"));
+        assert_eq!(objc_plan.output_dylib, patch_out.join("patch-4.dylib"));
         assert!(objc_plan.args.contains(&"-dynamiclib".to_string()));
         assert!(objc_plan.args.contains(&"@rpath/patch-4.dylib".to_string()));
+
+        // UTF-8 preservation test for strip_comments_and_strings.
+        let stripped = strip_comments_and_strings("struct Café { /* 日本語 */ let msg = \"🚀\" }");
+        assert!(stripped.contains("struct Café"), "{stripped}");
+
+        let _ = std::fs::remove_dir_all(&tmp_root);
     }
 
     #[test]
