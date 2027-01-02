@@ -1,6 +1,6 @@
 // Exercise host/iosurfaced/broker_plane.h over a real AF_UNIX socketpair with SCM_RIGHTS.
-// Build: clang -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
-//          -I host/metalhostd tests/iosurfaced/broker_plane.c -lpthread -o broker_plane_test
+// Build: cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined
+//        -I engine/host/metalhostd engine/tests/iosurfaced/broker_plane.c -lpthread -o broker_plane_test
 #define _DARWIN_C_SOURCE
 #define _GNU_SOURCE
 #include <assert.h>
