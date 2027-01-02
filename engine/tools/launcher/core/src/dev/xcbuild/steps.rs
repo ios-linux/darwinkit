@@ -55,6 +55,12 @@ pub enum Step {
         objs: Vec<String>,
         out: String,
     },
+    /// Tier-1 (`darwinkit-metalc`) / Tier-2 (`x86sim tool metal`) Metal shader compilation
+    Metal {
+        sources: Vec<String>,
+        out: String,
+        sdk: String,
+    },
     Link {
         clang: String,
         flags: Vec<String>,
@@ -323,6 +329,15 @@ pub fn run(file: &Path) -> Result<i32> {
             let rsp_body = objs.iter().map(|o| path::quote(o)).collect::<Vec<_>>().join("\n");
             std::fs::write(&rsp, rsp_body)?;
             return run_cmd(Command::new(&ar).args(["crs", "--format=darwin", &out, &format!("@{rsp}")]));
+        }
+        Step::Metal { sources, out, sdk } => {
+            mkdirs(path::dirname(&out))?;
+            let me = crate::dev::tools::exe();
+            let mut cmd = Command::new(&me);
+            cmd.args(["tool", "metal", "-sdk", &sdk]);
+            cmd.args(&sources);
+            cmd.args(["-o", &out]);
+            return run_cmd(&mut cmd);
         }
         Step::Link { clang, flags, objs, libs, out, filelist } => {
             mkdirs(path::dirname(&out))?;

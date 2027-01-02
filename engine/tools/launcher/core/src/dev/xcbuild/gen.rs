@@ -472,8 +472,31 @@ impl Gen {
                         self.lines.push(format!("  desc = {tname}/{}", path::basename(p)));
                         objs.push(obj);
                     }
+                    let metal: Vec<String> = files.iter().map(|f| f.0.clone()).filter(|p| p.ends_with(".metal")).collect();
+                    let mut stamp_deps = objs.clone();
+                    if !metal.is_empty() {
+                        let res_dir = g("UNLOCALIZED_RESOURCES_FOLDER_PATH");
+                        if !res_dir.is_empty() {
+                            let mlib = path::join(&path::join(&tbd, &res_dir), "default.metallib");
+                            let st = self.step(
+                                &tname,
+                                Step::Metal {
+                                    sources: metal.clone(),
+                                    out: mlib.clone(),
+                                    sdk: bb.sdk.clone(),
+                                },
+                            )?;
+                            self.build_step(
+                                &nesc(&mlib),
+                                &st,
+                                &format!(" | {}{}", nescs(&metal), order_only(&prev)),
+                                format!("Metal {tname} ({} shaders)", metal.len()),
+                            );
+                            stamp_deps.push(mlib);
+                        }
+                    }
                     let ss = path::join(&stamps, &format!("sources-{phase_i}.stamp"));
-                    self.lines.push(format!("build {}: stamp {}{}", nesc(&ss), nescs(&objs), order_only(&prev)));
+                    self.lines.push(format!("build {}: stamp {}{}", nesc(&ss), nescs(&stamp_deps), order_only(&prev)));
                     prev = vec![ss];
                 }
                 "PBXFrameworksBuildPhase" => {

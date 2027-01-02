@@ -8,6 +8,9 @@ import sys
 from typing import Mapping, Sequence
 
 SUPPORTED_TARGETS = ("ios_arm64", "ios_simulator_arm64", "ios_x64")
+STATIC_CACHE_TARGETS = ("ios_simulator_arm64", "ios_arm64", "ios_x64")
+STATIC_CACHE_STAMP = "darwinkit-static-cache.json"
+STATIC_CACHE_ARTIFACT_SUFFIXES = (".a", ".o", ".bc")
 TARGET_PLATFORM = {
     "ios_arm64": "iphoneos",
     "ios_simulator_arm64": "iphonesimulator",
@@ -223,6 +226,187 @@ def resolve_single_target(tool: str, env: Mapping[str, str] | None = None) -> st
     return parsed[0]
 
 
+def is_static_cache_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Return True iff DARWINKIT_KMP_STATIC_CACHE opts into staged static klib caches."""
+    src_env = os.environ if env is None else env
+    raw = (src_env.get("DARWINKIT_KMP_STATIC_CACHE") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def static_cache_dir(kn_dir: Path | str, target: str) -> Path:
+    """Return the Kotlin/Native static klib cache directory for ``target``."""
+    if target not in TARGET_PLATFORM:
+        raise ValueError(
+            f"Unsupported XTOOL_KONAN_TARGET {target!r}; supported: {', '.join(SUPPORTED_TARGETS)}"
+        )
+    return Path(kn_dir) / "klib" / "cache" / f"{target}-gSTATIC"
+
+
+def static_cache_manifest_path(kn_dir: Path | str, target: str) -> Path:
+    """Return the DarwinKit verification manifest path inside a target's static klib cache."""
+    return static_cache_dir(kn_dir, target) / STATIC_CACHE_STAMP
+
+
+def read_konan_version(kn_dir: Path | str) -> str | None:
+    """Extract the Kotlin/Konan compiler version from a prepared ``kn/`` distribution, if present."""
+    kn = Path(kn_dir)
+    props_path = kn / "konan" / "konan.properties"
+    if props_path.is_file():
+        try:
+            for line in props_path.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                k, v = stripped.split("=", 1)
+                if k.strip() in ("compilerVersion", "kotlinVersion", "konanVersion"):
+                    val = v.strip()
+                    if val:
+                        return val
+        except OSError:
+            pass
+    build_txt = kn / "build.txt"
+    if build_txt.is_file():
+        try:
+            text = build_txt.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+        except OSError:
+            pass
+    return None
+
+
+def _has_compiled_cache_artifacts(cache_dir: Path) -> bool:
+    if not cache_dir.is_dir():
+        return False
+    for root_str, _dirs, files in os.walk(cache_dir):
+        for fname in files:
+            if fname.endswith(STATIC_CACHE_ARTIFACT_SUFFIXES):
+                fpath = Path(root_str) / fname
+                try:
+                    if fpath.stat().st_size > 0:
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
+def verify_staged_static_cache(
+    kn_dir: Path | str,
+    target: str,
+    kotlin_version: str,
+    *,
+    host_key: str | None = None,
+) -> tuple[bool, str]:
+    """Verify that a staged static klib cache exists for ``target`` and matches ``kotlin_version``.
+
+    Never returns True unless real compiled cache artifacts (`.a`/`.o`/`.bc`) are present AND
+    the version matches ``kotlin_version`` (preventing broken Linux/Windows builds when caches
+    are missing, empty, or stale from another Kotlin release).
+    """
+    if target not in STATIC_CACHE_TARGETS:
+        return False, f"unsupported static cache target {target!r}"
+    version = kotlin_version.strip()
+    if not version:
+        return False, "empty kotlin_version"
+
+    kn = Path(kn_dir)
+    cache_dir = static_cache_dir(kn, target)
+    if not cache_dir.is_dir():
+        return False, f"missing staged cache directory: {cache_dir}"
+    if not _has_compiled_cache_artifacts(cache_dir):
+        return False, f"staged cache directory has no compiled artifacts: {cache_dir}"
+
+    konan_ver = read_konan_version(kn)
+    manifest_path = cache_dir / STATIC_CACHE_STAMP
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            return False, f"unreadable static cache manifest {manifest_path}: {exc}"
+        if not isinstance(manifest, dict):
+            return False, f"invalid static cache manifest object: {manifest_path}"
+        m_ver = str(manifest.get("kotlin_version") or "").strip()
+        m_target = str(manifest.get("target") or "").strip()
+        m_kind = str(manifest.get("cache_kind") or "").strip().upper()
+        m_host = str(manifest.get("host_key") or "").strip()
+        m_konan = str(manifest.get("konan_version") or "").strip()
+        if m_ver != version:
+            return False, f"static cache kotlin_version mismatch for {target}: staged={m_ver!r}, expected={version!r}"
+        if m_target != target:
+            return False, f"static cache target mismatch: staged={m_target!r}, expected={target!r}"
+        if m_kind != "STATIC":
+            return False, f"static cache kind mismatch for {target}: staged={m_kind!r}"
+        if host_key and m_host and m_host != host_key:
+            return False, f"static cache host mismatch for {target}: staged={m_host!r}, expected={host_key!r}"
+        if konan_ver and m_konan and m_konan != konan_ver:
+            return False, f"static cache konan_version mismatch for {target}: staged={m_konan!r}, distribution={konan_ver!r}"
+        return True, f"verified manifest static cache for {target} ({version})"
+
+    # Externally staged cache without DarwinKit manifest: require stdlib-cache AND matching distribution version.
+    stdlib_cache = cache_dir / "stdlib-cache"
+    if not _has_compiled_cache_artifacts(stdlib_cache):
+        return False, f"missing stdlib-cache artifacts under {cache_dir}"
+    if konan_ver is None:
+        return False, f"cannot confirm Kotlin/konan version match for unmanifested cache {cache_dir}"
+    if konan_ver != version:
+        return False, f"distribution version mismatch for {target}: konan={konan_ver!r}, expected={version!r}"
+    return True, f"verified stdlib static cache for {target} ({version})"
+
+
+def verify_all_staged_static_caches(
+    kn_dir: Path | str,
+    targets: Sequence[str],
+    kotlin_version: str,
+    *,
+    host_key: str | None = None,
+) -> tuple[bool, list[str]]:
+    """Verify staged static klib caches for every target in ``targets``."""
+    target_list = list(dict.fromkeys(targets))
+    if not target_list:
+        return False, ["no targets specified"]
+    reasons: list[str] = []
+    all_ok = True
+    for target in target_list:
+        ok, msg = verify_staged_static_cache(kn_dir, target, kotlin_version, host_key=host_key)
+        reasons.append(msg)
+        if not ok:
+            all_ok = False
+    return all_ok, reasons
+
+
+def resolve_cache_kind(
+    kn_dir: Path | str,
+    targets: Sequence[str],
+    kotlin_version: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    host_key: str | None = None,
+) -> tuple[str, str]:
+    """Return ``('static', reason)`` ONLY when DARWINKIT_KMP_STATIC_CACHE is enabled AND all requested
+    targets have verified staged static klib caches matching ``kotlin_version``; otherwise fail open
+    to ``('none', reason)`` so Linux/Windows builds never break when caches are not staged.
+    """
+    if not is_static_cache_enabled(env=env):
+        return "none", "DARWINKIT_KMP_STATIC_CACHE not enabled"
+    ok, reasons = verify_all_staged_static_caches(kn_dir, targets, kotlin_version, host_key=host_key)
+    if ok:
+        return "static", "; ".join(reasons)
+    return "none", "falling back to cacheKind=none (" + "; ".join(reasons) + ")"
+
+
+def emit_gradle_cache_kind_args(
+    kn_dir: Path | str,
+    targets: Sequence[str],
+    kotlin_version: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    host_key: str | None = None,
+) -> list[str]:
+    """Return Gradle `-Pkotlin.native.cacheKind=...` argument after verifying staged caches."""
+    kind, _ = resolve_cache_kind(kn_dir, targets, kotlin_version, env=env, host_key=host_key)
+    return [f"-Pkotlin.native.cacheKind={kind}"]
+
+
 def _cli(argv: list[str]) -> int:
     try:
         if len(argv) == 2 and argv[1] == "--parse-targets":
@@ -235,13 +419,22 @@ def _cli(argv: list[str]) -> int:
         if len(argv) == 3 and argv[1] == "--resolve-sdk":
             print(resolve_sdk_for_target(argv[2]))
             return 0
+        if len(argv) >= 4 and argv[1] == "--check-static-cache":
+            kn_dir = Path(argv[2])
+            kotlin_ver = argv[3]
+            targets = argv[4:] if len(argv) > 4 else parse_targets()
+            ok, reasons = verify_all_staged_static_caches(kn_dir, targets, kotlin_ver)
+            for reason in reasons:
+                print(reason)
+            return 0 if ok else 1
         if len(argv) == 3:
             root, target = argv[1], argv[2]
             print(validate_sdk(root, target))
             return 0
         sys.exit(
             "Usage: sdk.py <sdkroot> <target> | sdk.py --parse-targets "
-            "| sdk.py --single-target <tool> | sdk.py --resolve-sdk <target>"
+            "| sdk.py --single-target <tool> | sdk.py --resolve-sdk <target> "
+            "| sdk.py --check-static-cache <kn_dir> <kotlin_version> [target...]"
         )
     except ValueError as exc:
         sys.exit(str(exc))

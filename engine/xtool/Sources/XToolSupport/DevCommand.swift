@@ -13,10 +13,33 @@ struct PackOperation {
             help: "Build with configuration"
         ) var configuration: BuildConfiguration = .debug
 
+        @Flag(
+            name: .long,
+            help: "Enable Swift 6 explicit module builds (and relocatable CAS when DARWINKIT_SWIFT_CAS_DIR is set)"
+        ) var explicitModules = false
+
+        @Option(
+            name: .long,
+            help: "Optional local private directory for relocatable Swift/LLVM CAS (never uploaded or redistributed)"
+        ) var casDir: String?
+
+        @Flag(
+            name: .long,
+            help: "Inject implicit-dynamic and private-imports flags for sub-1.5s live hot-reload"
+        ) var hotReload = false
+
         init() {}
 
-        init(configuration: BuildConfiguration) {
+        init(
+            configuration: BuildConfiguration,
+            explicitModules: Bool = false,
+            casDir: String? = nil,
+            hotReload: Bool = false
+        ) {
             self.configuration = configuration
+            self.explicitModules = explicitModules
+            self.casDir = casDir
+            self.hotReload = hotReload
         }
     }
 
@@ -53,7 +76,10 @@ struct PackOperation {
                 triple: triple ?? Self.defaultTriple,
                 configuration: buildOptions.configuration,
                 receiptPath: receiptPath,
-                frameworkOnly: frameworkOnly
+                frameworkOnly: frameworkOnly,
+                explicitModules: buildOptions.explicitModules ? true : nil,
+                casDirectory: buildOptions.casDir,
+                hotReload: buildOptions.hotReload ? true : nil
             ).run()
         }
 
@@ -84,7 +110,10 @@ struct PackOperation {
         let buildSettings = try await BuildSettings(
             configuration: buildOptions.configuration,
             triple: triple ?? Self.defaultTriple,
-            options: []
+            options: [],
+            explicitModules: buildOptions.explicitModules ? true : nil,
+            casDirectory: buildOptions.casDir,
+            hotReload: buildOptions.hotReload ? true : nil
         )
 
         let planner = Planner(
@@ -214,6 +243,10 @@ struct DevBuildCommand: AsyncParsableCommand {
         name: .long,
         help: "Optional XML entitlements plist for non-interactive signing"
     ) var signingEntitlements: String?
+
+    package static func parseArguments(_ arguments: [String]) throws -> Self {
+        try Self.parse(arguments)
+    }
 
     func run() async throws {
         if frameworkOnly && (ipa || dmg) {

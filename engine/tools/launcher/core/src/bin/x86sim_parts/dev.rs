@@ -40,8 +40,10 @@ Projects (DIR defaults to the current directory)
                        prebuild, pod install and the CocoaPods workspace, built on Linux; for an .xcodeproj /
                        .xcworkspace: Swift Build, scheme $XCODE_SCHEME or the project's name); the .app's path is the
                        last line
-  run [DIR] [--phone P] [--start] [--release] [--no-build] [-- APP ARGS]
+  run [DIR] [--phone P] [--start] [--release] [--no-build] [--hot-reload] [-- APP ARGS]
                        build for the phone's platform, install and launch it (--start: boot the phone if off)
+  watch [DIR] [--phone P] [--hot-reload] [--start] [--poll-ms N] [--port PORT] [--sock PATH]
+                       watch Swift/Obj-C sources and live-patch running simulator process (<1.5s) without restart
   test [DIR] [--phone P] [--start] [--secs N] [--shot OUT.png]
                        run, wait N s (default 10), check it still runs, take a screenshot; exit 1 if it died
   test --xctest [DIR] [--phone P] [-- x86sim test OPTIONS]
@@ -121,8 +123,27 @@ enum Cmd {
         platform: Option<String>,
         #[arg(long)]
         release: bool,
+        #[arg(long)]
+        explicit_modules: bool,
+        #[arg(long)]
+        hot_reload: bool,
     },
     Run(Run),
+    Watch {
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        phone: Option<String>,
+        #[arg(long)]
+        hot_reload: bool,
+        #[arg(long)]
+        start: bool,
+        #[arg(long, default_value_t = 150)]
+        poll_ms: u64,
+        #[arg(long, default_value_t = 19888)]
+        port: u16,
+        #[arg(long)]
+        sock: Option<PathBuf>,
+    },
     Test {
         #[command(flatten)]
         run: Run,
@@ -188,6 +209,8 @@ struct Run {
     release: bool,
     #[arg(long)]
     no_build: bool,
+    #[arg(long)]
+    hot_reload: bool,
     /// the app's arguments (after --)
     #[arg(last = true)]
     args: Vec<String>,
@@ -297,7 +320,13 @@ fn run(cmd: Cmd, raw: &[String]) -> anyhow::Result<i32> {
             }
             0
         }
-        Cmd::Build { dir: d, phone, platform, release } => {
+        Cmd::Build { dir: d, phone, platform, release, explicit_modules, hot_reload } => {
+            if explicit_modules {
+                std::env::set_var("DARWINKIT_SWIFT_EXPLICIT_MODULES", "1");
+            }
+            if hot_reload {
+                std::env::set_var("DARWINKIT_HOT_RELOAD", "1");
+            }
             let platform = match (platform, phone) {
                 (Some(p), _) => p,
                 (None, Some(ph)) => dev::pick_phone(Some(&ph))?.platform,
@@ -306,6 +335,9 @@ fn run(cmd: Cmd, raw: &[String]) -> anyhow::Result<i32> {
             let app = dev::build(&dir(d), &dev::BuildOpts { platform, release }, &mut |l| eprintln!("{l}"))?;
             println!("{}", app.display());
             0
+        }
+        Cmd::Watch { dir: d, phone, hot_reload, start, poll_ms, port, sock } => {
+            watch_project(&dir(d), phone.as_deref(), hot_reload, start, poll_ms, port, sock.as_deref())?
         }
         Cmd::Test { run: r, xctest: true, .. } => {
             // XCTest bundles of a Swift package, run by x86sim test --spm (x86sim ctl test, core xctest/)
@@ -316,6 +348,9 @@ fn run(cmd: Cmd, raw: &[String]) -> anyhow::Result<i32> {
             exec(c)?
         }
         Cmd::Run(r) => {
+            if r.hot_reload {
+                std::env::set_var("DARWINKIT_HOT_RELOAD", "1");
+            }
             let inst = dev::pick_phone(r.phone.as_deref())?;
             let res = dev::run(&dir(r.dir.clone()), &inst, &opts(r), &mut |l| println!("{l}"))?;
             println!("== {} running on {} ({:.0} s)", res.bundle_id, res.phone, res.secs);
@@ -382,6 +417,198 @@ fn run(cmd: Cmd, raw: &[String]) -> anyhow::Result<i32> {
 
 fn opts(r: Run) -> dev::RunOpts {
     dev::RunOpts { release: r.release, start: r.start, no_build: r.no_build, args: r.args }
+}
+
+fn watch_project(
+    project_dir: &Path,
+    phone: Option<&str>,
+    hot_reload: bool,
+    start: bool,
+    poll_ms: u64,
+    port: u16,
+    sock: Option<&Path>,
+) -> anyhow::Result<i32> {
+    use dev::hotreload::{
+        execute_patch_plan, find_hotreload_runtime_dylib, inject_patch, stage_hotreload_runtime,
+        EditCompatibility, GuestEndpoint, InjectResult, PatchSession, PatchTargetConfig,
+    };
+
+    let inst = dev::pick_phone(phone)?;
+    let root = project_dir.canonicalize().unwrap_or_else(|_| project_dir.to_path_buf());
+    let proj = dev::project(&root)?;
+    let bundle = dev::sdk_bundle();
+    let patch_dir = inst.dir.join("data/tmp/darwinkit-hotreload");
+    std::fs::create_dir_all(&patch_dir)?;
+
+    let mut live_patch_active = false;
+    if hot_reload {
+        std::env::set_var("DARWINKIT_HOT_RELOAD", "1");
+        let candidates = vec![
+            dev::repo_root_dir().join("host/hotreload/arm64/libDKHotReload.dylib"),
+            dev::repo_root_dir().join("engine/host/hotreload/arm64/libDKHotReload.dylib"),
+            bundle.join("toolset/lib/libDKHotReload.dylib"),
+            x86sim_core::platform::xdg_dir("XDG_DATA_HOME", ".local/share")
+                .join("darwinkit/lib/libDKHotReload.dylib"),
+        ];
+        if let Some(dylib_path) = find_hotreload_runtime_dylib(&candidates) {
+            let guest_sock_owned = sock.map(|s| {
+                let data_root = inst.dir.join("data");
+                if let Ok(rel) = s.strip_prefix(&data_root) {
+                    format!("/{}", rel.to_string_lossy().replace('\\', "/"))
+                } else {
+                    s.to_string_lossy().into_owned()
+                }
+            });
+            let envs = stage_hotreload_runtime(
+                &dylib_path,
+                &patch_dir,
+                port,
+                guest_sock_owned.as_deref(),
+            )?;
+            for (k, v) in &envs {
+                std::env::set_var(k, v);
+            }
+            live_patch_active = true;
+            println!(
+                "== hot-reload runtime staged from {} (DYLD_INSERT_LIBRARIES=/tmp/darwinkit-hotreload/libDKHotReload.dylib)",
+                dylib_path.display()
+            );
+        } else {
+            eprintln!(
+                "hot-reload: libDKHotReload.dylib not found (build with engine/host/hotreload/build.sh or set DARWINKIT_HOTRELOAD_DYLIB); falling back to full rebuild on edits"
+            );
+        }
+    }
+
+    let run_opts = dev::RunOpts {
+        release: false,
+        start,
+        no_build: false,
+        args: vec![],
+    };
+    let res = dev::run(&root, &inst, &run_opts, &mut |l| println!("{l}"))?;
+    println!(
+        "== watching {} ({}, hot_reload={hot_reload}, live_patch={live_patch_active})",
+        proj.name, res.bundle_id
+    );
+
+    let plat_dir = match inst.platform.as_str() {
+        "tvos" => "AppleTVSimulator",
+        "watchos" => "WatchSimulator",
+        "xros" => "XRSimulator",
+        _ => "iPhoneSimulator",
+    };
+    let triple_os = match inst.platform.as_str() {
+        "tvos" => "tvos17.0",
+        "watchos" => "watchos10.0",
+        "xros" => "xros1.0",
+        _ => "ios17.0",
+    };
+    let sdk_root = bundle.join(format!(
+        "Developer/Platforms/{plat_dir}.platform/Developer/SDKs/{plat_dir}.sdk"
+    ));
+    let swiftc = dev::which("swiftc").unwrap_or_else(|| PathBuf::from("swiftc"));
+    let clang = dev::which("clang").unwrap_or_else(|| PathBuf::from("clang"));
+    let lld = bundle.join("toolset/bin/ld64.lld");
+
+    let mut module_search_paths = vec![root.join(".build/debug")];
+    if let Ok(entries) = std::fs::read_dir(root.join(".build")) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("debug");
+            if candidate.is_dir() && !module_search_paths.contains(&candidate) {
+                module_search_paths.push(candidate);
+            }
+        }
+    }
+    module_search_paths.push(root.join(".build"));
+    module_search_paths.push(root.join("build/x86sim"));
+
+    let cfg = PatchTargetConfig {
+        module_name: proj.name.clone(),
+        triple: format!("arm64-apple-{triple_os}-simulator"),
+        sdk_root,
+        swiftc,
+        clang,
+        ld64_lld: lld.is_file().then_some(lld),
+        swift_resources_dir: Some(bundle.join("Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift")),
+        module_search_paths,
+        framework_search_paths: vec![res.app.join("Frameworks")],
+        header_search_paths: vec![root.clone()],
+        bridging_header: None,
+        extra_swift_flags: vec![],
+        patch_output_dir: patch_dir.clone(),
+    };
+    let mut session = PatchSession::new(cfg);
+    let count = session.index_directory(&root)?;
+    println!("== indexed {count} Swift/Obj-C source file(s); waiting for edits (Ctrl-C to stop)");
+
+    let endpoint = if let Some(s) = sock {
+        GuestEndpoint::Unix(s.to_path_buf())
+    } else {
+        GuestEndpoint::Tcp(std::net::SocketAddr::from(([127, 0, 0, 1], port)))
+    };
+
+    let poll = std::time::Duration::from_millis(poll_ms.max(50));
+    loop {
+        std::thread::sleep(poll);
+        let events = session.poll_changed(&root);
+        if events.is_empty() {
+            continue;
+        }
+        for (changed_path, compat) in events {
+            if !live_patch_active {
+                println!("== changed {}: rebuilding and relaunching", changed_path.display());
+                let _ = dev::run(&root, &inst, &run_opts, &mut |l| println!("{l}"));
+                continue;
+            }
+            if let Some(msg) = compat.fallback_message() {
+                eprintln!("{msg}");
+                if let Err(e) = dev::run(&root, &inst, &run_opts, &mut |l| println!("{l}")) {
+                    eprintln!("hot-reload full rebuild failed: {e:#}");
+                }
+                continue;
+            }
+            debug_assert_eq!(compat, EditCompatibility::HotPatchable);
+            let t0 = std::time::Instant::now();
+            match session.next_patch_plan(&changed_path) {
+                Ok(plan) => match execute_patch_plan(&plan) {
+                    Ok(compile_dur) => {
+                        let guest_path = format!(
+                            "/tmp/darwinkit-hotreload/{}",
+                            plan.output_dylib
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                        );
+                        match inject_patch(&endpoint, &guest_path) {
+                            Ok(InjectResult::Applied { sequence, classes_patched, guest_ms }) => {
+                                println!(
+                                    "hot-reload: patch-{sequence}.dylib applied in {} ms (compile={} ms, guest={guest_ms:.1} ms, patched={classes_patched}, 0 restarts)",
+                                    t0.elapsed().as_millis(),
+                                    compile_dur.as_millis()
+                                );
+                            }
+                            Ok(InjectResult::FallbackRequired(reason)) => {
+                                eprintln!("hot-reload guest requested fallback ({reason}); rebuilding and relaunching");
+                                let _ = dev::run(&root, &inst, &run_opts, &mut |l| println!("{l}"));
+                            }
+                            Err(e) => {
+                                eprintln!("hot-reload inject failed ({e:#}); falling back to full rebuild");
+                                let _ = dev::run(&root, &inst, &run_opts, &mut |l| println!("{l}"));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("hot-reload patch compile failed: {e:#}");
+                    }
+                },
+                Err(e) => {
+                    eprintln!("hot-reload fallback ({e:#}); rebuilding and relaunching");
+                    let _ = dev::run(&root, &inst, &run_opts, &mut |l| println!("{l}"));
+                }
+            }
+        }
+    }
 }
 
 fn setup(o: Setup, raw: &[String]) -> anyhow::Result<i32> {
@@ -502,5 +729,13 @@ mod tests {
         assert!(matches!(parse(&["setup"]), Ok(Cmd::Setup(Setup { ref step, .. })) if step == "all"));
         assert!(matches!(parse(&["setup", "--ipsw", "--mode", "no-xcode"]), Ok(Cmd::Setup(Setup { ipsw: Some(ref i), .. })) if i == "auto"));
         assert!(matches!(parse(&["build", "--bogus"]), Err(e) if x86sim_core::exit::code(&e) == 2));
+        assert!(matches!(
+            parse(&["watch", "--hot-reload", "--poll-ms", "100"]),
+            Ok(Cmd::Watch { hot_reload: true, poll_ms: 100, .. })
+        ));
+        assert!(matches!(
+            parse(&["build", "--explicit-modules", "--hot-reload"]),
+            Ok(Cmd::Build { explicit_modules: true, hot_reload: true, .. })
+        ));
     }
 }

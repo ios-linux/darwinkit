@@ -17,6 +17,7 @@
 //! It writes DIR/xcbuild/build.ninja (one step file per action, run by `x86sim tool xcbuild step FILE`) and runs
 //! ninja, so rebuilds redo only what changed. The last line is `app: PATH` (or `product: PATH`); CocoaPods prepare
 //! and the xcodebuild stand-in read it. Default: Debug, iphonesimulator, DIR = build/xcbuild next to the workspace.
+pub mod cas;
 mod flags;
 mod gen;
 pub(crate) use gen::py_json;
