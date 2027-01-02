@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(st_ac, 200);
         assert_eq!(got_ac, ac_json);
 
-        // 3. sccache WebDAV MKCOL + PUT + GET + DELETE.
+        // 3. sccache WebDAV MKCOL (including RFC 4918 trailing slash) + PUT + GET + DELETE.
         assert_eq!(
             http_exchange(
                 addr,
@@ -177,6 +177,22 @@ mod tests {
             )
             .0,
             201
+        );
+        assert_eq!(
+            http_exchange(
+                addr,
+                b"MKCOL /sccache/a/b/ HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-token\r\n\r\n"
+            )
+            .0,
+            201
+        );
+        assert_eq!(
+            http_exchange(
+                addr,
+                b"MKCOL /sccache/a//b/ HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-token\r\n\r\n"
+            )
+            .0,
+            400
         );
         assert_eq!(
             http_exchange(

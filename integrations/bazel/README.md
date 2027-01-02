@@ -20,7 +20,7 @@ This directory provides a Bzlmod overlay template for building Apple (`iOS Simul
 
 ## Files
 
-- `MODULE.bazel.template` — Bzlmod root wiring `apple_support`, `rules_swift`, `rules_apple`, `@darwinkit_xcode_config`, and `@darwinkit_toolchains`.
+- `MODULE.bazel.template` — Bzlmod root wiring `apple_support`, `rules_swift`, `rules_apple`, `@darwinkit_xcode_config`, and `@darwinkit_apple_toolchains`.
 - `xcode_config.bzl` — Synthetic `xcode_version` / `xcode_config` repository rule reading SDK versions directly from `$DARWIN_SDK_BUNDLE` (`SDKSettings.json`) without macOS `xcode-locator`.
 - `darwinkit_toolchains.bzl` — Bzlmod extension generating Linux & Windows exec-platform Apple toolchain metadata pointing to DarwinKit's `xcrun`, `clang`, `swiftc`, `ld64.lld`, `darwinkit-metalc`, `actool`, and `ibtool`.
 - `.bazelrc.darwinkit` — Ready-to-use Bazel configs (`darwinkit-ios-sim`, `darwinkit-ios`, `darwinkit-macos`, `darwinkit-cache`, `darwinkit-explicit-modules`).

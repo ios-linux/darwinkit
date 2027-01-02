@@ -411,7 +411,8 @@ static int dk_replace_objc_methods(const char *resolved_path, char *fallback_buf
     }
 
     size_t class_count = sect_size / sizeof(Class);
-    Class *new_classes = (Class *)(uintptr_t)sect_data;
+    const __unsafe_unretained Class *new_classes =
+        (const __unsafe_unretained Class *)(const void *)sect_data;
 
     // First pass: validate ivar layouts for all classes in the patch image before mutating any IMPs.
     for (size_t i = 0; i < class_count; i++) {
@@ -568,7 +569,9 @@ static void dk_serve_client(int client_fd) {
         char *nl = strchr(buf, '\n');
         if (nl) {
             *nl = '\0';
-            dk_handle_command(client_fd, buf);
+            @autoreleasepool {
+                dk_handle_command(client_fd, buf);
+            }
             break;
         }
     }

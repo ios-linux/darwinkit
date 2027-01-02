@@ -902,10 +902,55 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, CompileError> {
-        self.parse_cmp()
+        self.parse_bitor()
     }
 
-    fn parse_cmp(&mut self) -> Result<Expr, CompileError> {
+    fn parse_bitor(&mut self) -> Result<Expr, CompileError> {
+        let mut lhs = self.parse_bitand()?;
+        while self.eat(&Token::Pipe) {
+            let rhs = self.parse_bitand()?;
+            lhs = Expr::Binary {
+                op: BinOp::BitOr,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_bitand(&mut self) -> Result<Expr, CompileError> {
+        let mut lhs = self.parse_eq()?;
+        while self.eat(&Token::Amp) {
+            let rhs = self.parse_eq()?;
+            lhs = Expr::Binary {
+                op: BinOp::BitAnd,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_eq(&mut self) -> Result<Expr, CompileError> {
+        let mut lhs = self.parse_rel()?;
+        loop {
+            let op = match self.peek() {
+                Some(Token::EqEq) => BinOp::Eq,
+                Some(Token::BangEq) => BinOp::Ne,
+                _ => break,
+            };
+            self.pos += 1;
+            let rhs = self.parse_rel()?;
+            lhs = Expr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_rel(&mut self) -> Result<Expr, CompileError> {
         let mut lhs = self.parse_add()?;
         loop {
             let op = match self.peek() {
@@ -913,10 +958,6 @@ impl Parser {
                 Some(Token::Le) => BinOp::Le,
                 Some(Token::RAngle) => BinOp::Gt,
                 Some(Token::Ge) => BinOp::Ge,
-                Some(Token::EqEq) => BinOp::Eq,
-                Some(Token::BangEq) => BinOp::Ne,
-                Some(Token::Amp) => BinOp::BitAnd,
-                Some(Token::Pipe) => BinOp::BitOr,
                 _ => break,
             };
             self.pos += 1;

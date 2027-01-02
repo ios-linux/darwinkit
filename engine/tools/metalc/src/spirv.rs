@@ -193,6 +193,17 @@ impl SpirvTy {
         }
     }
 
+    /// Converts an MSL type for buffer/uniform/stage_in/output shader interfaces.
+    /// Rejects 16-bit `half` (must never be read as 32-bit `float`) and `bool` (illegal in
+    /// SPIR-V interface blocks per `VUID-StandaloneSpirv-None-04651`), forcing Tier-2 fallback.
+    fn from_msl_interface(ty: &MslType) -> Option<Self> {
+        match ty {
+            MslType::Scalar(ScalarKind::Half | ScalarKind::Bool)
+            | MslType::Vector(ScalarKind::Half | ScalarKind::Bool, _) => None,
+            _ => Self::from_msl(ty),
+        }
+    }
+
     /// std140 / MSL alignment in bytes for uniform struct members.
     fn std140_align(self) -> u32 {
         match self {
@@ -202,13 +213,12 @@ impl SpirvTy {
         }
     }
 
-    /// Byte size of one value of this type in memory.
+    /// Byte size of one value of this type in memory (MSL `sizeof(float3) == 16`, matching std140).
     fn byte_size(self) -> u32 {
         match self {
             Self::Bool | Self::Float | Self::Int | Self::UInt => 4,
             Self::Vec2F | Self::Vec2I | Self::Vec2U => 8,
-            Self::Vec3F | Self::Vec3I | Self::Vec3U => 12,
-            Self::Vec4F | Self::Vec4I | Self::Vec4U => 16,
+            Self::Vec3F | Self::Vec3I | Self::Vec3U | Self::Vec4F | Self::Vec4I | Self::Vec4U => 16,
         }
     }
 
@@ -633,10 +643,10 @@ pub fn emit_entry_point(module: &MslModule, entry: &EntryPoint) -> Result<Vec<u8
                         let struct_id = b.alloc_id();
                         let mut offset = 0u32;
                         for (idx, field) in sdef.fields.iter().enumerate() {
-                            let sty = SpirvTy::from_msl(&field.ty).ok_or_else(|| {
+                            let sty = SpirvTy::from_msl_interface(&field.ty).ok_or_else(|| {
                                 CompileError::Tier2Required {
                                     feature: format!("struct field '{}.{}'", sname, field.name),
-                                    reason: "nested/unsupported uniform struct field type requires Tier-2 Metal".into(),
+                                    reason: "half/bool/nested uniform struct field type requires Tier-2 Metal".into(),
                                 }
                             })?;
                             let align = sty.std140_align();
@@ -663,10 +673,10 @@ pub fn emit_entry_point(module: &MslModule, entry: &EntryPoint) -> Result<Vec<u8
                         b.add_name(var_id, &param.name);
                         vars.insert(param.name.clone(), VarBinding::UniformStruct { var_id, fields });
                     } else if param.is_ptr_or_ref {
-                        let elem_ty = SpirvTy::from_msl(&param.ty).ok_or_else(|| {
+                        let elem_ty = SpirvTy::from_msl_interface(&param.ty).ok_or_else(|| {
                             CompileError::Tier2Required {
                                 feature: format!("constant buffer '{}'", param.name),
-                                reason: "unsupported constant buffer element type requires Tier-2 Metal".into(),
+                                reason: "unsupported constant buffer element type (e.g. half/bool/struct) requires Tier-2 Metal".into(),
                             }
                         })?;
                         let var_id = declare_storage_array(&mut b, &param.name, elem_ty, *binding);
@@ -675,10 +685,10 @@ pub fn emit_entry_point(module: &MslModule, entry: &EntryPoint) -> Result<Vec<u8
                             VarBinding::StorageArray { var_id, elem_ty },
                         );
                     } else {
-                        let val_ty = SpirvTy::from_msl(&param.ty).ok_or_else(|| {
+                        let val_ty = SpirvTy::from_msl_interface(&param.ty).ok_or_else(|| {
                             CompileError::Tier2Required {
                                 feature: format!("constant value '{}'", param.name),
-                                reason: "unsupported constant value type requires Tier-2 Metal".into(),
+                                reason: "unsupported constant value type (e.g. half/bool) requires Tier-2 Metal".into(),
                             }
                         })?;
                         let tid = b.ty_id(val_ty);
@@ -695,10 +705,10 @@ pub fn emit_entry_point(module: &MslModule, entry: &EntryPoint) -> Result<Vec<u8
                         vars.insert(param.name.clone(), VarBinding::UniformValue { var_id, val_ty });
                     }
                 } else {
-                    let elem_ty = SpirvTy::from_msl(&param.ty).ok_or_else(|| {
+                    let elem_ty = SpirvTy::from_msl_interface(&param.ty).ok_or_else(|| {
                         CompileError::Tier2Required {
                             feature: format!("device buffer '{}'", param.name),
-                            reason: "device struct/non-scalar array buffers require Tier-2 Metal".into(),
+                            reason: "device half/bool/struct buffers require Tier-2 Metal".into(),
                         }
                     })?;
                     let var_id = declare_storage_array(&mut b, &param.name, elem_ty, *binding);
@@ -751,10 +761,10 @@ pub fn emit_entry_point(module: &MslModule, entry: &EntryPoint) -> Result<Vec<u8
                     })?;
                     let mut fields = HashMap::new();
                     for field in &sdef.fields {
-                        let val_ty = SpirvTy::from_msl(&field.ty).ok_or_else(|| {
+                        let val_ty = SpirvTy::from_msl_interface(&field.ty).ok_or_else(|| {
                             CompileError::Tier2Required {
                                 feature: format!("stage_in field '{}.{}'", sname, field.name),
-                                reason: "unsupported stage_in field type requires Tier-2 Metal".into(),
+                                reason: "unsupported stage_in field type (e.g. half/bool) requires Tier-2 Metal".into(),
                             }
                         })?;
                         let tid = b.ty_id(val_ty);
@@ -874,10 +884,10 @@ pub fn emit_entry_point(module: &MslModule, entry: &EntryPoint) -> Result<Vec<u8
             })?;
             let mut loc = 0u32;
             for field in &sdef.fields {
-                let val_ty = SpirvTy::from_msl(&field.ty).ok_or_else(|| {
+                let val_ty = SpirvTy::from_msl_interface(&field.ty).ok_or_else(|| {
                     CompileError::Tier2Required {
                         feature: format!("return field '{}.{}'", sname, field.name),
-                        reason: "unsupported return struct field type requires Tier-2 Metal".into(),
+                        reason: "unsupported return struct field type (e.g. half/bool) requires Tier-2 Metal".into(),
                     }
                 })?;
                 let tid = b.ty_id(val_ty);
@@ -906,10 +916,10 @@ pub fn emit_entry_point(module: &MslModule, entry: &EntryPoint) -> Result<Vec<u8
             }
         }
         other => {
-            let val_ty = SpirvTy::from_msl(other).ok_or_else(|| {
+            let val_ty = SpirvTy::from_msl_interface(other).ok_or_else(|| {
                 CompileError::Tier2Required {
                     feature: format!("return type {other:?}"),
-                    reason: "unsupported entry-point return type requires Tier-2 Metal".into(),
+                    reason: "unsupported entry-point return type (e.g. half/bool) requires Tier-2 Metal".into(),
                 }
             })?;
             let tid = b.ty_id(val_ty);

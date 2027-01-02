@@ -319,8 +319,9 @@ fn handle_connection(mut stream: TcpStream, store: &CacheStore, config: &ServerC
                 let _ = write_response(&mut stream, 405, "Method Not Allowed", "text/plain", b"method not allowed");
                 return;
             }
-            if !key.is_empty() {
-                if let Err(StoreError::InvalidKey(msg)) = store.resolve_key_path(Namespace::Sccache, key) {
+            let mkcol_key = key.strip_suffix('/').unwrap_or(key);
+            if !mkcol_key.is_empty() {
+                if let Err(StoreError::InvalidKey(msg)) = store.resolve_key_path(Namespace::Sccache, mkcol_key) {
                     let _ = write_response(&mut stream, 400, "Bad Request", "text/plain", msg.as_bytes());
                     return;
                 }

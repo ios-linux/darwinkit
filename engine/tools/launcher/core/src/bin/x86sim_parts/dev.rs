@@ -438,7 +438,8 @@ fn watch_project(
             dev::repo_root_dir().join("host/hotreload/arm64/libDKHotReload.dylib"),
             dev::repo_root_dir().join("engine/host/hotreload/arm64/libDKHotReload.dylib"),
             bundle.join("toolset/lib/libDKHotReload.dylib"),
-            dev::xdg("XDG_DATA_HOME", ".local/share").join("darwinkit/lib/libDKHotReload.dylib"),
+            x86sim_core::platform::xdg_dir("XDG_DATA_HOME", ".local/share")
+                .join("darwinkit/lib/libDKHotReload.dylib"),
         ];
         if let Some(dylib_path) = find_hotreload_runtime_dylib(&candidates) {
             let guest_sock_owned = sock.map(|s| {
@@ -501,6 +502,18 @@ fn watch_project(
     let clang = dev::which("clang").unwrap_or_else(|| PathBuf::from("clang"));
     let lld = bundle.join("toolset/bin/ld64.lld");
 
+    let mut module_search_paths = vec![root.join(".build/debug")];
+    if let Ok(entries) = std::fs::read_dir(root.join(".build")) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("debug");
+            if candidate.is_dir() && !module_search_paths.contains(&candidate) {
+                module_search_paths.push(candidate);
+            }
+        }
+    }
+    module_search_paths.push(root.join(".build"));
+    module_search_paths.push(root.join("build/x86sim"));
+
     let cfg = PatchTargetConfig {
         module_name: proj.name.clone(),
         triple: format!("arm64-apple-{triple_os}-simulator"),
@@ -509,7 +522,7 @@ fn watch_project(
         clang,
         ld64_lld: lld.is_file().then_some(lld),
         swift_resources_dir: Some(bundle.join("Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift")),
-        module_search_paths: vec![root.join(".build"), root.join("build/x86sim")],
+        module_search_paths,
         framework_search_paths: vec![res.app.join("Frameworks")],
         header_search_paths: vec![root.clone()],
         bridging_header: None,

@@ -197,7 +197,8 @@ mod tests {
             struct AlignedUniforms {
                 float a;
                 float2 b;
-                float4 c;
+                float3 c;
+                float d;
             };
             kernel void math_spec(device const int* inp [[buffer(0)]],
                                   device int* outp [[buffer(1)]],
@@ -215,7 +216,7 @@ mod tests {
                 if (inv) {
                     float2 uv = float2(g);
                     float4 s = tex.sample(smp, uv, level(0.0));
-                    float unused_f = u.a + u.b.x + u.c.w + s.x;
+                    float unused_f = u.a + u.b.x + u.c.z + u.d + s.x;
                 }
                 if (off) {
                     outp[g.x] = -x;
@@ -235,16 +236,16 @@ mod tests {
         // Compute shader texture.sample emits OpImageSampleExplicitLod (88), NEVER ImplicitLod (87).
         assert!(insns.iter().any(|(op, _)| *op == 88), "missing OpImageSampleExplicitLod (88)");
         assert!(!insns.iter().any(|(op, _)| *op == 87), "compute shader must not emit ImplicitLod (87)");
-        // Member offsets for `float a; float2 b; float4 c;` MUST be aligned: 0, 8, 16!
+        // Member offsets for `float a; float2 b; float3 c; float d;` MUST be aligned: 0, 8, 16, 32 (sizeof(float3)==16).
         let mut offsets: Vec<(u32, u32)> = insns
             .iter()
             .filter(|(op, ops)| *op == 72 && ops.len() >= 4 && ops[2] == 35)
             .map(|(_, ops)| (ops[1], ops[3]))
             .collect();
-        // Filter to the 3-member AlignedUniforms struct offsets (0, 8, 16).
-        offsets.retain(|(m, off)| (*m == 1 && *off == 8) || (*m == 2 && *off == 16));
+        offsets.retain(|(m, off)| (*m == 1 && *off == 8) || (*m == 2 && *off == 16) || (*m == 3 && *off == 32));
         assert!(offsets.contains(&(1, 8)), "float2 after float must align to offset 8: {offsets:?}");
-        assert!(offsets.contains(&(2, 16)), "float4 after float2 must align to offset 16: {offsets:?}");
+        assert!(offsets.contains(&(2, 16)), "float3 after float2 must align to offset 16: {offsets:?}");
+        assert!(offsets.contains(&(3, 32)), "float after float3 (sizeof==16) must align to offset 32: {offsets:?}");
         // float2(uint2) emits OpConvertUToF (112) after extracting UInt component.
         assert!(insns.iter().any(|(op, _)| *op == 112), "missing OpConvertUToF (112)");
     }
@@ -329,6 +330,18 @@ mod tests {
                 "float_bitwise",
                 "using namespace metal; kernel void k(device float* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] = a[i] & 1.0; }",
             ),
+            (
+                "half_device_buffer",
+                "using namespace metal; kernel void k(device half* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] = a[i]; }",
+            ),
+            (
+                "bool_uniform_struct",
+                "using namespace metal; struct U { bool enabled; }; kernel void k(constant U& u [[buffer(0)]], device uint* o [[buffer(1)]], uint i [[thread_position_in_grid]]) { if (u.enabled) { o[i] = 1; } }",
+            ),
+            (
+                "half_stage_in",
+                "using namespace metal; struct V { float4 pos [[position]]; half4 c; }; fragment float4 f(V in [[stage_in]]) { return float4(1.0); }",
+            ),
         ];
         for (name, src) in cases {
             let err = compile_msl_to_mtlb(src, &[], &MtlbOptions::default()).unwrap_err();
@@ -350,6 +363,43 @@ mod tests {
             }
         "#;
         assert!(compile_msl_to_mtlb(var_named_mesh, &[], &MtlbOptions::default()).is_ok());
+
+        // C/MSL operator precedence: `a | b & c` MUST parse as `a | (b & c)` (BitAnd binds tighter than BitOr).
+        let prec_src = r#"
+            using namespace metal;
+            kernel void prec(device const uint* a [[buffer(0)]],
+                             device const uint* b [[buffer(1)]],
+                             device const uint* c [[buffer(2)]],
+                             device uint* outp [[buffer(3)]],
+                             uint i [[thread_position_in_grid]]) {
+                outp[i] = a[i] | b[i] & c[i];
+            }
+        "#;
+        let parsed_mod = crate::msl::parse_msl(prec_src, &[]).expect("precedence shader parses");
+        match &parsed_mod.entries[0].body[0] {
+            crate::msl::Stmt::Assign {
+                value:
+                    crate::msl::Expr::Binary {
+                        op: crate::msl::BinOp::BitOr,
+                        rhs,
+                        ..
+                    },
+                ..
+            } => {
+                assert!(
+                    matches!(
+                        rhs.as_ref(),
+                        crate::msl::Expr::Binary {
+                            op: crate::msl::BinOp::BitAnd,
+                            ..
+                        }
+                    ),
+                    "expected BitAnd nested under BitOr for `a | b & c`, got {rhs:?}"
+                );
+            }
+            other => panic!("unexpected AST for `a | b & c`: {other:?}"),
+        }
+        assert!(compile_msl_to_mtlb(prec_src, &[], &MtlbOptions::default()).is_ok());
     }
 
     #[test]
