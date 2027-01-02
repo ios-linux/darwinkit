@@ -372,9 +372,76 @@ pub const MAX_UNPACKED_BYTES: u64 = 16 << 30;
 pub const MAX_UNPACKED_FILES: u64 = 200_000;
 
 /// Refuses an archive entry name that would land outside the extraction dir (unzip strips these, but we don't rely on
-/// it): absolute, or with a ".." component.
+/// it): absolute, with a ".." component, backslash, NUL, or control characters.
 fn safe_entry_name(n: &str) -> bool {
-    !n.starts_with('/') && !n.starts_with('\\') && !n.split(['/', '\\']).any(|c| c == "..") && !n.contains('\0')
+    !n.is_empty()
+        && !n.starts_with('/')
+        && !n.starts_with('\\')
+        && !n.contains('\\')
+        && !n.contains('\0')
+        && !n.bytes().any(|b| b < 0x20 || b == 0x7f)
+        && !n.split('/').any(|c| c == "..")
+}
+
+/// Normalizes a tar entry name strictly via `Path::components()`, rejecting internal `.`, `..`, `//`,
+/// control chars, and backslashes (C-escaped tar names). Returns `Ok(None)` only for top-level `.`/`./` dir.
+fn normalize_tar_path(raw: &str, is_dir: bool) -> Result<Option<String>> {
+    anyhow::ensure!(safe_entry_name(raw), "the archive has an entry outside its own folder: {raw:?}");
+    let stripped = raw.strip_prefix("./").unwrap_or(raw);
+    let trimmed = stripped.strip_suffix('/').unwrap_or(stripped);
+    if trimmed.is_empty() || trimmed == "." {
+        if is_dir && (raw == "." || raw == "./") {
+            return Ok(None);
+        }
+        bail!("the archive has an entry outside its own folder: {raw:?}");
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        anyhow::ensure!(
+            !seg.is_empty() && seg != "." && seg != "..",
+            "the archive has an unsafe path segment {seg:?} in {raw:?}"
+        );
+        parts.push(seg);
+    }
+    // Cross-check with Path::components() to guarantee exclusively Normal segments.
+    let joined = parts.join("/");
+    for c in Path::new(&joined).components() {
+        anyhow::ensure!(
+            matches!(c, std::path::Component::Normal(_)),
+            "the archive has an entry outside its own folder: {raw:?}"
+        );
+    }
+    Ok(Some(joined))
+}
+
+/// Parses the 5 fixed columns of `LC_ALL=C tar --numeric-owner -tvf` (`perms owner size date time <rest>`)
+/// and returns `(kind, size, rest)` so symlink targets can be extracted by stripping exact `name + " -> "`
+/// rather than splitting on the first `" -> "` (which fails when `name` itself contains `" -> "`).
+fn split_tar_long_columns(long: &str) -> Option<(char, u64, &str)> {
+    let bytes = long.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut cols: [&str; 5] = [""; 5];
+    for col in &mut cols {
+        while i < len && bytes[i] == b' ' {
+            i += 1;
+        }
+        let start = i;
+        while i < len && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if start == i {
+            return None;
+        }
+        *col = &long[start..i];
+    }
+    if i >= len || bytes[i] != b' ' {
+        return None;
+    }
+    i += 1;
+    let kind = cols[0].chars().next()?;
+    let size = cols[2].parse::<u64>().ok().unwrap_or(0);
+    Some((kind, size, &long[i..]))
 }
 
 /// Every symlink under `root` must resolve inside `root` (a link to /home/... or ../../ would let the conversion write
@@ -574,27 +641,50 @@ fn unpack_tar(tarball: &Path, un: &Path, max_bytes: u64, max_files: u64) -> Resu
 
     let (mut n, mut declared) = (0u64, 0u64);
     let mut symlink_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut norm_names: Vec<String> = Vec::with_capacity(shorts.len());
-    for (long, name) in longs.iter().zip(shorts.iter()) {
-        anyhow::ensure!(safe_entry_name(name), "the archive has an entry outside its own folder: {name:?}");
-        let kind = long.chars().next();
-        anyhow::ensure!(matches!(kind, Some('-' | 'd' | 'l')), "the archive has an entry that is not a file, folder or symbolic link: {name:?}");
-        let norm = name.trim_start_matches("./").trim_end_matches('/').to_string();
-        if kind == Some('l') {
-            let target = long
-                .split_once(" -> ")
-                .map(|(_, t)| t)
-                .ok_or_else(|| anyhow::anyhow!("tar symlink entry {name:?} has unreadable target"))?;
+    let mut non_symlink_paths: Vec<String> = Vec::with_capacity(shorts.len());
+    let mut all_paths: Vec<String> = Vec::with_capacity(shorts.len());
+    for (&long, &name) in longs.iter().zip(shorts.iter()) {
+        let (kind, size, rest) = split_tar_long_columns(long)
+            .ok_or_else(|| anyhow::anyhow!("tar listing line could not be parsed: {long:?}"))?;
+        anyhow::ensure!(
+            matches!(kind, '-' | 'd' | 'l'),
+            "the archive has an entry that is not a file, folder or symbolic link: {name:?}"
+        );
+        let Some(norm) = normalize_tar_path(name, kind == 'd')? else {
+            n += 1;
+            continue;
+        };
+        if kind == 'l' {
+            let target = rest
+                .strip_prefix(name)
+                .and_then(|s| s.strip_prefix(" -> "))
+                .ok_or_else(|| anyhow::anyhow!("tar symlink entry {name:?} has unreadable or mismatched target"))?;
+            anyhow::ensure!(
+                !target.contains('\\') && !target.bytes().any(|b| b < 0x20 || b == 0x7f),
+                "tar symlink entry {name:?} has unsafe target {target:?}"
+            );
             let _ = crate::safepath::validate_symlink_target(un, Path::new(&norm), Path::new(target))?;
             symlink_dirs.insert(norm.clone());
+        } else {
+            anyhow::ensure!(
+                rest == name,
+                "tar listing name mismatch (possible C-escaped path): {name:?}"
+            );
+            non_symlink_paths.push(norm.clone());
         }
-        declared = declared.saturating_add(long.split_whitespace().nth(2).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0));
-        norm_names.push(norm);
+        declared = declared.saturating_add(size);
+        all_paths.push(norm);
         n += 1;
     }
     anyhow::ensure!(n <= max_files, "the archive has {n} entries (more than {max_files})");
     anyhow::ensure!(declared <= max_bytes, "the archive unpacks to {declared} bytes (more than {max_bytes})");
-    for p in &norm_names {
+    for p in &non_symlink_paths {
+        anyhow::ensure!(
+            !symlink_dirs.contains(p.as_str()),
+            "the archive overwrites symbolic link {p:?}"
+        );
+    }
+    for p in &all_paths {
         let mut cur = Path::new(p).parent();
         while let Some(anc) = cur {
             let anc_s = anc.to_string_lossy();
@@ -699,12 +789,20 @@ pub fn is_url(s: &str) -> bool {
     l.starts_with("https://") || l.starts_with("http://")
 }
 
+fn ensure_remote_fetch_allowed(input: &str, devices_only: bool) -> Result<()> {
+    if devices_only {
+        bail!("remote app URL downloads are disabled when X86SIM_MCP_DEVICES_ONLY is set: {input:?}");
+    }
+    Ok(())
+}
+
 /// An http(s) URL downloaded (curl) into downloads_dir()/<hash of the URL>/<its file name>; asked again, the copy is
 /// kept when the server says it has not changed (If-Modified-Since). Anything else is returned as it is.
 pub fn fetch(input: &str) -> Result<PathBuf> {
     if !is_url(input) {
         return Ok(PathBuf::from(input));
     }
+    ensure_remote_fetch_allowed(input, std::env::var_os("X86SIM_MCP_DEVICES_ONLY").is_some())?;
     use sha2::Digest;
     let key = crate::hex(&sha2::Sha256::digest(input.as_bytes())[..8]);
     let name = input.split(['?', '#']).next().unwrap_or("").rsplit('/').next().filter(|n| !n.is_empty() && *n != "." && *n != "..").unwrap_or("download");
@@ -1465,6 +1563,58 @@ mod tests {
         let un_tar = d.join("un-tar");
         std::fs::create_dir_all(&un_tar).unwrap();
         assert!(unpack_tar(&tar_path, &un_tar, 1 << 20, 100).is_err());
+
+        // 6. Tar internal `/./` normalization bypass (`a/./s1/pwned.txt`) rejected before extraction.
+        let dot_src = d.join("dot-src");
+        std::fs::create_dir_all(dot_src.join("a/real")).unwrap();
+        std::fs::write(dot_src.join("a/real/pwned.txt"), b"pwn").unwrap();
+        let dot_tar = d.join("dot-seg.tar");
+        assert!(
+            Command::new("tar")
+                .args(["-cf"])
+                .arg(&dot_tar)
+                .args(["--transform", "s,^a/real,a/./s1,", "-C"])
+                .arg(&dot_src)
+                .arg("a/real/pwned.txt")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(unpack_tar(&dot_tar, &un_tar, 1 << 20, 100).is_err(), "internal /./ tar entry must be rejected");
+
+        // 7. Tar symlink whose own filename contains `" -> "` pointing outside must NOT fool target extraction
+        //    (old split_once(" -> ") parsed `"safe -> ../outside"` as a harmless relative path!).
+        let arrow_src = d.join("arrow-src");
+        std::fs::create_dir_all(&arrow_src).unwrap();
+        std::os::unix::fs::symlink("../outside", arrow_src.join("innocent -> safe")).unwrap();
+        let arrow_tar = d.join("arrow-sym.tar");
+        assert!(
+            Command::new("tar")
+                .args(["-cf"])
+                .arg(&arrow_tar)
+                .args(["-C"])
+                .arg(&arrow_src)
+                .arg("innocent -> safe")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(unpack_tar(&arrow_tar, &un_tar, 1 << 20, 100).is_err(), "symlink name containing ' -> ' must not bypass target validation");
+
+        // 8. Chained-symlink `..`-after-normal escape in zip rejected.
+        let chain_zip = d.join("chain-sym.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&chain_zip).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.add_symlink("a/b/c/s1", "../../..", opts).unwrap();
+            z.add_symlink("escape", "a/b/c/s1/../../../../etc/passwd", opts).unwrap();
+            z.finish().unwrap();
+        }
+        assert!(unpack(&chain_zip, &un, 1 << 20, 100).is_err(), "chained-symlink escape in zip must be rejected");
+
+        // 9. Hermetic SSRF defense-in-depth: remote URLs rejected when X86SIM_MCP_DEVICES_ONLY is active.
+        assert!(ensure_remote_fetch_allowed("https://example.com/a.ipa", true).is_err());
+        assert!(ensure_remote_fetch_allowed("https://example.com/a.ipa", false).is_ok());
 
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -24,12 +24,11 @@ if [ -n "${X86SIM_LIMITS_FROM_FILE:-}" ]; then
 			# Single-line value: treat as one KEY=VALUE record if it starts with a known limit key,
 			# otherwise split on spaces for legacy multi-key callers without spaces in values.
 			_x86sim_head=${X86SIM_LIMITS_FROM_FILE# }
-			_x86sim_hk=${_x86sim_head%%=*}
 			case "$_x86sim_head" in
 				*" X86SIM_"*=*) IFS=' ' ;;
 				*) IFS=$_x86sim_nl ;;
 			esac
-			unset _x86sim_head _x86sim_hk
+			unset _x86sim_head
 			;;
 	esac
 	for _kv in $X86SIM_LIMITS_FROM_FILE; do

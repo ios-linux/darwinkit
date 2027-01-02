@@ -16,6 +16,7 @@ import Musl
 #elseif os(Windows)
 import WinSDK
 #endif
+import CXKit
 import ConcurrencyExtras
 import Dependencies
 import XUtils
@@ -46,7 +47,7 @@ public enum SecretFileSecurity: Sendable {
     #if os(Windows)
     private static let cachedWindowsSID = LockIsolated<String?>(nil)
 
-    private static func system32Executable(_ name: String) -> String {
+    fileprivate static func system32Executable(_ name: String) -> String {
         let env = ProcessInfo.processInfo.environment
         let sysRoot = env.first { $0.key.caseInsensitiveCompare("SystemRoot") == .orderedSame }?.value
             ?? env.first { $0.key.caseInsensitiveCompare("WINDIR") == .orderedSame }?.value
@@ -58,26 +59,21 @@ public enum SecretFileSecurity: Sendable {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = arguments
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
+        // Merge stderr into stdout on a single pipe so large error output can never deadlock a second pipe.
+        let combinedPipe = Pipe()
+        proc.standardOutput = combinedPipe
+        proc.standardError = combinedPipe
         try proc.run()
-        // Drain both pipes before waitUntilExit() to prevent pipe-buffer deadlock on Windows.
-        let outData = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
-        let errData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
+        let combinedData = (try? combinedPipe.fileHandleForReading.readToEnd()) ?? Data()
         proc.waitUntilExit()
-        let stdout = String(decoding: outData, as: UTF8.self)
-        let stderr = String(decoding: errData, as: UTF8.self)
+        let output = String(decoding: combinedData, as: UTF8.self)
         guard proc.terminationStatus == 0 else {
-            let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-                : stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
             throw KeyValueStorageError.securityFailure(
                 "\(executable) exited with status \(proc.terminationStatus): \(detail)"
             )
         }
-        return stdout
+        return output
     }
 
     /// Resolves the current Windows user SID (`S-1-...`) via `whoami /user /fo csv /nh`
@@ -105,11 +101,12 @@ public enum SecretFileSecurity: Sendable {
     }
     #endif
 
-    /// Overwrites an in-memory secret buffer with zero bytes and releases its storage.
+    /// Overwrites an in-memory secret buffer with zero bytes via `xkit_secure_zero` (immune to DSE)
+    /// and releases its storage.
     public static func zeroBytes(_ data: inout Data) {
-        data.withUnsafeMutableBytes { buf in
-            for idx in buf.indices {
-                buf[idx] = 0
+        if !data.isEmpty {
+            data.withUnsafeMutableBytes { buf in
+                xkit_secure_zero(buf.baseAddress, buf.count)
             }
         }
         data.removeAll(keepingCapacity: false)
@@ -143,14 +140,13 @@ public enum SecretFileSecurity: Sendable {
     }
 
     /// Restricts `url` so only the current user can access it (`0700`/`0600` on POSIX, `*<SID>` NTFS DACL on Windows).
-    /// Fails closed on any error (never swallows errors).
+    /// Applies Windows ACL restriction in a single atomic `icacls` call (never `/reset` first) and fails closed.
     public static func restrictOwnerOnly(at url: URL, isDirectory: Bool) throws {
         let native = url.nativeFileSystemPath
         #if os(Windows)
         let sid = try currentWindowsSID()
-        let grant = isDirectory ? "*\(sid):(OI)(CI)(F)" : "*\(sid):(F)"
+        let grant = isDirectory ? "*\(sid):(OI)(CI)F" : "*\(sid):F"
         let icacls = system32Executable("icacls.exe")
-        _ = try runWindowsTool(icacls, arguments: [native, "/reset"])
         _ = try runWindowsTool(icacls, arguments: [native, "/inheritance:r", "/grant:r", grant])
         #else
         let perm = isDirectory ? 0o700 : 0o600
@@ -228,7 +224,8 @@ public enum WindowsDPAPI: Sendable {
         zeroOutputAfterCopy: Bool,
         call: (UnsafeMutableRawPointer, UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Int32
     ) throws -> Data {
-        guard let mod = wide("crypt32.dll").withUnsafeBufferPointer({ LoadLibraryW($0.baseAddress) }) else {
+        let crypt32Path = SecretFileSecurity.system32Executable("crypt32.dll")
+        guard let mod = wide(crypt32Path).withUnsafeBufferPointer({ LoadLibraryW($0.baseAddress) }) else {
             throw KeyValueStorageError.dpapiFailure(UInt32(GetLastError()))
         }
         defer { _ = FreeLibrary(mod) }
@@ -268,11 +265,8 @@ public enum WindowsDPAPI: Sendable {
         let outPtr = outBuf.load(fromByteOffset: blobPtrOffset, as: UnsafeMutablePointer<UInt8>?.self)
         defer {
             if let ptr = outPtr {
-                if zeroOutputAfterCopy {
-                    let n = Int(outCount)
-                    for idx in 0..<n {
-                        ptr[idx] = 0
-                    }
+                if zeroOutputAfterCopy && outCount > 0 {
+                    xkit_secure_zero(ptr, Int(outCount))
                 }
                 _ = LocalFree(UnsafeMutableRawPointer(ptr))
             }

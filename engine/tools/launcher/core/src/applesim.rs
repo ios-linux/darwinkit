@@ -159,8 +159,7 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
     let mut left: Vec<&str> = members.iter().map(|m| m.0.as_str()).chain([XCODE_VERSION]).collect();
     left.sort();
     left.dedup();
-    #[cfg(windows)]
-    let mut deferred_links: Vec<(PathBuf, PathBuf, PathBuf)> = vec![];
+    let mut deferred_links: Vec<(String, String)> = vec![];
     crate::xip::system_resources(
         &pkg,
         &mut |e, r| {
@@ -173,30 +172,17 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
                         crate::safepath::create_dir_all(root, rel)?;
                     }
                     0o120000 => {
-                        let p = crate::safepath::join(root, rel)?;
-                        if let Some(parent_rel) = Path::new(rel).parent() {
-                            crate::safepath::create_dir_all(root, parent_rel)?;
-                        }
-                        if std::fs::symlink_metadata(&p).is_err() {
-                            ensure!(e.size <= 4096, "link {rel} has a {}-byte target", e.size);
-                            let raw_target = crate::xip::read_all(r)?;
-                            let target_str = String::from_utf8(raw_target)
-                                .map_err(|_| anyhow::anyhow!("link {rel} has non-UTF-8 target"))?;
-                            let resolved = crate::safepath::validate_symlink_target(
-                                root,
-                                Path::new(rel),
-                                Path::new(&target_str),
-                            )?;
-                            #[cfg(unix)]
-                            {
-                                let _ = resolved;
-                                std::os::unix::fs::symlink(&target_str, &p)?;
-                            }
-                            #[cfg(windows)]
-                            {
-                                deferred_links.push((PathBuf::from(target_str), p, resolved));
-                            }
-                        }
+                        let _ = crate::safepath::join(root, rel)?;
+                        ensure!(e.size <= 4096, "link {rel} has a {}-byte target", e.size);
+                        let raw_target = crate::xip::read_all(r)?;
+                        let target_str = String::from_utf8(raw_target)
+                            .map_err(|_| anyhow::anyhow!("link {rel} has non-UTF-8 target"))?;
+                        let _ = crate::safepath::validate_symlink_target(
+                            root,
+                            Path::new(rel),
+                            Path::new(&target_str),
+                        )?;
+                        deferred_links.push((rel.to_string(), target_str));
                     }
                     0o100000 => {
                         let p = crate::safepath::join(root, rel)?;
@@ -228,10 +214,53 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
             Ok(!left.is_empty())
         },
     )?;
+    // Materialize deferred symlinks ONLY after all directories and regular files are extracted so
+    // no regular file can ever be written through an earlier symlink entry.
+    #[cfg(unix)]
+    {
+        for (rel, target_str) in deferred_links {
+            let p = crate::safepath::join(root, &rel)?;
+            if let Some(parent_rel) = Path::new(&rel).parent() {
+                crate::safepath::create_dir_all(root, parent_rel)?;
+            }
+            if std::fs::symlink_metadata(&p).is_err() {
+                std::os::unix::fs::symlink(&target_str, &p)?;
+            }
+        }
+        verify_contained_symlinks(root)?;
+    }
     #[cfg(windows)]
-    for (target, dst, resolved) in deferred_links {
-        if std::fs::symlink_metadata(&dst).is_err() && resolved.exists() {
-            crate::platform::symlink_archive_confined(root, &target, &dst, &resolved)?;
+    {
+        // Multi-pass resolution (up to 8 passes) handles reverse-ordered chained framework symlinks
+        // (e.g. `Foo -> Versions/Current/Foo` emitted before `Versions/Current -> A`) while checking
+        // canonical containment inside `root` at every step.
+        let mut pending = deferred_links;
+        for _ in 0..8 {
+            if pending.is_empty() {
+                break;
+            }
+            let mut next = Vec::new();
+            let mut made_progress = false;
+            for (rel, target_str) in pending {
+                let dst = crate::safepath::join(root, &rel)?;
+                if std::fs::symlink_metadata(&dst).is_ok() {
+                    continue;
+                }
+                let target_path = dst.parent().unwrap_or(root).join(&target_str);
+                if target_path.exists() {
+                    if let Some(parent_rel) = Path::new(&rel).parent() {
+                        crate::safepath::create_dir_all(root, parent_rel)?;
+                    }
+                    crate::platform::symlink_archive_confined(root, Path::new(&target_str), &dst)?;
+                    made_progress = true;
+                } else {
+                    next.push((rel, target_str));
+                }
+            }
+            pending = next;
+            if !made_progress {
+                break;
+            }
         }
     }
     left.retain(|m| *m != XCODE_VERSION);
@@ -265,6 +294,76 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
     stamp.serialize(&mut serde_json::Serializer::with_formatter(&mut b, serde_json::ser::PrettyFormatter::with_indent(b" ")))?;
     std::fs::write(root.join("stamp.json"), b)?;
     Ok(stamp)
+}
+
+/// Post-extraction canonical containment audit over every symlink materialized inside `root`.
+/// Ensures chained symlinks (and dangling symlinks) can never resolve outside `root.canonicalize()`.
+#[cfg(unix)]
+fn verify_contained_symlinks(root: &Path) -> Result<()> {
+    let canon_root = root.canonicalize()?;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let p = entry.path();
+            let ft = entry.file_type()?;
+            if ft.is_symlink() {
+                let target = std::fs::read_link(&p)?;
+                ensure!(
+                    !target.is_absolute(),
+                    "extracted symlink {} has absolute target {}",
+                    p.display(),
+                    target.display()
+                );
+                if p.exists() {
+                    let canon = p.canonicalize()?;
+                    ensure!(
+                        canon.starts_with(&canon_root),
+                        "extracted symlink {} resolves outside extraction root ({})",
+                        p.display(),
+                        canon.display()
+                    );
+                } else {
+                    // Dangling symlink: walk hop-by-hop checking canonical parent containment.
+                    let mut cur = p.clone();
+                    let mut hops = 0usize;
+                    while cur.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+                        hops += 1;
+                        ensure!(hops <= 40, "extracted symlink loop at {}", p.display());
+                        let t = std::fs::read_link(&cur)?;
+                        ensure!(!t.is_absolute(), "extracted symlink chain {} became absolute", p.display());
+                        let parent_canon = cur.parent().unwrap_or(root).canonicalize()?;
+                        ensure!(
+                            parent_canon.starts_with(&canon_root),
+                            "extracted symlink chain {} escaped extraction root",
+                            p.display()
+                        );
+                        cur = parent_canon.join(t);
+                    }
+                    // Verify lexical/canonical position of final non-existent target stays inside canon_root.
+                    let mut norm = PathBuf::new();
+                    for c in cur.components() {
+                        match c {
+                            std::path::Component::ParentDir => {
+                                norm.pop();
+                            }
+                            std::path::Component::CurDir => {}
+                            other => norm.push(other.as_os_str()),
+                        }
+                    }
+                    ensure!(
+                        norm.starts_with(&canon_root),
+                        "extracted dangling symlink {} points outside extraction root ({})",
+                        p.display(),
+                        norm.display()
+                    );
+                }
+            } else if ft.is_dir() {
+                stack.push(p);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -321,7 +420,7 @@ mod tests {
         let victim = d.join("victim.txt");
         std::fs::write(&victim, b"untouched").unwrap();
 
-        // Malicious .xip attempting to plant an escaping symlink followed by a regular file overwrite.
+        // 1. Direct escaping symlink + overwrite attempt.
         let bad_link = format!("./{CS}Platforms/ios/evil");
         let pkg = vec![
             (bad_link.as_str(), 0o120777u32, &b"../../../../victim.txt"[..]),
@@ -331,6 +430,18 @@ mod tests {
         std::fs::write(&src, xip(&[], &pkg)).unwrap();
         let out = d.join("applesim");
         assert!(extract_into(&src, &out, &[], &mut |_| {}).is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+
+        // 2. Chained-symlink lexical-normalization escape (`s1 -> ../../..`, `escape -> a/b/s1/../../../../victim.txt`).
+        let s1 = format!("./{CS}Platforms/ios/a/b/s1");
+        let esc = format!("./{CS}Platforms/ios/escape");
+        let chain_pkg = vec![
+            (s1.as_str(), 0o120777u32, &b"../../.."[..]),
+            (esc.as_str(), 0o120777u32, &b"a/b/s1/../../../../victim.txt"[..]),
+        ];
+        let chain_src = d.join("ChainEvil.xip");
+        std::fs::write(&chain_src, xip(&[], &chain_pkg)).unwrap();
+        assert!(extract_into(&chain_src, &out, &[], &mut |_| {}).is_err());
         assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
 
         let _ = std::fs::remove_dir_all(&d);

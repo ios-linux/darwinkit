@@ -427,7 +427,7 @@ impl Http {
         let _ = std::fs::remove_file(&dout);
         let _ = std::fs::remove_file(&bout);
         let mut c = Command::new("curl");
-        c.args(["-sS", "--compressed", "--connect-timeout", "30", "--max-time", "90", "-X", method, "-H"])
+        c.args(["-sS", "--compressed", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--max-time", "90", "-X", method, "-H"])
             .arg(format!("@{}", hfile.display()))
             .arg("-b")
             .arg(self.jar())
@@ -1341,7 +1341,7 @@ fn validate_download_rel_path(raw: &str) -> Result<String> {
         "unsafe Xcode download path (must start with single '/'): {raw:?}"
     );
     anyhow::ensure!(
-        !raw.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'@' | b'?' | b'#' | b'\\')),
+        !raw.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'@' | b'?' | b'#' | b'\\' | b'%')),
         "unsafe characters in Xcode download path: {raw:?}"
     );
     let segments: Vec<&str> = raw[1..].split('/').collect();
@@ -1395,7 +1395,7 @@ pub fn download_xcode(version: Option<&str>, dir: &Path, say: &mut dyn FnMut(&st
             say(&format!("resuming at {}", gb(have)));
         }
         let mut c = Command::new("curl");
-        c.args(["-sS", "--fail", "-L", "--connect-timeout", "30", "--speed-limit", "10240", "--speed-time", "60", "--keepalive-time", "30", "--retry", "5", "--retry-delay", "5", "-C", "-", "-H"])
+        c.args(["-sS", "--fail", "-L", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--speed-limit", "10240", "--speed-time", "60", "--keepalive-time", "30", "--retry", "5", "--retry-delay", "5", "-C", "-", "-H"])
             .arg(format!("User-Agent: {UA}"))
             .arg("-b")
             .arg(http.jar())
@@ -1558,21 +1558,23 @@ fn check_apple_xip_leaf(der: &[u8]) -> Result<()> {
     use x509_cert::Certificate;
 
     let cert = Certificate::from_der(der).context("the .xip's leaf certificate is not valid X.509 DER")?;
-    let mut cn = String::new();
-    let mut org = String::new();
+    let mut cns: Vec<String> = Vec::new();
+    let mut orgs: Vec<String> = Vec::new();
     for attr in cert.tbs_certificate.subject.0.iter().flat_map(|rdn| rdn.0.iter()) {
         if attr.oid == rfc4519::CN {
-            cn = String::from_utf8_lossy(attr.value.value()).into_owned();
+            cns.push(String::from_utf8_lossy(attr.value.value()).into_owned());
         } else if attr.oid.to_string() == "2.5.4.10" {
-            org = String::from_utf8_lossy(attr.value.value()).into_owned();
+            orgs.push(String::from_utf8_lossy(attr.value.value()).into_owned());
         }
     }
+    let valid_org = orgs.len() == 1 && orgs[0] == "Apple Inc.";
+    let valid_cn = cns.len() == 1
+        && (cns[0] == "Software Update"
+            || cns[0].starts_with("Apple Software Update")
+            || cns[0].starts_with("Developer ID Installer"));
     anyhow::ensure!(
-        org == "Apple Inc."
-            && (cn == "Software Update"
-                || cn.starts_with("Apple Software Update")
-                || cn.starts_with("Developer ID Installer")),
-        "the .xip's leaf certificate subject (CN={cn:?}, O={org:?}) is not an Apple software signing identity"
+        valid_org && valid_cn,
+        "the .xip's leaf certificate subject (CN={cns:?}, O={orgs:?}) is not an Apple software signing identity"
     );
     let eku_ext = cert
         .tbs_certificate
@@ -1659,14 +1661,23 @@ pub fn verify_xip(p: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
     std::fs::write(tmp.path().join("digest"), &digest)?;
     std::fs::write(tmp.path().join("sig"), &sig_bytes)?;
     let run = |args: &[&str]| -> Result<String> {
-        let o = Command::new("openssl").args(args).current_dir(tmp.path()).stdin(Stdio::null()).output().context("running openssl (needed to check Apple's signature)")?;
+        let o = Command::new("openssl")
+            .args(args)
+            .current_dir(tmp.path())
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR")
+            .stdin(Stdio::null())
+            .output()
+            .context("running openssl (needed to check Apple's signature)")?;
         if !o.status.success() {
             bail!("{}", String::from_utf8_lossy(&o.stdout).trim().to_string() + String::from_utf8_lossy(&o.stderr).trim());
         }
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     };
-    // an old Xcode's leaf certificate may have expired since: the chain is checked without the time
-    run(&["verify", "-no_check_time", "-CAfile", "root.pem", "-untrusted", "chain.pem", "leaf.pem"]).context("the .xip's certificate chain doesn't check out")?;
+    // Isolate from the system trust store (-no-CApath -no-CAstore + scrubbed SSL_CERT_FILE/DIR) so ONLY the
+    // pinned Apple Root CA in root.pem is trusted; old Xcode certs may have expired so -no_check_time is kept.
+    run(&["verify", "-no_check_time", "-no-CApath", "-no-CAstore", "-CAfile", "root.pem", "-untrusted", "chain.pem", "leaf.pem"])
+        .context("the .xip's certificate chain doesn't check out")?;
     run(&["x509", "-in", "leaf.pem", "-pubkey", "-noout", "-out", "leaf.pub"])?;
     run(&["pkeyutl", "-verify", "-pubin", "-inkey", "leaf.pub", "-in", "digest", "-sigfile", "sig", "-pkeyopt", &format!("digest:{md}")])
         .context("Apple's signature over the .xip doesn't match")?;
@@ -1895,6 +1906,10 @@ mod tests {
             "/Developer_Tools/Xcode.xip?a=b",
             "/Developer_Tools/Xcode.xip#frag",
             "/Developer_Tools/user@evil/Xcode.xip",
+            "/Developer_Tools/%2e%2e/Xcode.xip",
+            "/Developer_Tools/%2f/Xcode.xip",
+            "/Developer_Tools/%40evil.com/Xcode.xip",
+            "/Developer_Tools/Xcode%00.xip",
             "/Developer_Tools/.hidden.xip",
             "/Developer_Tools/Xcode.dmg",
         ] {

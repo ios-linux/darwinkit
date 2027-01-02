@@ -69,7 +69,7 @@ pub fn version_key(v: &str) -> Option<(u32, u32, u32, u32)> {
 
 fn curl_json(url: &str) -> Result<serde_json::Value> {
     let out = Command::new("curl")
-        .args(["-fsSL", "--connect-timeout", "15", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: x86sim-launcher", url])
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: x86sim-launcher", url])
         .stdin(Stdio::null())
         .output()
         .context("running curl")?;
@@ -139,7 +139,7 @@ pub fn install(rel: &Release, target: &Path, done: Arc<AtomicU64>) -> Result<Pat
     let part = dir.join(format!(".{asset_name}.part"));
     let _ = std::fs::remove_file(&part);
     let mut child = Command::new("curl")
-        .args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-H", "User-Agent: x86sim-launcher", "-o"])
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-H", "User-Agent: x86sim-launcher", "-o"])
         .arg(&part)
         .arg(&rel.asset_url)
         .stdin(Stdio::null())
@@ -168,7 +168,7 @@ pub fn install(rel: &Release, target: &Path, done: Arc<AtomicU64>) -> Result<Pat
     done.store(std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
     // checksum (the release's SHA256SUMS); refuse an AppImage that doesn't match or can't be checked
     let check = (|| -> Result<()> {
-        let out = Command::new("curl").args(["-fsSL", "--connect-timeout", "15", "--max-time", "30", sums_url]).stdin(Stdio::null()).output()?;
+        let out = Command::new("curl").args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--max-time", "30", sums_url]).stdin(Stdio::null()).output()?;
         anyhow::ensure!(out.status.success(), "couldn't fetch SHA256SUMS");
         let sums = String::from_utf8_lossy(&out.stdout);
         let want = sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| n.trim() == asset_name).map(|(h, _)| h.to_string())).context("SHA256SUMS doesn't list the AppImage")?;

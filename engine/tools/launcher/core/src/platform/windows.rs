@@ -82,12 +82,22 @@ pub fn symlink_auto(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// Archive-safe symlink creation on Windows: `target` must already be validated to resolve strictly
-/// inside `root` (`safepath::validate_symlink_target`). Verifies canonical containment inside `root`
-/// BEFORE creating a symlink OR falling back to a copy (when Developer Mode is OFF) — never
-/// hard-linking and never touching files outside `root`.
-pub fn symlink_archive_confined(root: &Path, target: &Path, dst: &Path, resolved_in_root: &Path) -> std::io::Result<()> {
+/// inside `root` (`safepath::validate_symlink_target`). Canonicalizes both `dst.parent()` AND
+/// `dst.parent().join(target)` against `root.canonicalize()` BEFORE creating a symlink OR falling
+/// back to a copy (when Developer Mode is OFF) — never hard-linking and never escaping `root` even
+/// through pre-existing intermediate symlinks.
+pub fn symlink_archive_confined(root: &Path, target: &Path, dst: &Path) -> std::io::Result<()> {
     let canon_root = std::fs::canonicalize(root)?;
-    let canon_src = std::fs::canonicalize(resolved_in_root)?;
+    let dst_parent = dst.parent().unwrap_or(root);
+    let canon_parent = std::fs::canonicalize(dst_parent)?;
+    if !canon_parent.starts_with(&canon_root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refusing archive symlink with parent outside root: {}", canon_parent.display()),
+        ));
+    }
+    let joined_target = dst_parent.join(target);
+    let canon_src = std::fs::canonicalize(&joined_target)?;
     if !canon_src.starts_with(&canon_root) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -545,14 +555,14 @@ mod tests {
         // Confined fallback on an inside file succeeds; overwriting dst via safepath::create_file
         // must never mutate inside_src (no hard link sharing the same file identity).
         let dst = root.join("alias.txt");
-        symlink_archive_confined(&root, Path::new("src.txt"), &dst, &inside_src).unwrap();
+        symlink_archive_confined(&root, Path::new("src.txt"), &dst).unwrap();
         std::io::Write::write_all(&mut crate::safepath::create_file(&dst).unwrap(), b"overwritten").unwrap();
         assert_eq!(std::fs::read(&inside_src).unwrap(), b"inside-data");
 
-        // Attempting to materialize a symlink whose resolved target lies outside root is always rejected
+        // Attempting to materialize a symlink whose canonical target lies outside root is always rejected
         // (both with Developer Mode ON and OFF).
         let esc_dst = root.join("escape.txt");
-        assert!(symlink_archive_confined(&root, Path::new("../outside/victim.txt"), &esc_dst, &victim).is_err());
+        assert!(symlink_archive_confined(&root, Path::new("../outside/victim.txt"), &esc_dst).is_err());
         assert_eq!(std::fs::read(&victim).unwrap(), b"secret-outside");
 
         let _ = std::fs::remove_dir_all(&base);

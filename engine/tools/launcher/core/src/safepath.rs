@@ -161,15 +161,24 @@ pub fn validate_symlink_target(root: &Path, link_rel: &Path, target: &Path) -> R
             }
         }
     }
+    let mut seen_normal = false;
     for c in target.components() {
         match c {
             Component::CurDir => {}
             Component::Normal(n) => {
                 let s = n.to_str().ok_or_else(|| anyhow::anyhow!("non-UTF-8 symlink target component"))?;
                 validate_component(s, target)?;
+                seen_normal = true;
                 stack.push(s.to_string());
             }
             Component::ParentDir => {
+                if seen_normal {
+                    bail!(
+                        "archive symlink {} -> {:?} contains '..' after normal component (chained-symlink escape)",
+                        link_rel.display(),
+                        target_str
+                    );
+                }
                 if stack.pop().is_none() {
                     bail!("archive symlink {} -> {:?} escapes extraction root", link_rel.display(), target_str);
                 }
@@ -359,9 +368,16 @@ mod tests {
             assert!(create_dir_all(&root, &bad).is_err());
         }
 
-        // 4. Symlink target containment checks block escaping & absolute targets.
+        // 4. Symlink target containment checks block escaping, absolute, and chained-symlink `..`-after-normal targets.
         assert!(validate_symlink_target(&root, Path::new("a/b/link"), Path::new("../ok")).is_ok());
+        assert!(validate_symlink_target(&root, Path::new("a/b/link"), Path::new("../../ok/sub")).is_ok());
         assert!(validate_symlink_target(&root, Path::new("a/link"), Path::new("../../escape")).is_err());
+        assert!(validate_symlink_target(&root, Path::new("a/b/c/s1"), Path::new("../../../..")).is_err());
+        assert!(
+            validate_symlink_target(&root, Path::new("escape"), Path::new("a/b/c/s1/../../../../etc/passwd")).is_err(),
+            "chained-symlink '..' after normal component must be rejected"
+        );
+        assert!(validate_symlink_target(&root, Path::new("a/b/link"), Path::new("../c/../d")).is_err());
         assert!(validate_symlink_target(&root, Path::new("a/link"), Path::new("/etc/passwd")).is_err());
         assert!(validate_windows_component("CON", Path::new("CON")).is_err());
         assert!(validate_windows_component("foo:ads", Path::new("foo:ads")).is_err());

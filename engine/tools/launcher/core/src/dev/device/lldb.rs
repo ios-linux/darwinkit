@@ -68,7 +68,7 @@ fn validate_ios_token<'a>(label: &str, raw: &'a str) -> Result<&'a str> {
 /// Validates a string interpolated inside a double-quoted LLDB command or Python `SBFileSpec("...")`.
 fn validate_lldb_quoted(label: &str, val: &str) -> Result<()> {
     anyhow::ensure!(
-        !val.bytes().any(|b| b < 0x20 || b == 0x7f || matches!(b, b'"' | b'\\')),
+        !val.bytes().any(|b| b < 0x20 || b == 0x7f || matches!(b, b'"' | b'\\' | b'`')),
         "unsafe characters in LLDB {label}: {val:?}"
     );
     Ok(())
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn lldb_quoted_validation_blocks_injection() {
         validate_lldb_quoted("sysroot", "/home/u/.cache/DeviceSupport/18.3 (22D68)").unwrap();
-        for bad in ["a\"b", "a\\b", "a\nb", "a\rb", "a\0b"] {
+        for bad in ["a\"b", "a\\b", "a`id`b", "a\nb", "a\rb", "a\0b"] {
             assert!(validate_lldb_quoted("sysroot", bad).is_err(), "must reject {bad:?}");
         }
     }

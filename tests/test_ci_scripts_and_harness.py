@@ -8,6 +8,7 @@ import io
 import lzma
 import os
 from pathlib import Path
+import shutil
 import stat
 import struct
 import subprocess
@@ -582,10 +583,27 @@ class TestWaveO0PR2SecurityRegressions(unittest.TestCase):
             self.assertEqual(res2.returncode, 0, res2.stderr)
             self.assertEqual(res2.stdout, "unset")
 
-    @unittest.skipIf(os.name == "nt" or os.geteuid() != 0, "requires Linux root for install-helper.sh")
+    @unittest.skipIf(os.name == "nt", "POSIX install-helper.sh test")
     def test_install_helper_rejects_symlinks_and_bad_manifest_before_suid(self) -> None:
         helper = REPO_ROOT / "engine/build/release/install-helper.sh"
+
+        # Support root, unprivileged userns (`unshare -r`), or passwordless `sudo -n` (ubuntu-24.04 CI runners).
+        mode = None
+        if os.geteuid() == 0:
+            mode = "root"
+        elif shutil.which("unshare") and subprocess.run(
+            ["unshare", "-r", "true"], capture_output=True, check=False
+        ).returncode == 0:
+            mode = "unshare"
+        elif shutil.which("sudo") and subprocess.run(
+            ["sudo", "-n", "true"], capture_output=True, check=False
+        ).returncode == 0:
+            mode = "sudo"
+        else:
+            self.skipTest("requires root, unshare -r, or passwordless sudo -n")
+
         with tempfile.TemporaryDirectory(prefix="dk-sec13-ih-") as td:
+            os.chmod(td, 0o755)
             root = Path(td)
             opt_dir = root / "opt"
             src = root / "stage"
@@ -597,49 +615,75 @@ class TestWaveO0PR2SecurityRegressions(unittest.TestCase):
             os.symlink(victim, src / "bin/darling")
             (src / "bin/darlingserver").write_bytes(b"\x7fELF" + b"\x00" * 60)
 
-            env = dict(os.environ, X86SIM_OPT=str(opt_dir))
-            res = subprocess.run(
-                ["sh", str(helper), "install", str(src), "0123456789abcdef"],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(res.returncode, 0)
-            self.assertEqual(stat.S_IMODE(victim.stat().st_mode) & 0o4000, 0, "victim binary must never gain setuid bit")
+            def run_helper(*args: str) -> subprocess.CompletedProcess[str]:
+                if mode == "root":
+                    return subprocess.run(
+                        ["sh", str(helper), *args],
+                        env=dict(os.environ, X86SIM_OPT=str(opt_dir)),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                if mode == "unshare":
+                    return subprocess.run(
+                        ["unshare", "-r", "sh", str(helper), *args],
+                        env=dict(os.environ, X86SIM_OPT=str(opt_dir)),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                return subprocess.run(
+                    ["sudo", "-n", "env", f"X86SIM_OPT={opt_dir}", "sh", str(helper), *args],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
 
-            # Real ELF files with wrong SHA-256 manifest must be rejected.
-            (src / "bin/darling").unlink()
-            (src / "bin/darling").write_bytes(b"\x7fELF" + b"\x01" * 60)
-            os.chmod(src / "bin/darling", 0o755)
-            os.chmod(src / "bin/darlingserver", 0o755)
-            bad_manifest = root / "bad.sha256"
-            bad_manifest.write_text(f"{'0' * 64}  bin/darling\n{'0' * 64}  bin/darlingserver\n", encoding="utf-8")
-            res_bad = subprocess.run(
-                ["sh", str(helper), "install", str(src), "0123456789abcdef", str(bad_manifest)],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(res_bad.returncode, 0)
-            self.assertFalse((opt_dir / "darling-0123456789abcdef").exists())
+            try:
+                res = run_helper("install", str(src), "0123456789abcdef")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(stat.S_IMODE(victim.stat().st_mode) & 0o4000, 0, "victim binary must never gain setuid bit")
 
-            # Real ELF files with matching SHA-256 manifest succeed and set 4755 on bin/darling.
-            d_sha = hashlib.sha256((src / "bin/darling").read_bytes()).hexdigest()
-            s_sha = hashlib.sha256((src / "bin/darlingserver").read_bytes()).hexdigest()
-            good_manifest = root / "good.sha256"
-            good_manifest.write_text(f"{d_sha}  bin/darling\n{s_sha}  bin/darlingserver\n", encoding="utf-8")
-            res_ok = subprocess.run(
-                ["sh", str(helper), "install", str(src), "0123456789abcdef", str(good_manifest)],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
-            installed_darling = opt_dir / "darling-0123456789abcdef/bin/darling"
-            self.assertEqual(stat.S_IMODE(installed_darling.stat().st_mode), 0o4755)
+                # Real ELF files with wrong SHA-256 manifest must be rejected.
+                (src / "bin/darling").unlink()
+                (src / "bin/darling").write_bytes(b"\x7fELF" + b"\x01" * 60)
+                os.chmod(src / "bin/darling", 0o755)
+                os.chmod(src / "bin/darlingserver", 0o755)
+                bad_manifest = root / "bad.sha256"
+                bad_manifest.write_text(f"{'0' * 64}  bin/darling\n{'0' * 64}  bin/darlingserver\n", encoding="utf-8")
+                res_bad = run_helper("install", str(src), "0123456789abcdef", str(bad_manifest))
+                self.assertNotEqual(res_bad.returncode, 0)
+                self.assertFalse((opt_dir / "darling-0123456789abcdef").exists())
+
+                # Multi-segment manifest path whose parent directory is a symlink must be rejected.
+                outside_dir = root / "outside-dir"
+                outside_dir.mkdir()
+                outside_file = outside_dir / "extra.bin"
+                outside_file.write_bytes(b"extra")
+                os.symlink(outside_dir, src / "sub")
+                d_sha = hashlib.sha256((src / "bin/darling").read_bytes()).hexdigest()
+                s_sha = hashlib.sha256((src / "bin/darlingserver").read_bytes()).hexdigest()
+                e_sha = hashlib.sha256(outside_file.read_bytes()).hexdigest()
+                sym_parent_manifest = root / "sym-parent.sha256"
+                sym_parent_manifest.write_text(
+                    f"{d_sha}  bin/darling\n{s_sha}  bin/darlingserver\n{e_sha}  sub/extra.bin\n",
+                    encoding="utf-8",
+                )
+                res_sym_parent = run_helper("install", str(src), "0123456789abcdef", str(sym_parent_manifest))
+                self.assertNotEqual(res_sym_parent.returncode, 0)
+                self.assertIn("symlink", res_sym_parent.stderr.lower())
+                (src / "sub").unlink()
+
+                # Real ELF files with matching SHA-256 manifest succeed and set 4755 on bin/darling.
+                good_manifest = root / "good.sha256"
+                good_manifest.write_text(f"{d_sha}  bin/darling\n{s_sha}  bin/darlingserver\n", encoding="utf-8")
+                res_ok = run_helper("install", str(src), "0123456789abcdef", str(good_manifest))
+                self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+                installed_darling = opt_dir / "darling-0123456789abcdef/bin/darling"
+                self.assertEqual(stat.S_IMODE(installed_darling.stat().st_mode), 0o4755)
+            finally:
+                if mode == "sudo" and opt_dir.exists():
+                    subprocess.run(["sudo", "-n", "rm", "-rf", str(opt_dir)], capture_output=True, check=False)
 
 
 if __name__ == "__main__":

@@ -459,7 +459,8 @@ public struct GradleFrameworkProducer: Sendable {
                     $0.key.caseInsensitiveCompare("ComSpec") == .orderedSame
                 }?.value ?? "C:\\Windows\\System32\\cmd.exe"
                 executablePath = FilePath(comSpec)
-                effectiveArgs = ["/c", nativeWrapperPath] + arguments
+                // /d disables Windows Registry AutoRun commands before executing the batch file.
+                effectiveArgs = ["/d", "/c", nativeWrapperPath] + arguments
             }
         } else {
             executablePath = FilePath(nativeWrapperPath)

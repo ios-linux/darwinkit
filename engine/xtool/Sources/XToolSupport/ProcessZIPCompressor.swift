@@ -32,6 +32,23 @@ package enum SafeZIPExtractor {
         return data
     }
 
+    private static let maxUncompressedBytes: UInt64 = 4 * 1024 * 1024 * 1024 // 4 GiB
+
+    private static let windowsReservedNames: Set<String> = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ]
+
+    private static func isWindowsReservedComponent(_ part: String) -> Bool {
+        if part.hasSuffix(".") || part.hasSuffix(" ") {
+            return true
+        }
+        let stem = part.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? part
+        let trimmed = stem.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        return windowsReservedNames.contains(trimmed.uppercased())
+    }
+
     private static func isDrivePrefixed(_ path: String) -> Bool {
         let chars = Array(path)
         return chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
@@ -59,12 +76,40 @@ package enum SafeZIPExtractor {
             if part == ".." {
                 throw StringError("Refusing zip archive entry escaping destination '\(raw)'.")
             }
+            if isWindowsReservedComponent(part) {
+                throw StringError("Refusing zip archive entry with Windows reserved component '\(part)' in '\(raw)'.")
+            }
             clean.append(part)
         }
         guard !clean.isEmpty else {
             throw StringError("Refusing empty zip archive entry path '\(raw)'.")
         }
         return clean.joined(separator: "/")
+    }
+
+    /// Validates ZIP extra fields (both Central Directory and Local File Header) against Info-ZIP
+    /// Unicode Path (0x7075) smuggling: any 0x7075 extra field MUST match `expectedNameBytes` byte-for-byte.
+    private static func validateExtraFields(_ extra: Data, expectedNameBytes: Data, rawName: String) throws {
+        var ecur = 0
+        while ecur + 4 <= extra.count {
+            let tag = readLE16(extra, ecur)
+            let sz = Int(readLE16(extra, ecur + 2))
+            ecur += 4
+            guard ecur + sz <= extra.count else {
+                throw StringError("Refusing malformed zip archive: truncated extra field for '\(rawName)'.")
+            }
+            if tag == 0x7075 {
+                // Info-ZIP Unicode Path Extra Field: version (1 byte, must be 1) + NameCRC32 (4 bytes) + UnicodeName.
+                guard sz >= 5, extra[extra.startIndex + ecur] == 1 else {
+                    throw StringError("Refusing malformed Info-ZIP Unicode Path (0x7075) extra field for '\(rawName)'.")
+                }
+                let unicodeBytes = Data(extra[(extra.startIndex + ecur + 5)..<(extra.startIndex + ecur + sz)])
+                guard unicodeBytes == expectedNameBytes else {
+                    throw StringError("Refusing zip archive with mismatched Info-ZIP Unicode Path (0x7075) extra field for '\(rawName)'.")
+                }
+            }
+            ecur += sz
+        }
     }
 
     private static func validateSymlinkTarget(entryPath: String, target: String) throws {
@@ -78,15 +123,20 @@ package enum SafeZIPExtractor {
             throw StringError("Refusing zip symlink '\(entryPath)' with unsafe or absolute target '\(target)'.")
         }
         var stack = Array(entryPath.split(separator: "/").dropLast().map(String.init))
+        var seenNormal = false
         for rawPart in target.split(separator: "/", omittingEmptySubsequences: true) {
             let part = String(rawPart)
             if part == "." { continue }
             if part == ".." {
+                guard !seenNormal else {
+                    throw StringError("Refusing zip symlink '\(entryPath)' -> '\(target)' containing '..' after normal component.")
+                }
                 guard !stack.isEmpty else {
                     throw StringError("Refusing zip symlink '\(entryPath)' -> '\(target)' escaping destination.")
                 }
                 stack.removeLast()
             } else {
+                seenNormal = true
                 stack.append(part)
             }
         }
@@ -172,6 +222,7 @@ package enum SafeZIPExtractor {
 
         let cd = try readExact(fh, offset: cdOffset, length: Int(cdSize))
         var cursor = 0
+        var totalUncompressed: UInt64 = 0
         var canonicalEntries: [String] = []
         var seenCanonical: [String: Bool] = [:] // folded path -> isDirectory
         var symlinkFoldedPaths: Set<String> = []
@@ -201,6 +252,7 @@ package enum SafeZIPExtractor {
             }
 
             let extraSlice = Data(cd[(nameStart + nameLen)..<(nameStart + nameLen + extraLen)])
+            try validateExtraFields(extraSlice, expectedNameBytes: nameBytes, rawName: rawName)
             if uncompSize == 0xFFFF_FFFF || compSize == 0xFFFF_FFFF || lfhOffset == 0xFFFF_FFFF {
                 var ecur = 0
                 while ecur + 4 <= extraSlice.count {
@@ -224,6 +276,12 @@ package enum SafeZIPExtractor {
                     ecur += sz
                 }
             }
+
+            let (nextTotal, overflow) = totalUncompressed.addingReportingOverflow(uncompSize)
+            guard !overflow, nextTotal <= maxUncompressedBytes else {
+                throw StringError("Refusing zip archive '\(archive.lastPathComponent)': uncompressed size exceeds \(maxUncompressedBytes) bytes.")
+            }
+            totalUncompressed = nextTotal
 
             let canonical = try canonicalizeEntryName(rawName)
             let folded = canonical.lowercased()
@@ -266,6 +324,10 @@ package enum SafeZIPExtractor {
             guard lfhNameBytes == nameBytes else {
                 throw StringError("Refusing zip archive with mismatched local/central entry name for '\(rawName)'.")
             }
+            if lfhExtraLen > 0 {
+                let lfhExtraBytes = try readExact(fh, offset: lfhNameOff + UInt64(lfhNameLen), length: lfhExtraLen)
+                try validateExtraFields(lfhExtraBytes, expectedNameBytes: nameBytes, rawName: rawName)
+            }
 
             if isSymlink {
                 guard (flags & 0x0001) == 0, method == 0, compSize == uncompSize, uncompSize <= 4096 else {
@@ -285,6 +347,10 @@ package enum SafeZIPExtractor {
 
             canonicalEntries.append(canonical)
             cursor = headerEnd
+        }
+
+        guard cursor == cd.count else {
+            throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': trailing unvalidated bytes in Central Directory.")
         }
 
         // Reject any archive where an entry writes beneath a symlink directory declared in the same archive.

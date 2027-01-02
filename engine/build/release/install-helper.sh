@@ -60,6 +60,22 @@ verify_manifest() {
 		case "$_rel" in
 			''|/*|*../*|*/..|..|*/./*|*\\*) echo "install-helper: unsafe manifest path $_rel" >&2; exit 2 ;;
 		esac
+		_walk=$_root
+		_rem=$_rel
+		while :; do
+			case "$_rem" in
+				*/*)
+					_seg=${_rem%%/*}
+					_rem=${_rem#*/}
+					[ -n "$_seg" ] && [ "$_seg" != "." ] && [ "$_seg" != ".." ] || { echo "install-helper: unsafe manifest path $_rel" >&2; exit 2; }
+					_walk="$_walk/$_seg"
+					[ -d "$_walk" ] && [ ! -L "$_walk" ] || { echo "install-helper: manifest parent missing or symlink: $_rel" >&2; exit 2; }
+					;;
+				*)
+					break
+					;;
+			esac
+		done
 		_target="$_root/$_rel"
 		[ -f "$_target" ] && [ ! -L "$_target" ] || { echo "install-helper: manifest target missing or symlink: $_rel" >&2; exit 2; }
 		_got=$(sha256sum < "$_target" | cut -c1-64)
@@ -107,14 +123,20 @@ install)
 		is_elf "$D.tmp/bin/darlingserver" || { echo "install-helper: staged bin/darlingserver is not an ELF binary" >&2; exit 2; }
 
 		# Cryptographically verify staged files before granting setuid root:
-		# 1. Explicit SHA-256 manifest (4th arg or bundled DARLING_SHA256SUMS), if present.
-		if [ -z "$MANIFEST" ] && [ -f "$SCRIPT_DIR/DARLING_SHA256SUMS" ] && [ ! -L "$SCRIPT_DIR/DARLING_SHA256SUMS" ]; then
+		# 1. Bundled DARLING_SHA256SUMS always takes precedence over caller-supplied $4.
+		_has_bundled_id=0
+		if [ -f "$SCRIPT_DIR/DARLING_ID" ] && [ ! -L "$SCRIPT_DIR/DARLING_ID" ]; then
+			_has_bundled_id=1
+		fi
+		if [ -f "$SCRIPT_DIR/DARLING_SHA256SUMS" ] && [ ! -L "$SCRIPT_DIR/DARLING_SHA256SUMS" ]; then
 			MANIFEST="$SCRIPT_DIR/DARLING_SHA256SUMS"
 		fi
 		if [ -n "$MANIFEST" ]; then
 			verify_manifest "$D.tmp" "$MANIFEST"
-		else
-			# 2. Verify full-tree SHA-256 content hash matches DARLING_ID (computed identically to appimage.sh).
+		fi
+		# 2. Always verify full-tree SHA-256 content hash matches DARLING_ID when bundled DARLING_ID is
+		#    present (even if a manifest was passed) OR whenever no manifest was provided.
+		if [ "$_has_bundled_id" = 1 ] || [ -z "$MANIFEST" ]; then
 			ACTUAL_ID=$(compute_darling_id "$D.tmp")
 			if [ "$ACTUAL_ID" != "$ID" ]; then
 				ACTUAL_ID_SUID=$(compute_darling_id "$D.tmp" 4755)
