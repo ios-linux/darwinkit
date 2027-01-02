@@ -2235,6 +2235,6 @@ mod tests {
         let arch = Archive::parse(&raw).unwrap();
         let event_count = arch.objects.iter().enumerate().filter(|(i, _)| arch.class_of(*i) == "UIRuntimeEventConnection").count();
         assert_eq!(event_count, 3);
-        assert!(arch.objects.iter().enumerate().any(|(i, _)| arch.class_of(*i) == "NSLayoutConstraint"));
+        assert!(arch.objects.iter().enumerate().any(|(i, _)| arch.class_of(i) == "NSLayoutConstraint"));
     }
 }
