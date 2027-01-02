@@ -38,7 +38,7 @@ pub fn darwinkit_home() -> PathBuf {
     if let Some(h) = std::env::var_os("DARWINKIT_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(h);
     }
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = crate::canonical_current_exe() {
         if let Some(root) = portable_install_root_from_exe(&exe) {
             return root;
         }
@@ -134,7 +134,7 @@ fn check_ntfs_case_sensitivity(dir: &Path) -> bool {
 }
 
 pub(crate) fn find_mtlvk_exe(home: &Path) -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = crate::canonical_current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = dir.join("mtlvk.exe");
             if sibling.is_file() {
@@ -148,7 +148,7 @@ pub(crate) fn find_mtlvk_exe(home: &Path) -> Option<PathBuf> {
 
 pub(crate) fn probe_vulkan_adapters(home: &Path) -> (bool, Vec<serde_json::Value>) {
     let mut cands = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = crate::canonical_current_exe() {
         if let Some(dir) = exe.parent() {
             cands.push(dir.join("mtlvk.exe"));
         }
@@ -346,7 +346,7 @@ fn remove_from_user_path_registry(target_dir: &Path) -> bool {
 }
 
 fn bundled_tool_path(home: &Path, rel_candidates: &[&str]) -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = crate::canonical_current_exe() {
         if let Some(bin_dir) = exe.parent() {
             for rel in rel_candidates {
                 let p = bin_dir.join(rel);
@@ -374,16 +374,22 @@ fn bundled_tool_path(home: &Path, rel_candidates: &[&str]) -> Option<PathBuf> {
 }
 
 fn check_posix_root_ready() -> bool {
-    // Check if Git for Windows bash.exe is discoverable (needed for unmodified Xcode Run Scripts).
+    // Check if Git for Windows MSYS2 bash.exe (with sibling msys-2.0.dll, never System32\bash.exe)
+    // is discoverable for unmodified Xcode Run Scripts.
     for cand in [
-        r"C:\Program Files\Git\usr\bin\bash.exe",
-        r"C:\Program Files (x86)\Git\usr\bin\bash.exe",
+        PathBuf::from(r"C:\Program Files\Git\usr\bin"),
+        PathBuf::from(r"C:\Program Files (x86)\Git\usr\bin"),
     ] {
-        if Path::new(cand).is_file() {
+        if cand.join("bash.exe").is_file() && cand.join("msys-2.0.dll").is_file() {
             return true;
         }
     }
-    find_in_path(&["bash.exe"]).is_some()
+    if let Some(bash) = find_in_path(&["bash.exe"]) {
+        if bash.parent().is_some_and(|d| d.join("msys-2.0.dll").is_file()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn probe_aot_cache_status(distro: &str) -> (String, Option<String>) {

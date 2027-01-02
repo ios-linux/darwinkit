@@ -30,18 +30,19 @@ struct XCFrameworkSlice: Decodable {
         let plist = root.appendingPathComponent("Info.plist")
         try ResourceOutput.requireFile(plist)
         let manifest = try PropertyListDecoder().decode(Manifest.self, from: Data(contentsOf: plist))
-        let variant: String? = destination.isSimulator ? "simulator" : nil
+        let variant = destination.platform.xcframeworkPlatformVariant
         let matches = manifest.libraries.filter {
-            $0.supportedPlatform == "ios" && $0.supportedPlatformVariant == variant
+            destination.platform.matchesXCFrameworkPlatform($0.supportedPlatform)
+                && $0.supportedPlatformVariant == variant
                 && $0.supportedArchitectures.contains(destination.architecture)
         }
         guard matches.count == 1, let slice = matches.first else {
-            throw StringError("\(container.path): expected one slice for \(destination.clangTriple), found \(matches.count).")
+            throw StringError("\(container.nativeFileSystemPath): expected one slice for \(destination.clangTriple), found \(matches.count).")
         }
         let identifier = slice.libraryIdentifier
         guard !["", ".", ".."].contains(identifier), !identifier.contains("/"), !identifier.contains("\\"),
               slice.libraryPath == "\(name).framework" else {
-            throw StringError("Invalid framework layout in \(container.path) for \(name).")
+            throw StringError("Invalid framework layout in \(container.nativeFileSystemPath) for \(name).")
         }
         let directory = root.appendingPathComponent(identifier)
         try ResourceOutput.requireDirectory(directory)

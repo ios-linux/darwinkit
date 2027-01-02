@@ -47,24 +47,24 @@ public struct XcodeProject: Equatable, Sendable {
     /// Reads the project from the given `.xcodeproj` path.
     public init(url: URL) throws {
         guard url.pathExtension == "xcodeproj" else {
-            throw Errors.notAnXcodeproj(url.path)
+            throw Errors.notAnXcodeproj(url.nativeFileSystemPath)
         }
         let url = url.standardizedFileURL.resolvingSymlinksInPath()
         self.url = url
         let xcprojURL = url.appending(path: "project.xcproj")
         lazy var pbxprojURL = url.appending(path: "project.pbxproj")
-        if FileManager.default.fileExists(atPath: xcprojURL.path) {
+        if FileManager.default.fileExists(atPath: xcprojURL.nativeFileSystemPath) {
             let data = try Data(contentsOf: xcprojURL)
             self.project = try XCSchema.Project(jsonRepresentation: data)
             self.format = .xcproj
-        } else if FileManager.default.fileExists(atPath: pbxprojURL.path) {
+        } else if FileManager.default.fileExists(atPath: pbxprojURL.nativeFileSystemPath) {
             let data = try Data(contentsOf: pbxprojURL)
             let pbxproj = try PBXProj(data: data)
             self.project = try XCSchema.Project(jsonRepresentation: pbxproj.xcprojData())
             self.projectDirPath = try pbxproj.rootProject()?.projectDirPath ?? ""
             self.format = .pbxproj
         } else {
-            throw Errors.missingProjectFile(url.path)
+            throw Errors.missingProjectFile(url.nativeFileSystemPath)
         }
     }
 
@@ -109,5 +109,26 @@ public struct XcodeProject: Equatable, Sendable {
         case notAnXcodeproj(String)
         case missingProjectFile(String)
         case xcprojWithExplicitSourceRoot
+    }
+}
+
+extension URL {
+    internal var nativeFileSystemPath: String {
+        #if os(Windows)
+        if let fsPath = withUnsafeFileSystemRepresentation({ $0.map { String(cString: $0) } }),
+           !fsPath.isEmpty {
+            return fsPath
+        }
+        let raw = path
+        if raw.count >= 3,
+           raw.first == "/",
+           raw[raw.index(after: raw.startIndex)].isLetter,
+           raw[raw.index(raw.startIndex, offsetBy: 2)] == ":" {
+            return String(raw.dropFirst()).replacingOccurrences(of: "/", with: "\\")
+        }
+        return raw
+        #else
+        return path
+        #endif
     }
 }

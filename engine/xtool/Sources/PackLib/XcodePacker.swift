@@ -1,5 +1,6 @@
 import Foundation
 import XcodeProjects
+import XUtils
 
 public struct XcodePacker {
     public var plan: Plan
@@ -245,11 +246,11 @@ public struct XcodePacker {
         var visited: Set<String> = []
         return try paths.compactMap { path in
             let url = URL(fileURLWithPath: path, relativeTo: root).standardizedFileURL
-            guard visited.insert(url.path).inserted else { return nil }
+            guard visited.insert(url.nativeFileSystemPath).inserted else { return nil }
             let isAbsolute = (path as NSString).isAbsolutePath
             let referencePath = isAbsolute ? path : ("../.." as NSString).appendingPathComponent(path)
             var isDirectory: ObjCBool = false
-            _ = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+            _ = FileManager.default.fileExists(atPath: url.nativeFileSystemPath, isDirectory: &isDirectory)
 
             return .fileReference(.init(
                 objectID: nil,

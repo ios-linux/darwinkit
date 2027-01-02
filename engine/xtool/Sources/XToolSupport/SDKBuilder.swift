@@ -40,7 +40,7 @@ struct SDKBuilder: Sendable {
                 guard devDir.dirExists else {
                     throw Console.Error("""
                     The provided directory at '\(path)' does not appear to be a version of Xcode: \
-                    could not read '\(devDir.path)'.
+                    could not read '\(devDir.nativeFileSystemPath)'.
                     """)
                 }
             } else {
@@ -232,10 +232,14 @@ struct SDKBuilder: Sendable {
         if let envOverride, let path = ProcessInfo.processInfo.environment[envOverride] {
             let source = URL(fileURLWithPath: path)
             if source.dirExists {
-                d.out.print("[Copying \(displayName)] \(source.path)")
+                d.out.print("[Copying \(displayName)] \(source.nativeFileSystemPath)")
+                #if os(Windows)
+                try FileManager.default.removeItem(at: directory)
+                try FileManager.default.copyItem(at: source, to: directory)
+                #else
                 try await Subprocess.run(
                     .name("cp"),
-                    arguments: ["-RL", "\(source.path)/.", "."],
+                    arguments: ["-RL", "\(source.nativeFileSystemPath)/.", "."],
                     workingDirectory: FilePath(directory),
                     output: .discarded,
                     error: .discarded,
@@ -250,13 +254,19 @@ struct SDKBuilder: Sendable {
                     error: .discarded,
                 )
                 .checkSuccess()
+                #endif
                 return
             }
 
-            d.out.print("[Extracting \(displayName)] \(source.path)")
+            d.out.print("[Extracting \(displayName)] \(source.nativeFileSystemPath)")
+            #if os(Windows)
+            let tarExe = "tar.exe"
+            #else
+            let tarExe = "tar"
+            #endif
             try await Subprocess.run(
-                .name("tar"),
-                arguments: ["xzf", source.path],
+                .name(tarExe),
+                arguments: ["xzf", source.nativeFileSystemPath],
                 workingDirectory: FilePath(directory),
                 output: .discarded,
                 error: .discarded,
@@ -281,8 +291,8 @@ struct SDKBuilder: Sendable {
         // downloaded next to the destination and checked before anything is unpacked
         let archive = directory.deletingLastPathComponent()
             .appendingPathComponent(".\(directory.lastPathComponent)-\(UUID().uuidString).tar.gz")
-        guard FileManager.default.createFile(atPath: archive.path, contents: nil) else {
-            throw Console.Error("Could not create \(archive.path)")
+        guard FileManager.default.createFile(atPath: archive.nativeFileSystemPath, contents: nil) else {
+            throw Console.Error("Could not create \(archive.nativeFileSystemPath)")
         }
         defer { try? FileManager.default.removeItem(at: archive) }
         let handle = try FileHandle(forWritingTo: archive)
@@ -309,9 +319,14 @@ struct SDKBuilder: Sendable {
             throw Console.Error("\(url.lastPathComponent): SHA-256 \(digest), expected \(expectedSHA256)")
         }
 
+        #if os(Windows)
+        let tarTool = "tar.exe"
+        #else
+        let tarTool = "tar"
+        #endif
         try await Subprocess.run(
-            .name("tar"),
-            arguments: ["xzf", archive.path],
+            .name(tarTool),
+            arguments: ["xzf", archive.nativeFileSystemPath],
             workingDirectory: FilePath(directory),
             output: .discarded,
             error: .discarded,
@@ -467,9 +482,9 @@ struct SDKBuilder: Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL? {
         for key in envVars {
-            if let v = environment[key], !v.isEmpty {
+            if let v = environment.first(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame })?.value, !v.isEmpty {
                 let u = URL(fileURLWithPath: v)
-                if FileManager.default.fileExists(atPath: u.path) {
+                if FileManager.default.fileExists(atPath: u.nativeFileSystemPath) {
                     return u
                 }
             }
@@ -481,7 +496,7 @@ struct SDKBuilder: Sendable {
         for dir in dirs where !dir.isEmpty {
             for name in names {
                 let cand = URL(fileURLWithPath: dir).appendingPathComponent(name)
-                if FileManager.default.fileExists(atPath: cand.path) {
+                if FileManager.default.fileExists(atPath: cand.nativeFileSystemPath) {
                     return cand
                 }
             }
@@ -510,7 +525,7 @@ struct SDKBuilder: Sendable {
         }
         let sidecar = destExe.deletingPathExtension().appendingPathExtension("shim")
         try (lines.joined(separator: "\n") + "\n").write(to: sidecar, atomically: false, encoding: .utf8)
-        if fm.fileExists(atPath: destExe.path) {
+        if fm.fileExists(atPath: destExe.nativeFileSystemPath) {
             try fm.removeItem(at: destExe)
         }
         try fm.copyItem(at: shimSource, to: destExe)
@@ -525,7 +540,8 @@ struct SDKBuilder: Sendable {
         let env = ProcessInfo.processInfo.environment
         // CRITICAL: Pick LLVM's Mach-O-capable ld64.lld.exe (never Swift's bundled stub ld64.lld.exe!).
         var llvmDirs: [String] = []
-        if let explicitDir = env["DARWINKIT_LLVM_BIN"], !explicitDir.isEmpty {
+        if let explicitDir = env.first(where: { $0.key.caseInsensitiveCompare("DARWINKIT_LLVM_BIN") == .orderedSame })?.value,
+           !explicitDir.isEmpty {
             llvmDirs.append(explicitDir)
         }
         llvmDirs.append(#"C:\Program Files\LLVM\bin"#)
@@ -538,7 +554,7 @@ struct SDKBuilder: Sendable {
             throw Console.Error("Mach-O capable LLVM ld64.lld.exe not found (install LLVM or set DARWINKIT_LLVM_BIN)")
         }
         let origLD64 = origDir.appendingPathComponent("ld64.lld.exe")
-        if fm.fileExists(atPath: origLD64.path) { try fm.removeItem(at: origLD64) }
+        if fm.fileExists(atPath: origLD64.nativeFileSystemPath) { try fm.removeItem(at: origLD64) }
         try fm.copyItem(at: ld64Src, to: origLD64)
 
         let pkgtoolsSrc = Self.findWindowsFile(
@@ -548,19 +564,19 @@ struct SDKBuilder: Sendable {
         )
         let llvmLibDst = binDir.appendingPathComponent("llvm-lib.exe")
         if let pkgtoolsSrc {
-            if fm.fileExists(atPath: llvmLibDst.path) { try fm.removeItem(at: llvmLibDst) }
+            if fm.fileExists(atPath: llvmLibDst.nativeFileSystemPath) { try fm.removeItem(at: llvmLibDst) }
             try fm.copyItem(at: pkgtoolsSrc, to: llvmLibDst)
             let libtoolDst = binDir.appendingPathComponent("libtool.exe")
-            if fm.fileExists(atPath: libtoolDst.path) { try fm.removeItem(at: libtoolDst) }
+            if fm.fileExists(atPath: libtoolDst.nativeFileSystemPath) { try fm.removeItem(at: libtoolDst) }
             try fm.copyItem(at: pkgtoolsSrc, to: libtoolDst)
         } else if let arSrc = Self.findWindowsFile(names: ["llvm-ar.exe"], envVars: ["DARWINKIT_LLVM_AR"], extraDirs: llvmDirs, environment: env) {
-            if fm.fileExists(atPath: llvmLibDst.path) { try fm.removeItem(at: llvmLibDst) }
+            if fm.fileExists(atPath: llvmLibDst.nativeFileSystemPath) { try fm.removeItem(at: llvmLibDst) }
             try fm.copyItem(at: arSrc, to: llvmLibDst)
         }
 
         if let dsymSrc = Self.findWindowsFile(names: ["dsymutil.exe"], envVars: ["DARWINKIT_DSYMUTIL"], environment: env) {
             let dsymDst = binDir.appendingPathComponent("dsymutil.exe")
-            if fm.fileExists(atPath: dsymDst.path) { try fm.removeItem(at: dsymDst) }
+            if fm.fileExists(atPath: dsymDst.nativeFileSystemPath) { try fm.removeItem(at: dsymDst) }
             try fm.copyItem(at: dsymSrc, to: dsymDst)
         }
 
@@ -574,8 +590,7 @@ struct SDKBuilder: Sendable {
                 shimSource: shimSrc
             )
             if let clangSrc {
-                let clangPath = clangSrc.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-                    ?? Self.normalizeWinPath(clangSrc.path)
+                let clangPath = clangSrc.nativeFileSystemPath
                 try Self.writeWindowsPEShim(
                     at: binDir.appendingPathComponent("clang-darwin.exe"),
                     mode: "clang_darwin",
@@ -610,14 +625,14 @@ struct SDKBuilder: Sendable {
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
         #if os(Windows)
         let shim = binDir.appendingPathComponent("bitcode_strip.exe")
-        guard !FileManager.default.fileExists(atPath: shim.path) else { return }
+        guard !FileManager.default.fileExists(atPath: shim.nativeFileSystemPath) else { return }
         if let shimSrc = Self.findWindowsFile(names: ["darwinkit-shim.exe"], envVars: ["DARWINKIT_SHIM_EXE"]) {
             try Self.writeWindowsPEShim(at: shim, mode: "bitcode_strip", target: nil, shimSource: shimSrc)
         }
         return
         #else
         let shim = binDir.appending(path: "bitcode_strip")
-        guard !FileManager.default.fileExists(atPath: shim.path) else { return }
+        guard !FileManager.default.fileExists(atPath: shim.nativeFileSystemPath) else { return }
         try """
         #!/bin/sh
         set -eu
@@ -733,10 +748,10 @@ struct SDKBuilder: Sendable {
         let resolved: URL = isAbsTarget
             ? URL(fileURLWithPath: target).standardizedFileURL
             : parentDir.appendingPathComponent(target.replacingOccurrences(of: "\\", with: "/")).standardizedFileURL
-        if fm.fileExists(atPath: resolved.path) {
+        if fm.fileExists(atPath: resolved.nativeFileSystemPath) {
             let dstURL = URL(fileURLWithPath: winLink).standardizedFileURL
-            let normDst = Self.normalizeWinPath(dstURL.path).lowercased()
-            let normRes = Self.normalizeWinPath(resolved.path).lowercased()
+            let normDst = Self.normalizeWinPath(dstURL.nativeFileSystemPath).lowercased()
+            let normRes = Self.normalizeWinPath(resolved.nativeFileSystemPath).lowercased()
             // Guard against self-referential or ancestor/descendant directory copy cycles
             if normDst != normRes
                 && !normRes.hasPrefix(normDst + "\\")
@@ -754,13 +769,13 @@ struct SDKBuilder: Sendable {
 
     #if os(Windows)
     private static func isWindowsReparsePoint(_ url: URL) -> Bool {
-        let winPath = url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? Self.normalizeWinPath(url.path)
+        let winPath = url.nativeFileSystemPath
         let attrs = winPath.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
         return attrs != INVALID_FILE_ATTRIBUTES && (attrs & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) != 0
     }
 
     private static func isWindowsDirectory(_ url: URL) -> Bool {
-        let winPath = url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? Self.normalizeWinPath(url.path)
+        let winPath = url.nativeFileSystemPath
         let attrs = winPath.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
         return attrs != INVALID_FILE_ATTRIBUTES && (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) != 0
     }
@@ -770,7 +785,7 @@ struct SDKBuilder: Sendable {
     /// This avoids `WinError 5 (ACCESS_DENIED)` raised by Swift Foundation when `bsdtar` extracts
     /// POSIX directory symlinks as file-typed NTFS reparse points before their target directories exist.
     private static func readWindowsReparseTarget(_ url: URL) -> String? {
-        let winPath = url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? Self.normalizeWinPath(url.path)
+        let winPath = url.nativeFileSystemPath
         let handle = winPath.withCString(encodedAs: UTF16.self) { ptr in
             CreateFileW(
                 ptr,
@@ -862,7 +877,7 @@ struct SDKBuilder: Sendable {
         case (.xip(let inputPath), .buildSlim):
             let stage = output.appendingPathComponent("DeveloperStage")
             try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
-            wanted = try await extractXIP(inputPath: inputPath, outDir: stage.path)
+            wanted = try await extractXIP(inputPath: inputPath, outDir: stage.nativeFileSystemPath)
             try Task.checkCancellation()
             let contents = try FileManager.default.contentsOfDirectory(
                 at: stage,
@@ -879,7 +894,7 @@ struct SDKBuilder: Sendable {
             }
             cleanupStageDir = stage
         case (.xip(let inputPath), .buildNormal):
-            wanted = try await extractXIP(inputPath: inputPath, outDir: output.path)
+            wanted = try await extractXIP(inputPath: inputPath, outDir: output.nativeFileSystemPath)
             appDir = expectedAppDir
             cleanupStageDir = nil
             try cleanUpXcode(appDir)
@@ -903,10 +918,10 @@ struct SDKBuilder: Sendable {
             for child in Self.expectedXcodeChildren {
                 let expectedFile = expectedContentsDir.appendingPathComponent(child)
                 let sourceFile = sourceContentsDir.appendingPathComponent(child)
-                guard FileManager.default.fileExists(atPath: sourceFile.path) else {
+                guard FileManager.default.fileExists(atPath: sourceFile.nativeFileSystemPath) else {
                     throw Console.Error("""
                     The provided directory at '\(appPath)' does not appear to be a known version of Xcode: \
-                    could not read '\(sourceFile.path)'
+                    could not read '\(sourceFile.nativeFileSystemPath)'
                     """)
                 }
                 try await FileManager.default.copyItem(at: sourceFile, to: expectedFile, preserveOwner: false)
@@ -924,7 +939,7 @@ struct SDKBuilder: Sendable {
         for plistName in ["version.plist", "Info.plist"] {
             let srcPlist = appDir.appendingPathComponent("Contents/\(plistName)")
             let dstPlist = output.appendingPathComponent(plistName)
-            if FileManager.default.fileExists(atPath: srcPlist.path) {
+            if FileManager.default.fileExists(atPath: srcPlist.nativeFileSystemPath) {
                 try? FileManager.default.removeItem(at: dstPlist)
                 try FileManager.default.copyItem(at: srcPlist, to: dstPlist)
             }
@@ -933,7 +948,7 @@ struct SDKBuilder: Sendable {
         var toDoDirs: [String] = ["Contents/Developer"]
         var count = 0
         #if os(Windows)
-        d.out.print("[Tip] On Windows, adding a Defender exclusion (`Add-MpPreference -ExclusionPath '\(Self.normalizeWinPath(output.path))'`) speeds up SDK installation 2-3x.")
+        d.out.print("[Tip] On Windows, adding a Defender exclusion (`Add-MpPreference -ExclusionPath '\(output.nativeFileSystemPath)'`) speeds up SDK installation 2-3x.")
         var pendingSymlinks: [(src: URL, dst: URL, target: String)] = []
         #endif
         while let next = toDoDirs.popLast() {
@@ -964,7 +979,7 @@ struct SDKBuilder: Sendable {
                 #if os(Windows)
                 if Self.isWindowsReparsePoint(child) {
                     if let target = Self.readWindowsReparseTarget(child)
-                        ?? (try? FileManager.default.destinationOfSymbolicLink(atPath: child.path))
+                        ?? (try? FileManager.default.destinationOfSymbolicLink(atPath: child.nativeFileSystemPath))
                     {
                         pendingSymlinks.append((src: child, dst: dest, target: target))
                         continue
@@ -995,7 +1010,7 @@ struct SDKBuilder: Sendable {
         // directory symlinks receive SYMBOLIC_LINK_FLAG_DIRECTORY cleanly (including multi-hop chains
         // such as Headers -> Versions/Current/Headers where Current -> A, and bsdtar-extracted file-typed
         // directory symlinks whose source attribute lacked FILE_ATTRIBUTE_DIRECTORY).
-        let devRootNorm = Self.normalizeWinPath(dev.standardizedFileURL.path).lowercased()
+        let devRootNorm = Self.normalizeWinPath(dev.standardizedFileURL.nativeFileSystemPath).lowercased()
         let devRootPrefix = devRootNorm.hasSuffix("\\") ? devRootNorm : (devRootNorm + "\\")
         var remaining = pendingSymlinks
         let maxPasses = 4
@@ -1010,19 +1025,19 @@ struct SDKBuilder: Sendable {
                     continue
                 }
                 let resolvedInDest = item.dst.deletingLastPathComponent().appendingPathComponent(normTarget).standardizedFileURL
-                let resolvedNorm = Self.normalizeWinPath(resolvedInDest.path).lowercased()
+                let resolvedNorm = Self.normalizeWinPath(resolvedInDest.nativeFileSystemPath).lowercased()
                 if resolvedNorm != devRootNorm && !resolvedNorm.hasPrefix(devRootPrefix) {
                     continue
                 }
                 let resolvedInSrc = item.src.deletingLastPathComponent().appendingPathComponent(normTarget).standardizedFileURL
-                let destExists = FileManager.default.fileExists(atPath: resolvedInDest.path)
+                let destExists = FileManager.default.fileExists(atPath: resolvedInDest.nativeFileSystemPath)
                     || Self.isWindowsReparsePoint(resolvedInDest)
                 if pass + 1 < maxPasses && !destExists {
                     nextPass.append(item)
                     continue
                 }
                 let isDir = Self.isWindowsDirectory(resolvedInDest) || Self.isWindowsDirectory(resolvedInSrc)
-                try Self.createSafeSymlink(at: item.dst.path, target: normTarget, isDirectory: isDir)
+                try Self.createSafeSymlink(at: item.dst.nativeFileSystemPath, target: normTarget, isDirectory: isDir)
             }
             remaining = nextPass
             if remaining.isEmpty { break }
@@ -1097,7 +1112,7 @@ struct SDKBuilder: Sendable {
             return nil
         }
         guard let root, root.dirExists else {
-            throw Console.Error("Could not find a valid SDK for \(name) in '\(dir.path)'")
+            throw Console.Error("Could not find a valid SDK for \(name) in '\(dir.nativeFileSystemPath)'")
         }
         return root
     }
@@ -1117,31 +1132,38 @@ struct SDKBuilder: Sendable {
         guard let data = try? Data(contentsOf: manifest),
               let settings = try? JSONDecoder().decode(Settings.self, from: data),
               [expected, versioned].contains(settings.canonicalName.lowercased()) else {
-            throw Console.Error("Invalid SDK settings for \(platform.rawValue) at '\(manifest.path)'")
+            throw Console.Error("Invalid SDK settings for \(platform.rawValue) at '\(manifest.nativeFileSystemPath)'")
         }
 
         let plistURL = root.appending(path: "SDKSettings.plist")
-        if FileManager.default.fileExists(atPath: plistURL.path) {
+        if FileManager.default.fileExists(atPath: plistURL.nativeFileSystemPath) {
             guard let plistData = try? Data(contentsOf: plistURL),
                   let raw = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
                   let plistName = raw["CanonicalName"] as? String,
                   [expected, versioned].contains(plistName.lowercased()) else {
-                throw Console.Error("Invalid SDK settings plist for \(platform.rawValue) at '\(plistURL.path)'")
+                throw Console.Error("Invalid SDK settings plist for \(platform.rawValue) at '\(plistURL.nativeFileSystemPath)'")
             }
         }
 
         let libSystem = root.appending(path: "usr/lib/libSystem.tbd")
         let resolvedLibSystem = libSystem.resolvingSymlinksInPath()
-        let resolvedRoot = root.resolvingSymlinksInPath().path
+        let resolvedRootNorm = root.resolvingSymlinksInPath().nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
+        let resolvedLibNorm = resolvedLibSystem.nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
+        let resolvedRootPrefix = resolvedRootNorm.hasSuffix("/") ? resolvedRootNorm : resolvedRootNorm + "/"
         var isDir: ObjCBool = false
         // a libSystem.tbd link out of the SDK is not this SDK's payload
-        guard resolvedLibSystem.path.hasPrefix(resolvedRoot + "/"),
-              FileManager.default.fileExists(atPath: resolvedLibSystem.path, isDirectory: &isDir),
+        #if os(Windows)
+        let libInsideRoot = resolvedLibNorm.lowercased().hasPrefix(resolvedRootPrefix.lowercased())
+        #else
+        let libInsideRoot = resolvedLibNorm.hasPrefix(resolvedRootPrefix)
+        #endif
+        guard libInsideRoot,
+              FileManager.default.fileExists(atPath: resolvedLibSystem.nativeFileSystemPath, isDirectory: &isDir),
               !isDir.boolValue,
               (try? resolvedLibSystem.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
               let payload = try? Data(contentsOf: resolvedLibSystem),
               !payload.isEmpty else {
-            throw Console.Error("Missing essential SDK payload for \(platform.rawValue) at '\(libSystem.path)'")
+            throw Console.Error("Missing essential SDK payload for \(platform.rawValue) at '\(libSystem.nativeFileSystemPath)'")
         }
     }
 
@@ -1231,7 +1253,7 @@ struct SDKBuilder: Sendable {
          */
 
         let lib = "../../../../../Library"
-        let fwk = sdkRoot.appending(path: "System/Library/Frameworks").path
+        let fwkURL = sdkRoot.appending(path: "System/Library/Frameworks")
         let devLib = platformDir.appending(path: "Developer/Library")
         let isWatch = platformDir.lastPathComponent.hasPrefix("Watch")
 
@@ -1242,8 +1264,8 @@ struct SDKBuilder: Sendable {
             ("XCTestCore.framework", "PrivateFrameworks/XCTestCore.framework"),
         ]
         for (name, relTarget) in testingSymlinks {
-            let linkPath = "\(fwk)/\(name)"
-            let absTarget = devLib.appending(path: relTarget).path
+            let linkPath = fwkURL.appending(path: name).nativeFileSystemPath
+            let absTarget = devLib.appending(path: relTarget).nativeFileSystemPath
             if isWatch && !FileManager.default.fileExists(atPath: absTarget) { continue }
             guard !FileManager.default.fileExists(atPath: linkPath) &&
                 (try? FileManager.default.attributesOfItem(atPath: linkPath)) == nil else { continue }
@@ -1253,9 +1275,9 @@ struct SDKBuilder: Sendable {
         // Symlink additional Developer/Library/Frameworks (such as Swift Testing cross-import
         // overlays like _Testing_Foundation.framework in Xcode 27+) into System/Library/Frameworks.
         let devFrameworks = platformDir.appending(path: "Developer/Library/Frameworks")
-        if let entries = try? FileManager.default.contentsOfDirectory(atPath: devFrameworks.path) {
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: devFrameworks.nativeFileSystemPath) {
             for entry in entries.sorted() where entry.hasSuffix(".framework") {
-                let linkPath = "\(fwk)/\(entry)"
+                let linkPath = fwkURL.appending(path: entry).nativeFileSystemPath
                 if !FileManager.default.fileExists(atPath: linkPath) &&
                     (try? FileManager.default.attributesOfItem(atPath: linkPath)) == nil {
                     try Self.createSafeSymlink(at: linkPath, target: "\(lib)/Frameworks/\(entry)", isDirectory: true)
@@ -1263,9 +1285,9 @@ struct SDKBuilder: Sendable {
             }
         }
         let devPrivateFrameworks = platformDir.appending(path: "Developer/Library/PrivateFrameworks")
-        if let entries = try? FileManager.default.contentsOfDirectory(atPath: devPrivateFrameworks.path) {
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: devPrivateFrameworks.nativeFileSystemPath) {
             for entry in entries.sorted() where entry.hasPrefix("_Testing_") && entry.hasSuffix(".framework") {
-                let linkPath = "\(fwk)/\(entry)"
+                let linkPath = fwkURL.appending(path: entry).nativeFileSystemPath
                 if !FileManager.default.fileExists(atPath: linkPath) &&
                     (try? FileManager.default.attributesOfItem(atPath: linkPath)) == nil {
                     try Self.createSafeSymlink(at: linkPath, target: "\(lib)/PrivateFrameworks/\(entry)", isDirectory: true)
@@ -1316,8 +1338,7 @@ struct SDKBuilder: Sendable {
         let actoolSrc = Self.findWindowsFile(names: ["actool.exe"], envVars: ["XTOOL_ACTOOL", "ACTOOL_BIN"], environment: environment)
         let x86simSrc = Self.findWindowsFile(names: ["x86sim.exe"], envVars: ["X86SIM_BIN"], environment: environment)
         if let shimSrc, let actoolSrc {
-            let actoolTarget = actoolSrc.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-                ?? Self.normalizeWinPath(actoolSrc.path)
+            let actoolTarget = actoolSrc.nativeFileSystemPath
             try Self.writeWindowsPEShim(
                 at: bin.appendingPathComponent("actool.exe"),
                 mode: "passthrough",
@@ -1326,8 +1347,7 @@ struct SDKBuilder: Sendable {
             )
         }
         if let shimSrc, let x86simSrc {
-            let x86simTarget = x86simSrc.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-                ?? Self.normalizeWinPath(x86simSrc.path)
+            let x86simTarget = x86simSrc.nativeFileSystemPath
             for sub in ["ibtool", "momc", "xcstringstool", "metal", "metallib"] {
                 try Self.writeWindowsPEShim(
                     at: bin.appendingPathComponent("\(sub).exe"),
@@ -1583,7 +1603,7 @@ struct SDKBuilder: Sendable {
     private func patchPlatformManifest(path: URL) throws {
         let data = try Data(contentsOf: path)
         guard var plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
-            throw Console.Error("Could not read '\(path.path)'")
+            throw Console.Error("Could not read '\(path.nativeFileSystemPath)'")
         }
 
         var defaultProperties = (plist["DefaultProperties"] as? [String: Any]) ?? [:]
@@ -1628,7 +1648,7 @@ struct SDKBuilder: Sendable {
     private func patchMacOSSDKSettings(in sdkRoot: URL) throws {
         let resolvedRoot = sdkRoot.resolvingSymlinksInPath()
         let plistURL = resolvedRoot.appending(path: "SDKSettings.plist")
-        if FileManager.default.fileExists(atPath: plistURL.path),
+        if FileManager.default.fileExists(atPath: plistURL.nativeFileSystemPath),
            let data = try? Data(contentsOf: plistURL),
            var plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
             var custom = (plist["CustomProperties"] as? [String: Any]) ?? [:]
@@ -1639,7 +1659,7 @@ struct SDKBuilder: Sendable {
             try updated.write(to: plistURL, options: .atomic)
         }
         let jsonURL = resolvedRoot.appending(path: "SDKSettings.json")
-        if FileManager.default.fileExists(atPath: jsonURL.path),
+        if FileManager.default.fileExists(atPath: jsonURL.nativeFileSystemPath),
            let data = try? Data(contentsOf: jsonURL),
            var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
             var custom = (json["CustomProperties"] as? [String: Any]) ?? [:]

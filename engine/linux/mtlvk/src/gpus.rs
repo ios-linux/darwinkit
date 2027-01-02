@@ -103,11 +103,35 @@ pub fn want() -> String {
     }
 }
 
+/// Strips Windows extended-length verbatim prefixes (`\\?\UNC\server\share` -> `\\server\share`,
+/// `\\?\C:\foo` -> `C:\foo`) returned by `std::fs::canonicalize` on Windows.
+fn strip_win_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return std::path::PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return std::path::PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+/// Canonicalized `std::env::current_exe()` so WinGet `Links\mtlvk.exe` symlinks resolve to the real
+/// package directory containing `../lavapipe`.
+fn canonical_current_exe() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
+    Some(strip_win_verbatim_prefix(&resolved))
+}
+
 /// The lavapipe that comes with x86Sim (build/lavapipe.sh: Mesa's CPU Vulkan driver with LLVM linked in, and a copy of
 /// the Vulkan loader): `<mtlvk's dir>/../lavapipe`, which is linux/mtlvk/target/lavapipe in a checkout and in an
 /// AppImage's payload
 fn bundled_dir() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = canonical_current_exe()?;
     let d = exe.parent()?.parent()?.join("lavapipe");
     d.join("lvp_icd.json").exists().then_some(d)
 }
@@ -486,5 +510,25 @@ mod tests {
             Some(r"C:\icd\a.json;C:\dk\lavapipe\lvp_icd.json")
         );
         assert_eq!(append_icd_to_env("", "", ':'), None);
+    }
+
+    #[test]
+    fn strip_win_verbatim_prefix_handles_drive_and_unc() {
+        assert_eq!(
+            strip_win_verbatim_prefix(std::path::Path::new(r"\\?\C:\dk\bin\mtlvk.exe")),
+            std::path::PathBuf::from(r"C:\dk\bin\mtlvk.exe")
+        );
+        assert_eq!(
+            strip_win_verbatim_prefix(std::path::Path::new(r"\\?\UNC\srv\share\mtlvk.exe")),
+            std::path::PathBuf::from(r"\\srv\share\mtlvk.exe")
+        );
+        assert_eq!(
+            strip_win_verbatim_prefix(std::path::Path::new(r"\\?\unc\srv\share\mtlvk.exe")),
+            std::path::PathBuf::from(r"\\srv\share\mtlvk.exe")
+        );
+        assert_eq!(
+            strip_win_verbatim_prefix(std::path::Path::new("/opt/darwinkit/bin/mtlvk")),
+            std::path::PathBuf::from("/opt/darwinkit/bin/mtlvk")
+        );
     }
 }

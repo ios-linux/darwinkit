@@ -96,7 +96,7 @@ public struct SwiftExportPackager: Sendable {
         var prebuiltDirSet: Set<String> = []
         var prebuiltDirs: [URL] = []
 
-        if let extra = extraHeadersDir, extra.dirExists, headerDirSet.insert(extra.path).inserted {
+        if let extra = extraHeadersDir, extra.dirExists, headerDirSet.insert(extra.nativeFileSystemPath).inserted {
             headerDirs.append(extra)
         }
         guard let enumerator = fm.enumerator(
@@ -117,26 +117,26 @@ public struct SwiftExportPackager: Sendable {
                 let standardized = url.standardizedFileURL
                 moduleMaps.append(standardized)
                 let parent = standardized.deletingLastPathComponent()
-                if headerDirSet.insert(parent.path).inserted {
+                if headerDirSet.insert(parent.nativeFileSystemPath).inserted {
                     headerDirs.append(parent)
                 }
             } else if ext == "h" {
                 let parent = url.deletingLastPathComponent().standardizedFileURL
-                if headerDirSet.insert(parent.path).inserted {
+                if headerDirSet.insert(parent.nativeFileSystemPath).inserted {
                     headerDirs.append(parent)
                 }
             } else if ext == "swiftmodule" {
                 let parent = url.deletingLastPathComponent().standardizedFileURL
-                if prebuiltDirSet.insert(parent.path).inserted {
+                if prebuiltDirSet.insert(parent.nativeFileSystemPath).inserted {
                     prebuiltDirs.append(parent)
                 }
             }
         }
 
-        let modules: [ExportedModule] = swiftByDir.keys.sorted(by: { $0.path < $1.path }).map { dir in
-            let sources = (swiftByDir[dir] ?? []).sorted(by: { $0.path < $1.path })
+        let modules: [ExportedModule] = swiftByDir.keys.sorted(by: { $0.nativeFileSystemPath < $1.nativeFileSystemPath }).map { dir in
+            let sources = (swiftByDir[dir] ?? []).sorted(by: { $0.nativeFileSystemPath < $1.nativeFileSystemPath })
             let localMap = dir.appendingPathComponent("module.modulemap")
-            let hasMap = fm.fileExists(atPath: localMap.path)
+            let hasMap = fm.fileExists(atPath: localMap.nativeFileSystemPath)
             return ExportedModule(
                 name: dir.lastPathComponent,
                 swiftSources: sources,
@@ -147,12 +147,12 @@ public struct SwiftExportPackager: Sendable {
         // a dropped duplicate map's directory must not stay a header search path either: Clang would find the
         // map there by implicit module-map lookup and redefine the module
         let keptMaps = uniqueModuleMaps(moduleMaps)
-        let droppedDirs = Set(moduleMaps.filter { !keptMaps.contains($0) }.map { $0.deletingLastPathComponent().path })
+        let droppedDirs = Set(moduleMaps.filter { !keptMaps.contains($0) }.map { $0.deletingLastPathComponent().nativeFileSystemPath })
         return (
             sortModulesTopologically(modules),
             keptMaps,
-            headerDirs.filter { !droppedDirs.contains($0.path) }.sorted(by: { $0.path < $1.path }),
-            prebuiltDirs.sorted(by: { $0.path < $1.path })
+            headerDirs.filter { !droppedDirs.contains($0.nativeFileSystemPath) }.sorted(by: { $0.nativeFileSystemPath < $1.nativeFileSystemPath }),
+            prebuiltDirs.sorted(by: { $0.nativeFileSystemPath < $1.nativeFileSystemPath })
         )
     }
 
@@ -161,7 +161,7 @@ public struct SwiftExportPackager: Sendable {
     /// module set, preferring the target's own `Sources/<X>/include` copy.
     public static func uniqueModuleMaps(_ maps: [URL]) -> [URL] {
         func declared(_ url: URL) -> String {
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return url.path }
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return url.nativeFileSystemPath }
             var names: [String] = []
             // top-level declarations only (submodules are indented inside their parent)
             for line in text.split(separator: "\n") where !(line.first?.isWhitespace ?? true) {
@@ -173,19 +173,19 @@ public struct SwiftExportPackager: Sendable {
                     names.append(String(words[words.startIndex + 1]))
                 }
             }
-            return names.isEmpty ? url.path : names.sorted().joined(separator: ",")
+            return names.isEmpty ? url.nativeFileSystemPath : names.sorted().joined(separator: ",")
         }
         func rank(_ url: URL) -> Int {
             let parts = url.pathComponents
             return parts.contains("Sources") && parts.contains("include") ? 0 : parts.contains("OtherIncludes") ? 2 : 1
         }
         var chosen: [String: URL] = [:]
-        for url in maps.sorted(by: { $0.path < $1.path }) {
+        for url in maps.sorted(by: { $0.nativeFileSystemPath < $1.nativeFileSystemPath }) {
             let key = declared(url)
             if let current = chosen[key], rank(current) <= rank(url) { continue }
             chosen[key] = url
         }
-        return chosen.values.sorted(by: { $0.path < $1.path })
+        return chosen.values.sorted(by: { $0.nativeFileSystemPath < $1.nativeFileSystemPath })
     }
 
     /// Extracts the imported module name from a single trimmed Swift source line, supporting
@@ -481,11 +481,11 @@ public struct SwiftExportPackager: Sendable {
             }
             let isMulticallSymlink = resolved.lastPathComponent != standardizedTarget.lastPathComponent
             if needsScriptWrap || isMulticallSymlink {
-                let execPath = isMulticallSymlink ? standardizedTarget.path : resolved.path
+                let execPath = isMulticallSymlink ? standardizedTarget.nativeFileSystemPath : resolved.nativeFileSystemPath
                 let quoted = execPath.replacingOccurrences(of: "'", with: "'\\''")
                 let body = "#!/bin/sh\nexec '\(quoted)' \"$@\"\n"
                 try Data(body.utf8).write(to: link)
-                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: link.path)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: link.nativeFileSystemPath)
             } else {
                 try fm.createSymbolicLink(at: link, withDestinationURL: resolved)
             }

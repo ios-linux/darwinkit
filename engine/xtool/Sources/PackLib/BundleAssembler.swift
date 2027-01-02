@@ -10,15 +10,15 @@ public enum XcodeGenInfoExtractor {
     public static func extract(specURL: URL, target: String) throws -> [String: PlistValue] {
         let yaml = try String(contentsOf: specURL, encoding: .utf8)
         guard let root = try Yams.load(yaml: yaml) as? [String: Any] else {
-            throw StringError("XcodeGen spec at '\(specURL.path)' must be a YAML mapping.")
+            throw StringError("XcodeGen spec at '\(specURL.nativeFileSystemPath)' must be a YAML mapping.")
         }
         guard let targets = root["targets"] as? [String: Any],
               let targetDef = targets[target] as? [String: Any] else {
-            throw StringError("XcodeGen spec at '\(specURL.path)' does not define target '\(target)'.")
+            throw StringError("XcodeGen spec at '\(specURL.nativeFileSystemPath)' does not define target '\(target)'.")
         }
         guard let info = targetDef["info"] as? [String: Any],
               let properties = info["properties"] as? [String: Any] else {
-            throw StringError("XcodeGen target '\(target)' in '\(specURL.path)' does not define 'info.properties'.")
+            throw StringError("XcodeGen target '\(target)' in '\(specURL.nativeFileSystemPath)' does not define 'info.properties'.")
         }
         var result: [String: PlistValue] = [:]
         for (key, value) in properties {
@@ -191,7 +191,7 @@ public struct BundleAssembler: Sendable {
         while let entry = pending.popLast() {
             let target = canonical(entry)
             var directory: ObjCBool = false
-            guard strictlyInside(target, root), fm.fileExists(atPath: target.path, isDirectory: &directory) else {
+            guard strictlyInside(target, root), fm.fileExists(atPath: target.nativeFileSystemPath, isDirectory: &directory) else {
                 throw StringError("Invalid processed resource entry: " + entry.lastPathComponent)
             }
             if directory.boolValue, visited.insert(target).inserted {
@@ -267,46 +267,69 @@ public struct BundleAssembler: Sendable {
         at frameworkURL: URL,
         name: String,
         architecture: String = "arm64",
-        expectedIsSimulator: Bool? = nil
+        expectedIsSimulator: Bool? = nil,
+        expectedPlatform: AppleBuildDestination.Platform? = nil
     ) throws -> DetectedFrameworkLinkage {
-        let binaryURL = frameworkURL.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: binaryURL.path) else {
-            throw StringError("Required framework binary is missing at '\(binaryURL.path)'.")
+        let fm = FileManager.default
+        let directBinary = frameworkURL.appendingPathComponent(name)
+        let binaryURL: URL
+        if fm.fileExists(atPath: directBinary.nativeFileSystemPath) {
+            binaryURL = directBinary
+        } else {
+            let versionedCandidates = [
+                frameworkURL.appendingPathComponent("Versions/Current/\(name)"),
+                frameworkURL.appendingPathComponent("Versions/A/\(name)"),
+            ]
+            if let found = versionedCandidates.first(where: { fm.fileExists(atPath: $0.nativeFileSystemPath) }) {
+                binaryURL = found
+            } else {
+                throw StringError("Required framework binary is missing at '\(directBinary.nativeFileSystemPath)'.")
+            }
         }
-        let attrs = try FileManager.default.attributesOfItem(atPath: binaryURL.path)
+        let binaryPath = binaryURL.nativeFileSystemPath
+        let attrs = try fm.attributesOfItem(atPath: binaryPath)
         let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
         let handle = try FileHandle(forReadingFrom: binaryURL)
         defer { try? handle.close() }
         guard let header = try handle.read(upToCount: 32), header.count >= 8 else {
-            throw StringError("Framework binary '\(binaryURL.path)' is empty or truncated.")
+            throw StringError("Framework binary '\(binaryPath)' is empty or truncated.")
         }
         let (sliceOffset, sliceSize) = try resolveFatSliceBoundsIfNeeded(
             header: header,
             handle: handle,
             fileSize: fileSize,
             architecture: architecture,
-            path: binaryURL.path
+            path: binaryPath
         )
         guard sliceSize >= 8 && sliceOffset <= fileSize && sliceSize <= fileSize - sliceOffset else {
-            throw StringError("Framework binary '\(binaryURL.path)' slice bounds exceed file size or are too small.")
+            throw StringError("Framework binary '\(binaryPath)' slice bounds exceed file size or are too small.")
         }
         try handle.seek(toOffset: sliceOffset)
         let readLen = Int(min(UInt64(32), sliceSize))
         guard let sliceHeader = try handle.read(upToCount: readLen), sliceHeader.count == readLen else {
-            throw StringError("Framework binary '\(binaryURL.path)' has a truncated slice header.")
+            throw StringError("Framework binary '\(binaryPath)' has a truncated slice header.")
         }
-        let linkage = try classifySliceHeader(sliceHeader, architecture: architecture, path: binaryURL.path)
-        if linkage == .dynamic, let expectedIsSimulator {
+        let linkage = try classifySliceHeader(sliceHeader, architecture: architecture, path: binaryPath)
+        if linkage == .dynamic, expectedPlatform != nil || expectedIsSimulator != nil {
             try validateMachOPlatform(
                 sliceHeader: sliceHeader,
                 handle: handle,
                 sliceOffset: sliceOffset,
                 sliceSize: sliceSize,
-                expectedIsSimulator: expectedIsSimulator,
-                path: binaryURL.path
+                expectedIsSimulator: expectedIsSimulator ?? expectedPlatform?.isSimulator ?? false,
+                expectedPlatform: expectedPlatform,
+                path: binaryPath
             )
         }
         return linkage
+    }
+
+    private static func expectedCPUType(for architecture: String) -> UInt32 {
+        switch architecture {
+        case "x86_64": 0x01000007
+        case "arm64_32": 0x0200000C
+        default: 0x0100000C
+        }
     }
 
     private static func resolveFatSliceBoundsIfNeeded(
@@ -334,7 +357,7 @@ public struct BundleAssembler: Sendable {
         guard let table = try handle.read(upToCount: tableBytes), table.count == tableBytes else {
             throw StringError("Universal framework binary '\(path)' could not read full FAT header.")
         }
-        let wantCPU: UInt32 = architecture == "x86_64" ? 0x01000007 : 0x0100000C
+        let wantCPU = expectedCPUType(for: architecture)
         for idx in 0..<Int(nfat) {
             let base = idx * entrySize
             let cpuType = readUInt32BE(table, at: base)
@@ -364,15 +387,17 @@ public struct BundleAssembler: Sendable {
         if sliceHeader.starts(with: archiveMagic) || sliceHeader.starts(with: thinMagic) {
             return .static
         }
-        guard sliceHeader.count >= 32 else {
-            throw StringError("Framework Mach-O binary '\(path)' is shorter than a 64-bit Mach-O header.")
-        }
         let magicBE = readUInt32BE(sliceHeader, at: 0)
-        let isLE = magicBE == 0xCFFAEDFE
-        guard isLE || magicBE == 0xFEEDFACF else {
+        let is32 = magicBE == 0xCEFAEDFE || magicBE == 0xFEEDFACE
+        let isLE = magicBE == 0xCFFAEDFE || magicBE == 0xCEFAEDFE
+        guard isLE || magicBE == 0xFEEDFACF || magicBE == 0xFEEDFACE else {
             throw StringError("Framework binary '\(path)' has unrecognized binary magic.")
         }
-        let wantCPU: UInt32 = architecture == "x86_64" ? 0x01000007 : 0x0100000C
+        let minHeaderLen = is32 ? 28 : 32
+        guard sliceHeader.count >= minHeaderLen else {
+            throw StringError("Framework Mach-O binary '\(path)' is shorter than a Mach-O header.")
+        }
+        let wantCPU = expectedCPUType(for: architecture)
         let cpuType = isLE ? readUInt32LE(sliceHeader, at: 4) : readUInt32BE(sliceHeader, at: 4)
         guard cpuType == wantCPU else {
             throw StringError("Framework Mach-O binary '\(path)' has cputype \(cpuType), expected '\(architecture)'.")
@@ -391,19 +416,23 @@ public struct BundleAssembler: Sendable {
         sliceOffset: UInt64,
         sliceSize: UInt64,
         expectedIsSimulator: Bool,
+        expectedPlatform: AppleBuildDestination.Platform? = nil,
         path: String
     ) throws {
-        let isLE = readUInt32BE(sliceHeader, at: 0) == 0xCFFAEDFE
+        let magicBE = readUInt32BE(sliceHeader, at: 0)
+        let is32 = magicBE == 0xCEFAEDFE || magicBE == 0xFEEDFACE
+        let isLE = magicBE == 0xCFFAEDFE || magicBE == 0xCEFAEDFE
+        let headerBytes: UInt64 = is32 ? 28 : 32
         let ncmds = isLE ? readUInt32LE(sliceHeader, at: 16) : readUInt32BE(sliceHeader, at: 16)
         let sizeofcmds = UInt64(isLE ? readUInt32LE(sliceHeader, at: 20) : readUInt32BE(sliceHeader, at: 20))
-        guard sizeofcmds <= 4 * 1024 * 1024, 32 + sizeofcmds <= sliceSize else {
+        guard sizeofcmds <= 4 * 1024 * 1024, headerBytes + sizeofcmds <= sliceSize else {
             throw StringError("Framework Mach-O binary '\(path)' has invalid load command bounds.")
         }
-        try handle.seek(toOffset: sliceOffset + 32)
+        try handle.seek(toOffset: sliceOffset + headerBytes)
         guard let cmdData = try handle.read(upToCount: Int(sizeofcmds)), cmdData.count == Int(sizeofcmds) else {
             throw StringError("Framework Mach-O binary '\(path)' has truncated load commands.")
         }
-        let wantPlatform: UInt32 = expectedIsSimulator ? 7 : 2
+        let wantPlatform: UInt32 = expectedPlatform?.machOPlatformID ?? (expectedIsSimulator ? 7 : 2)
         var offset = 0
         for _ in 0..<ncmds {
             guard offset + 8 <= cmdData.count else {
@@ -421,18 +450,43 @@ public struct BundleAssembler: Sendable {
                 }
                 return
             }
+            if cmd == 0x24 {
+                // Legacy LC_VERSION_MIN_MACOSX
+                guard wantPlatform == 1 else {
+                    throw StringError("Framework Mach-O binary '\(path)' legacy macOS platform does not match destination.")
+                }
+                return
+            }
             if cmd == 0x25 {
                 // Legacy LC_VERSION_MIN_IPHONEOS: x86_64 indicates iOS Simulator, arm64 indicates iPhoneOS device.
                 let cpuType = isLE ? readUInt32LE(sliceHeader, at: 4) : readUInt32BE(sliceHeader, at: 4)
-                let legacyIsSimulator = cpuType == 0x01000007
-                guard legacyIsSimulator == expectedIsSimulator else {
+                let legacyPlatform: UInt32 = cpuType == 0x01000007 ? 7 : 2
+                guard legacyPlatform == wantPlatform else {
                     throw StringError("Framework Mach-O binary '\(path)' legacy platform does not match destination.")
+                }
+                return
+            }
+            if cmd == 0x2F {
+                // Legacy LC_VERSION_MIN_TVOS
+                let cpuType = isLE ? readUInt32LE(sliceHeader, at: 4) : readUInt32BE(sliceHeader, at: 4)
+                let legacyPlatform: UInt32 = cpuType == 0x01000007 ? 8 : 3
+                guard legacyPlatform == wantPlatform else {
+                    throw StringError("Framework Mach-O binary '\(path)' legacy tvOS platform does not match destination.")
+                }
+                return
+            }
+            if cmd == 0x30 {
+                // Legacy LC_VERSION_MIN_WATCHOS
+                let cpuType = isLE ? readUInt32LE(sliceHeader, at: 4) : readUInt32BE(sliceHeader, at: 4)
+                let legacyPlatform: UInt32 = cpuType == 0x01000007 ? 9 : 4
+                guard legacyPlatform == wantPlatform else {
+                    throw StringError("Framework Mach-O binary '\(path)' legacy watchOS platform does not match destination.")
                 }
                 return
             }
             offset += cmdSize
         }
-        throw StringError("Framework Mach-O binary '\(path)' lacks an iOS platform load command.")
+        throw StringError("Framework Mach-O binary '\(path)' lacks an Apple platform load command.")
     }
 
     private static func readUInt32BE(_ data: Data, at offset: Int) -> UInt32 {
@@ -481,8 +535,8 @@ public struct BundleAssembler: Sendable {
         let fm = FileManager.default
         try Self.validateSingleComponent(request.product, label: "Product name")
         try Self.validateSingleComponent(request.executableName, label: "Executable name")
-        guard fm.fileExists(atPath: request.executableURL.path) else {
-            throw StringError("Compiled host executable missing at '\(request.executableURL.path)'.")
+        guard fm.fileExists(atPath: request.executableURL.nativeFileSystemPath) else {
+            throw StringError("Compiled host executable missing at '\(request.executableURL.nativeFileSystemPath)'.")
         }
 
         let staging = try TemporaryDirectory(name: "\(request.product).app")
@@ -490,7 +544,9 @@ public struct BundleAssembler: Sendable {
 
         let destExec = appURL.appendingPathComponent(request.executableName)
         try fm.copyItem(at: request.executableURL, to: destExec)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destExec.path)
+        #if !os(Windows)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destExec.nativeFileSystemPath)
+        #endif
 
         var frameworkEntries: [BuildReceipt.FrameworkEntry] = []
         for fw in request.frameworks {
@@ -539,7 +595,7 @@ public struct BundleAssembler: Sendable {
             hostSources: request.hostSourcePaths,
             frameworks: frameworkEntries,
             stagedResourceCount: stagedCount,
-            appBundlePath: finalAppURL.path
+            appBundlePath: finalAppURL.nativeFileSystemPath
         )
         return (finalAppURL, receipt)
     }
@@ -588,13 +644,13 @@ extension BundleAssembler {
     ) throws -> Bool {
         let fm = FileManager.default
         var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: item.source.path, isDirectory: &isDir) else {
+        guard fm.fileExists(atPath: item.source.nativeFileSystemPath, isDirectory: &isDir) else {
             if item.optional { return false }
-            throw StringError("Required resource not found at '\(item.source.path)'.")
+            throw StringError("Required resource not found at '\(item.source.nativeFileSystemPath)'.")
         }
         let cleaned = try Self.validateRelativeDestination(item.relativeDestination)
         let folded = cleaned.lowercased()
-        let resolvedRoot = appURL.resolvingSymlinksInPath().path
+        let resolvedRoot = appURL.resolvingSymlinksInPath().nativeFileSystemPath
         let destURL = appURL.appendingPathComponent(cleaned).standardizedFileURL
 
         if item.mergeDirectory && isDir.boolValue {
@@ -621,7 +677,7 @@ extension BundleAssembler {
         }
 
         try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let resolvedParent = destURL.deletingLastPathComponent().resolvingSymlinksInPath().path
+        let resolvedParent = destURL.deletingLastPathComponent().resolvingSymlinksInPath().nativeFileSystemPath
         guard Self.isInside(resolvedParent, root: resolvedRoot) else {
             throw StringError("Resource destination '\(item.relativeDestination)' escapes app bundle.")
         }
@@ -653,13 +709,13 @@ extension BundleAssembler {
         }
 
         try fm.createDirectory(at: destURL, withIntermediateDirectories: true)
-        let resolvedDest = destURL.resolvingSymlinksInPath().path
+        let resolvedDest = destURL.resolvingSymlinksInPath().nativeFileSystemPath
         guard Self.isInside(resolvedDest, root: resolvedRoot) else {
             throw StringError("Resource destination '\(cleaned)' escapes app bundle.")
         }
         mergedDirectories.insert(folded)
 
-        let sourcePath = source.standardizedFileURL.path
+        let sourcePath = source.standardizedFileURL.nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
         let prefix = sourcePath.hasSuffix("/") ? sourcePath : sourcePath + "/"
         guard let enumerator = fm.enumerator(
             at: source,
@@ -669,7 +725,7 @@ extension BundleAssembler {
         }
         for case let child as URL in enumerator {
             let values = try child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            let childPath = child.standardizedFileURL.path
+            let childPath = child.standardizedFileURL.nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
             guard childPath.hasPrefix(prefix) else { continue }
             let relChild = String(childPath.dropFirst(prefix.count))
             let targetURL = destURL.appendingPathComponent(relChild).standardizedFileURL
@@ -690,9 +746,9 @@ extension BundleAssembler {
 
     static func verifyNoEscapingSymlinks(inside target: URL, allowedRoot: URL) throws {
         let fm = FileManager.default
-        let rootPath = allowedRoot.resolvingSymlinksInPath().path
+        let rootPath = allowedRoot.resolvingSymlinksInPath().nativeFileSystemPath
         let checkURL: (URL) throws -> Void = { candidate in
-            let resolved = candidate.resolvingSymlinksInPath().path
+            let resolved = candidate.resolvingSymlinksInPath().nativeFileSystemPath
             guard isInside(resolved, root: rootPath),
                   try symlinkChainStaysInside(candidate, root: rootPath) else {
                 throw StringError("Staged symlink '\(candidate.lastPathComponent)' escapes bundle root.")
@@ -700,7 +756,7 @@ extension BundleAssembler {
         }
         try checkURL(target)
         var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: target.path, isDirectory: &isDir), isDir.boolValue else { return }
+        guard fm.fileExists(atPath: target.nativeFileSystemPath, isDirectory: &isDir), isDir.boolValue else { return }
         if let enumerator = fm.enumerator(at: target, includingPropertiesForKeys: [.isSymbolicLinkKey]) {
             for case let child as URL in enumerator {
                 if Self.isSymlinkOrReparsePoint(child) {
@@ -738,12 +794,12 @@ extension BundleAssembler {
             guard (try? current.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true else {
                 return true
             }
-            let destination = try fm.destinationOfSymbolicLink(atPath: current.path)
+            let destination = try fm.destinationOfSymbolicLink(atPath: current.nativeFileSystemPath)
             let folder = current.deletingLastPathComponent().resolvingSymlinksInPath()
             let next = (isAbsoluteLinkDestination(destination)
                 ? URL(fileURLWithPath: destination)
                 : folder.appendingPathComponent(destination)).standardizedFileURL
-            guard isInside(next.path, root: root) else { return false }
+            guard isInside(next.nativeFileSystemPath, root: root) else { return false }
             current = next
         }
         return false
@@ -792,7 +848,7 @@ extension BundleAssembler {
         if let hostPlistURL = request.hostInfoPlistURL {
             let data = try Data(contentsOf: hostPlistURL)
             guard let raw = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-                throw StringError("Host Info.plist at '\(hostPlistURL.path)' is not a dictionary.")
+                throw StringError("Host Info.plist at '\(hostPlistURL.nativeFileSystemPath)' is not a dictionary.")
             }
             for (key, value) in raw {
                 info[key] = Self.expandXcodeVariables(value, variables: vars)
@@ -834,10 +890,18 @@ extension BundleAssembler {
         info["CFBundleExecutable"] = request.executableName
         info["CFBundlePackageType"] = "APPL"
         info["CFBundleSupportedPlatforms"] = [request.destination.platform.sdkDirPlatform]
-        info["MinimumOSVersion"] = request.destination.minimumOS
-        info["LSRequiresIPhoneOS"] = true
-        if !request.destination.isSimulator {
-            info["UIRequiredDeviceCapabilities"] = ["arm64"]
+        if request.destination.platform == .macos {
+            info["LSMinimumSystemVersion"] = request.destination.minimumOS
+            info.removeValue(forKey: "LSRequiresIPhoneOS")
+            info.removeValue(forKey: "UIDeviceFamily")
+            info.removeValue(forKey: "MinimumOSVersion")
+            info.removeValue(forKey: "UIRequiredDeviceCapabilities")
+        } else {
+            info["MinimumOSVersion"] = request.destination.minimumOS
+            info["LSRequiresIPhoneOS"] = true
+            if !request.destination.isSimulator {
+                info["UIRequiredDeviceCapabilities"] = ["arm64"]
+            }
         }
 
         return try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
@@ -896,7 +960,7 @@ extension BundleAssembler {
         if let entitlementsURL {
             let data = try Data(contentsOf: entitlementsURL)
             guard let parsed = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-                throw StringError("Entitlements plist at '\(entitlementsURL.path)' is not a dictionary.")
+                throw StringError("Entitlements plist at '\(entitlementsURL.nativeFileSystemPath)' is not a dictionary.")
             }
             merged = parsed
         }

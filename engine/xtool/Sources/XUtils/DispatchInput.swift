@@ -171,13 +171,12 @@ public final class DispatchInput: Sendable {
         if done {
             state.withValue { $0.isReading = false }
         }
-        let data = data.map { Data($0) }
         if let data, !data.isEmpty {
             dataChannel.write(data)
         }
         if error != 0 {
             requestClose(error: Errno(rawValue: error))
-        } else if done, data?.isEmpty == true {
+        } else if done, data?.isEmpty != false {
             requestClose(error: nil)
         }
     }

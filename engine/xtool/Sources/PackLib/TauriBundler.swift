@@ -110,18 +110,18 @@ public struct TauriConfig: Sendable, Equatable {
     public static func locateConfig(from path: URL) -> URL? {
         let fm = FileManager.default
         var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: path.path, isDirectory: &isDir) else {
+        guard fm.fileExists(atPath: path.nativeFileSystemPath, isDirectory: &isDir) else {
             return nil
         }
         if !isDir.boolValue {
             return path.standardizedFileURL
         }
         let direct = path.appendingPathComponent("tauri.conf.json")
-        if fm.fileExists(atPath: direct.path) {
+        if fm.fileExists(atPath: direct.nativeFileSystemPath) {
             return direct.standardizedFileURL
         }
         let srcTauri = path.appendingPathComponent("src-tauri/tauri.conf.json")
-        if fm.fileExists(atPath: srcTauri.path) {
+        if fm.fileExists(atPath: srcTauri.nativeFileSystemPath) {
             return srcTauri.standardizedFileURL
         }
         return nil
@@ -135,14 +135,14 @@ public struct TauriConfig: Sendable, Equatable {
     ) throws -> TauriConfig {
         guard let configURL = locateConfig(from: configOrProjectURL) else {
             throw StringError(
-                "Could not locate tauri.conf.json in '\(configOrProjectURL.path)' (checked tauri.conf.json and src-tauri/tauri.conf.json)."
+                "Could not locate tauri.conf.json in '\(configOrProjectURL.nativeFileSystemPath)' (checked tauri.conf.json and src-tauri/tauri.conf.json)."
             )
         }
         let configDir = configURL.deletingLastPathComponent().standardizedFileURL
         var merged = try readJSONObject(at: configURL)
 
         let macOSOverride = configDir.appendingPathComponent("tauri.macos.conf.json")
-        if FileManager.default.fileExists(atPath: macOSOverride.path) {
+        if FileManager.default.fileExists(atPath: macOSOverride.nativeFileSystemPath) {
             let overrideDict = try readJSONObject(at: macOSOverride)
             merged = deepMergeJSON(base: merged, override: overrideDict)
         }
@@ -246,7 +246,7 @@ public struct TauriConfig: Sendable, Equatable {
         let data = try Data(contentsOf: url)
         let obj = try JSONSerialization.jsonObject(with: data, options: [])
         guard let dict = obj as? [String: Any] else {
-            throw StringError("Expected JSON object in '\(url.path)'.")
+            throw StringError("Expected JSON object in '\(url.nativeFileSystemPath)'.")
         }
         return dict
     }
@@ -303,7 +303,7 @@ public struct TauriConfig: Sendable, Equatable {
     private static func resolveVersion(_ raw: String, relativeTo configDir: URL) throws -> String {
         if raw.hasSuffix(".json") {
             let pkgURL = resolveRelativePath(raw, relativeTo: configDir)
-            if FileManager.default.fileExists(atPath: pkgURL.path) {
+            if FileManager.default.fileExists(atPath: pkgURL.nativeFileSystemPath) {
                 let dict = try readJSONObject(at: pkgURL)
                 if let v = nonEmptyString(dict["version"]) {
                     return v
@@ -336,7 +336,7 @@ public struct TauriConfig: Sendable, Equatable {
                 return binName
             }
             let implicitMain = configDir.appendingPathComponent("src/main.rs")
-            if FileManager.default.fileExists(atPath: implicitMain.path), let name, !name.isEmpty {
+            if FileManager.default.fileExists(atPath: implicitMain.nativeFileSystemPath), let name, !name.isEmpty {
                 return name
             }
             let namedBins = bins.compactMap(\.name).filter { !$0.isEmpty }
@@ -465,7 +465,7 @@ public struct TauriBundler: Sendable {
         let appBundleURL = outputDir
             .appendingPathComponent("\(config.productName).app", isDirectory: true)
             .standardizedFileURL
-        if fm.fileExists(atPath: appBundleURL.path) {
+        if fm.fileExists(atPath: appBundleURL.nativeFileSystemPath) {
             try fm.removeItem(at: appBundleURL)
         }
 
@@ -526,8 +526,8 @@ public struct TauriBundler: Sendable {
         var entitlementsURL: URL?
         if let ent = config.macOS.entitlements {
             let candidate = TauriConfig.resolveRelativePath(ent, relativeTo: config.configDirectory)
-            guard fm.fileExists(atPath: candidate.path) else {
-                throw StringError("Configured macOS entitlements file does not exist: '\(candidate.path)'.")
+            guard fm.fileExists(atPath: candidate.nativeFileSystemPath) else {
+                throw StringError("Configured macOS entitlements file does not exist: '\(candidate.nativeFileSystemPath)'.")
             }
             entitlementsURL = candidate
         }
@@ -550,8 +550,8 @@ public struct TauriBundler: Sendable {
         let fm = FileManager.default
         if let explicit = options.binaryURL {
             let resolved = explicit.standardizedFileURL
-            guard fm.fileExists(atPath: resolved.path) else {
-                throw StringError("Main macOS binary does not exist at '\(resolved.path)'.")
+            guard fm.fileExists(atPath: resolved.nativeFileSystemPath) else {
+                throw StringError("Main macOS binary does not exist at '\(resolved.nativeFileSystemPath)'.")
             }
             return resolved
         }
@@ -582,9 +582,9 @@ public struct TauriBundler: Sendable {
             for dir in profileDirs {
                 for name in candidateNames {
                     let cand = dir.appendingPathComponent(name)
-                    searched.append(cand.path)
+                    searched.append(cand.nativeFileSystemPath)
                     var isDir: ObjCBool = false
-                    if fm.fileExists(atPath: cand.path, isDirectory: &isDir), !isDir.boolValue {
+                    if fm.fileExists(atPath: cand.nativeFileSystemPath, isDirectory: &isDir), !isDir.boolValue {
                         return cand.standardizedFileURL
                     }
                 }
@@ -601,11 +601,11 @@ public struct TauriBundler: Sendable {
             return URL(fileURLWithPath: envTarget, isDirectory: true)
         }
         let localTarget = configDir.appendingPathComponent("target", isDirectory: true)
-        if fm.fileExists(atPath: localTarget.path) {
+        if fm.fileExists(atPath: localTarget.nativeFileSystemPath) {
             return localTarget
         }
         let parentTarget = configDir.deletingLastPathComponent().appendingPathComponent("target", isDirectory: true)
-        if fm.fileExists(atPath: parentTarget.path) {
+        if fm.fileExists(atPath: parentTarget.nativeFileSystemPath) {
             return parentTarget
         }
         return nil
@@ -633,18 +633,18 @@ public struct TauriBundler: Sendable {
                 .deletingLastPathComponent()
                 .appendingPathComponent(baseURL.lastPathComponent + strippedSuffix)
             let sourceURL: URL
-            if fm.fileExists(atPath: tripleURL.path) {
+            if fm.fileExists(atPath: tripleURL.nativeFileSystemPath) {
                 sourceURL = tripleURL
-            } else if fm.fileExists(atPath: baseURL.path) {
+            } else if fm.fileExists(atPath: baseURL.nativeFileSystemPath) {
                 sourceURL = baseURL
             } else {
                 throw StringError(
-                    "externalBin '\(rawEntry)' not found (checked '\(tripleURL.path)' and '\(baseURL.path)')."
+                    "externalBin '\(rawEntry)' not found (checked '\(tripleURL.nativeFileSystemPath)' and '\(baseURL.nativeFileSystemPath)')."
                 )
             }
             let destName = baseURL.lastPathComponent
             let destURL = macOSDir.appendingPathComponent(destName)
-            if fm.fileExists(atPath: destURL.path) {
+            if fm.fileExists(atPath: destURL.nativeFileSystemPath) {
                 try fm.removeItem(at: destURL)
             }
             try fm.copyItem(at: sourceURL, to: destURL)
@@ -661,7 +661,7 @@ public struct TauriBundler: Sendable {
         var pngCandidates: [URL] = []
         for raw in config.icons {
             let url = TauriConfig.resolveRelativePath(raw, relativeTo: config.configDirectory)
-            guard fm.fileExists(atPath: url.path) else { continue }
+            guard fm.fileExists(atPath: url.nativeFileSystemPath) else { continue }
             if url.pathExtension.lowercased() == "icns" {
                 let dest = resourcesDir.appendingPathComponent("icon.icns")
                 try? fm.removeItem(at: dest)
@@ -740,7 +740,7 @@ public struct TauriBundler: Sendable {
             let matches = try expandGlob(pattern: mapping.sourcePattern, relativeTo: config.configDirectory)
             guard !matches.isEmpty else {
                 throw StringError(
-                    "Resource pattern '\(mapping.sourcePattern)' matched no files under '\(config.configDirectory.path)'."
+                    "Resource pattern '\(mapping.sourcePattern)' matched no files under '\(config.configDirectory.nativeFileSystemPath)'."
                 )
             }
 
@@ -780,15 +780,15 @@ public struct TauriBundler: Sendable {
         for raw in config.macOS.frameworks {
             let candidate = TauriConfig.resolveRelativePath(raw, relativeTo: config.configDirectory)
             // Bare system framework names (e.g. "AppKit.framework" without path) are linked, not embedded.
-            if !fm.fileExists(atPath: candidate.path) {
+            if !fm.fileExists(atPath: candidate.nativeFileSystemPath) {
                 if !raw.contains("/") && raw.hasSuffix(".framework") {
                     continue
                 }
-                throw StringError("Configured macOS framework does not exist: '\(candidate.path)'.")
+                throw StringError("Configured macOS framework does not exist: '\(candidate.nativeFileSystemPath)'.")
             }
             try fm.createDirectory(at: frameworksDir, withIntermediateDirectories: true)
             let dest = frameworksDir.appendingPathComponent(candidate.lastPathComponent)
-            if fm.fileExists(atPath: dest.path) {
+            if fm.fileExists(atPath: dest.nativeFileSystemPath) {
                 try fm.removeItem(at: dest)
             }
             try fm.copyItem(at: candidate, to: dest)
@@ -803,8 +803,8 @@ public struct TauriBundler: Sendable {
         for destRel in config.macOS.files.keys.sorted() {
             guard let rawSrc = config.macOS.files[destRel] else { continue }
             let srcURL = TauriConfig.resolveRelativePath(rawSrc, relativeTo: config.configDirectory)
-            guard fm.fileExists(atPath: srcURL.path) else {
-                throw StringError("Configured macOS file '\(rawSrc)' does not exist at '\(srcURL.path)'.")
+            guard fm.fileExists(atPath: srcURL.nativeFileSystemPath) else {
+                throw StringError("Configured macOS file '\(rawSrc)' does not exist at '\(srcURL.nativeFileSystemPath)'.")
             }
             let destURL = try safeJoin(base: contentsURL, relativePath: destRel)
             _ = try copyFileOrDirectory(from: srcURL, to: destURL, fileManager: fm)
@@ -856,20 +856,20 @@ public struct TauriBundler: Sendable {
         let customPlistURL: URL?
         if let explicitPlist = config.macOS.infoPlist {
             let resolved = TauriConfig.resolveRelativePath(explicitPlist, relativeTo: config.configDirectory)
-            guard FileManager.default.fileExists(atPath: resolved.path) else {
-                throw StringError("Configured custom Info.plist does not exist: '\(resolved.path)'.")
+            guard FileManager.default.fileExists(atPath: resolved.nativeFileSystemPath) else {
+                throw StringError("Configured custom Info.plist does not exist: '\(resolved.nativeFileSystemPath)'.")
             }
             customPlistURL = resolved
         } else {
             let sibling = config.configDirectory.appendingPathComponent("Info.plist")
-            customPlistURL = FileManager.default.fileExists(atPath: sibling.path) ? sibling : nil
+            customPlistURL = FileManager.default.fileExists(atPath: sibling.nativeFileSystemPath) ? sibling : nil
         }
 
         if let customPlistURL {
             let rawData = try Data(contentsOf: customPlistURL)
             let decoded = try PropertyListSerialization.propertyList(from: rawData, options: [], format: nil)
             guard let customDict = decoded as? [String: Any] else {
-                throw StringError("Custom Info.plist at '\(customPlistURL.path)' must be a dictionary.")
+                throw StringError("Custom Info.plist at '\(customPlistURL.nativeFileSystemPath)' must be a dictionary.")
             }
             plist = mergePlistDictionaries(base: plist, overlay: customDict)
         }
@@ -906,7 +906,7 @@ public struct TauriBundler: Sendable {
         let hasWildcard = pattern.contains("*") || pattern.contains("?")
         if !hasWildcard {
             let url = TauriConfig.resolveRelativePath(pattern, relativeTo: baseDir)
-            guard fm.fileExists(atPath: url.path) else {
+            guard fm.fileExists(atPath: url.nativeFileSystemPath) else {
                 return []
             }
             return [GlobMatch(url: url, relativePath: pattern)]
@@ -943,7 +943,7 @@ public struct TauriBundler: Sendable {
                 ? baseDir.standardizedFileURL
                 : baseDir.appendingPathComponent(prefixRel, isDirectory: true).standardizedFileURL
         }
-        guard fm.fileExists(atPath: searchRoot.path) else {
+        guard fm.fileExists(atPath: searchRoot.nativeFileSystemPath) else {
             return []
         }
 
@@ -968,12 +968,14 @@ public struct TauriBundler: Sendable {
             ) else {
                 return []
             }
-            let rootPrefix = searchRoot.path.hasSuffix("/") ? searchRoot.path : searchRoot.path + "/"
+            let searchRootNorm = searchRoot.nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
+            let rootPrefix = searchRootNorm.hasSuffix("/") ? searchRootNorm : searchRootNorm + "/"
             var collected: [(URL, String)] = []
             for case let fileURL as URL in enumerator {
                 let std = fileURL.standardizedFileURL
-                guard std.path.hasPrefix(rootPrefix) else { continue }
-                let relFromRoot = String(std.path.dropFirst(rootPrefix.count))
+                let stdNorm = std.nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
+                guard stdNorm.hasPrefix(rootPrefix) else { continue }
+                let relFromRoot = String(stdNorm.dropFirst(rootPrefix.count))
                 if Self.globMatches(pattern: tailPattern, text: relFromRoot) {
                     let isDir = (try? std.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                     if !isDir {
@@ -1033,6 +1035,9 @@ public struct TauriBundler: Sendable {
     }
 
     private func safeJoin(base: URL, relativePath: String) throws -> URL {
+        guard !relativePath.contains("\\"), !relativePath.contains(":") else {
+            throw StringError("Destination path '\(relativePath)' contains forbidden path characters.")
+        }
         let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !cleanRel.isEmpty else {
             throw StringError("Empty destination path inside bundle.")
@@ -1042,21 +1047,28 @@ public struct TauriBundler: Sendable {
         }
         let candidate = base.appendingPathComponent(cleanRel).standardizedFileURL
         let baseStd = base.standardizedFileURL
-        let basePrefix = baseStd.path.hasSuffix("/") ? baseStd.path : baseStd.path + "/"
-        guard candidate.path.hasPrefix(basePrefix) else {
-            throw StringError("Destination path '\(relativePath)' escapes bundle root '\(baseStd.path)'.")
+        let baseNorm = baseStd.nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
+        let candNorm = candidate.nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
+        let basePrefix = baseNorm.hasSuffix("/") ? baseNorm : baseNorm + "/"
+        #if os(Windows)
+        let inside = candNorm.lowercased().hasPrefix(basePrefix.lowercased())
+        #else
+        let inside = candNorm.hasPrefix(basePrefix)
+        #endif
+        guard inside else {
+            throw StringError("Destination path '\(relativePath)' escapes bundle root '\(baseStd.nativeFileSystemPath)'.")
         }
         return candidate
     }
 
     private func copyFileOrDirectory(from src: URL, to dst: URL, fileManager fm: FileManager) throws -> Int {
         var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: src.path, isDirectory: &isDir) else {
-            throw StringError("Source path does not exist: '\(src.path)'.")
+        guard fm.fileExists(atPath: src.nativeFileSystemPath, isDirectory: &isDir) else {
+            throw StringError("Source path does not exist: '\(src.nativeFileSystemPath)'.")
         }
         try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !isDir.boolValue {
-            if fm.fileExists(atPath: dst.path) {
+            if fm.fileExists(atPath: dst.nativeFileSystemPath) {
                 try fm.removeItem(at: dst)
             }
             try fm.copyItem(at: src, to: dst)
@@ -1073,7 +1085,9 @@ public struct TauriBundler: Sendable {
     }
 
     private func makeExecutable(_ url: URL) throws {
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        #if !os(Windows)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.nativeFileSystemPath)
+        #endif
     }
 
     private static func readBE32(_ data: Data, offset: Int) -> UInt32 {

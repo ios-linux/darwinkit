@@ -58,7 +58,7 @@ pub fn find_openvmm() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    if let Ok(cur) = std::env::current_exe() {
+    if let Ok(cur) = crate::canonical_current_exe() {
         let sib = cur.with_file_name("openvmm.exe");
         if sib.is_file() {
             return Some(sib);
@@ -85,7 +85,7 @@ pub fn find_bzimage() -> Option<PathBuf> {
     if data.is_file() {
         return Some(data);
     }
-    if let Ok(cur) = std::env::current_exe() {
+    if let Ok(cur) = crate::canonical_current_exe() {
         if let Some(dir) = cur.parent() {
             let cand = dir.join("darwinkit-bzImage");
             if cand.is_file() {

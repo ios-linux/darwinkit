@@ -86,7 +86,7 @@ package struct NativeResourceCompiler: Sendable {
     private func input(_ path: String, extension suffix: String, directory: Bool, relativeTo base: URL) throws -> URL {
         let url = URL(fileURLWithPath: path, relativeTo: base).standardizedFileURL
         var isDir: ObjCBool = false
-        guard url.pathExtension == suffix, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+        guard url.pathExtension == suffix, FileManager.default.fileExists(atPath: url.nativeFileSystemPath, isDirectory: &isDir),
               isDir.boolValue == directory else {
             throw StringError("Expected an existing .\(suffix) input at \(path).")
         }
@@ -100,20 +100,34 @@ package struct NativeResourceCompiler: Sendable {
     }
 
     private static func nativePath(_ url: URL) -> String {
-        #if os(Windows)
-        return url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
-        #else
-        return url.path
-        #endif
+        url.nativeFileSystemPath
+    }
+
+    private static func targetDeviceArguments(for platform: AppleBuildDestination.Platform) -> [String] {
+        switch platform {
+        case .iosSimulator, .iosDevice:
+            return ["--target-device", "iphone", "--target-device", "ipad"]
+        case .macos:
+            return ["--target-device", "mac"]
+        case .tvosSimulator, .tvosDevice:
+            return ["--target-device", "tv"]
+        case .watchosSimulator, .watchosDevice:
+            return ["--target-device", "watch"]
+        case .xrosSimulator, .xrosDevice:
+            return ["--target-device", "vision"]
+        }
     }
 
     private func compileAssets(_ catalogs: [URL], icon: String?, in parent: URL) async throws -> Output {
         let work = try freshDirectory(in: parent)
         let products = try freshDirectory(in: work)
         let partial = work.appendingPathComponent("partial.plist")
-        let args = ["--compile", Self.nativePath(products), "--output-partial-info-plist", Self.nativePath(partial),
-                    "--platform", destination.platform.toolchainPlatformDir, "--minimum-deployment-target", destination.minimumOS,
-                    "--target-device", "iphone", "--target-device", "ipad"]
+        let args = [
+            "--compile", Self.nativePath(products),
+            "--output-partial-info-plist", Self.nativePath(partial),
+            "--platform", destination.platform.toolchainPlatformDir,
+            "--minimum-deployment-target", destination.minimumOS,
+        ] + Self.targetDeviceArguments(for: destination.platform)
         let iconArgs = icon.map { ["--app-icon", $0] } ?? []
         try await run(.assets, args + iconArgs + catalogs.map(Self.nativePath))
         try ResourceOutput.requireDirectory(work)
@@ -121,11 +135,17 @@ package struct NativeResourceCompiler: Sendable {
         try ResourceOutput.requireDirectory(products)
         let children = try ResourceOutput.children(products)
         if !children.isEmpty {
-            try ResourceOutput.requireFile(products.appendingPathComponent("Assets.car"))
+            let hasCarOrIcns = children.contains {
+                $0.lastPathComponent == "Assets.car" || $0.pathExtension.lowercased() == "icns"
+            }
+            if !hasCarOrIcns {
+                try ResourceOutput.requireFile(products.appendingPathComponent("Assets.car"))
+            }
         }
         let copies = try children.map { url in
-            guard url.lastPathComponent == "Assets.car" || url.pathExtension.lowercased() == "png" else {
-                throw StringError("Unexpected actool output at \(url.path).")
+            let ext = url.pathExtension.lowercased()
+            guard url.lastPathComponent == "Assets.car" || ext == "png" || ext == "icns" else {
+                throw StringError("Unexpected actool output at \(url.nativeFileSystemPath).")
             }
             try ResourceOutput.requireFile(url)
             return BundleResourceCopy(source: url, relativeDestination: url.lastPathComponent)
@@ -177,7 +197,11 @@ package struct NativeResourceCompiler: Sendable {
 
     private func run(_ tool: Tool, _ arguments: [String]) async throws {
         let key = tool == .assets ? "XTOOL_ACTOOL" : "XTOOL_IBTOOL"
+        #if os(Windows)
+        let override = environment.first(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame })?.value
+        #else
         let override = environment[key]
+        #endif
         let name = override ?? (tool == .assets ? "actool" : "x86sim")
         #if os(Windows)
         let resolvedName = (name.contains("/") || name.contains("\\") || name.lowercased().hasSuffix(".exe")) ? name : "\(name).exe"

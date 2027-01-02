@@ -25,12 +25,12 @@ package enum ReleaseSymbols {
         #endif
         if let bin = destination.toolsetBinPath {
             let toolset = URL(fileURLWithPath: bin).appendingPathComponent("dsymutil\(ext)")
-            if fm.isExecutableFile(atPath: toolset.path) { return toolset }
+            if fm.isExecutableFile(atPath: toolset.nativeFileSystemPath) { return toolset }
         }
         let path = pathVal.split(separator: sep).map { URL(fileURLWithPath: String($0)) }
         for name in dsymutilNames {
             if let found = path.lazy.map({ $0.appendingPathComponent("\(name)\(ext)") })
-                .first(where: { fm.isExecutableFile(atPath: $0.path) }) {
+                .first(where: { fm.isExecutableFile(atPath: $0.nativeFileSystemPath) }) {
                 return found
             }
         }
@@ -41,7 +41,7 @@ package enum ReleaseSymbols {
         let output = bundle.deletingLastPathComponent().appendingPathComponent(bundle.lastPathComponent + ".dSYM")
         let manager = FileManager.default
         guard let tool else {
-            if manager.fileExists(atPath: output.path) { try manager.removeItem(at: output) }
+            if manager.fileExists(atPath: output.nativeFileSystemPath) { try manager.removeItem(at: output) }
             return
         }
         let work = bundle.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
@@ -58,7 +58,7 @@ package enum ReleaseSymbols {
         try res.checkSuccess()
         let dwarf = staged.appendingPathComponent("Contents/Resources/DWARF").appendingPathComponent(executable.lastPathComponent)
         try MachOUUID.verify(executable: MachOUUID.read(from: executable), symbols: MachOUUID.read(from: dwarf))
-        if manager.fileExists(atPath: output.path) { try manager.removeItem(at: output) }
+        if manager.fileExists(atPath: output.nativeFileSystemPath) { try manager.removeItem(at: output) }
         try manager.moveItem(at: staged, to: output)
     }
 }

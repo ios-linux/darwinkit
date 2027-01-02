@@ -72,10 +72,10 @@ struct OriginalHostBuildOperation: Sendable {
                 pkgSwiftURL = workingDir.appendingPathComponent("Package.swift")
                 isExplicitPkg = false
             }
-            if isExplicitPkg && !FileManager.default.fileExists(atPath: pkgSwiftURL.path) {
-                throw Console.Error("xtool.yml (v2): configured packageSwiftPath not found at '\(pkgSwiftURL.path)'.")
+            if isExplicitPkg && !FileManager.default.fileExists(atPath: pkgSwiftURL.nativeFileSystemPath) {
+                throw Console.Error("xtool.yml (v2): configured packageSwiftPath not found at '\(pkgSwiftURL.nativeFileSystemPath)'.")
             }
-            if FileManager.default.fileExists(atPath: pkgSwiftURL.path) {
+            if FileManager.default.fileExists(atPath: pkgSwiftURL.nativeFileSystemPath) {
                 let binaryTargets = try BinaryTargetResolver.parseBinaryTargets(fromPackageSwift: pkgSwiftURL)
                 if !binaryTargets.isEmpty {
                     d.out.print("Resolving \(binaryTargets.count) SwiftPM binaryTarget(s) from \(pkgSwiftURL.lastPathComponent)...")
@@ -83,10 +83,10 @@ struct OriginalHostBuildOperation: Sendable {
                         targets: binaryTargets,
                         packageDirectory: pkgSwiftURL.deletingLastPathComponent()
                     )
-                    var seenXCFW = Set(discoveredXCFrameworks.map { $0.url.standardizedFileURL.path })
+                    var seenXCFW = Set(discoveredXCFrameworks.map { $0.url.standardizedFileURL.nativeFileSystemPath })
                     for item in resolvedTargets {
                         if !explicitNames.contains(item.name.lowercased())
-                            && seenXCFW.insert(item.xcframeworkURL.standardizedFileURL.path).inserted {
+                            && seenXCFW.insert(item.xcframeworkURL.standardizedFileURL.nativeFileSystemPath).inserted {
                             discoveredXCFrameworks.append((item.name, item.xcframeworkURL))
                         }
                     }
@@ -248,7 +248,7 @@ struct OriginalHostBuildOperation: Sendable {
             compiledExecutable: compiledExecutable,
             symbolTool: symbolTool,
             host: host,
-            hostSourcePaths: (swiftSources + objcSources).map(\.path),
+            hostSourcePaths: (swiftSources + objcSources).map(\.nativeFileSystemPath),
             stagedFrameworks: stagedFrameworks,
             resources: compiledResources,
             resolvedEntitlementsData: signingEntitlementsData,
@@ -318,7 +318,7 @@ struct OriginalHostBuildOperation: Sendable {
         )
 
         let macOSExecutable = bundleURL.appendingPathComponent("Contents/MacOS/\(executableName)")
-        let executable = FileManager.default.fileExists(atPath: macOSExecutable.path)
+        let executable = FileManager.default.fileExists(atPath: macOSExecutable.nativeFileSystemPath)
             ? macOSExecutable
             : bundleURL.appendingPathComponent(executableName)
         try await ReleaseSymbols.publish(for: executable, bundle: bundleURL, tool: symbolTool)
@@ -346,7 +346,7 @@ struct OriginalHostBuildOperation: Sendable {
         var objcFiles: [URL] = []
         for entry in explicit {
             let url = resolveURL(entry, relativeTo: workingDir)
-            guard FileManager.default.fileExists(atPath: url.path) else {
+            guard FileManager.default.fileExists(atPath: url.nativeFileSystemPath) else {
                 throw Console.Error("Original host source file not found: '\(entry)'")
             }
             switch url.pathExtension.lowercased() {
@@ -450,7 +450,9 @@ struct OriginalHostBuildOperation: Sendable {
     }
 
     private func resolveURL(_ raw: String, relativeTo base: URL) -> URL {
-        if (raw as NSString).isAbsolutePath {
+        let chars = Array(raw)
+        let isWinAbs = chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
+        if raw.hasPrefix("/") || raw.hasPrefix("\\") || isWinAbs || (raw as NSString).isAbsolutePath {
             return URL(fileURLWithPath: raw).standardizedFileURL
         }
         return URL(fileURLWithPath: raw, relativeTo: base).standardizedFileURL

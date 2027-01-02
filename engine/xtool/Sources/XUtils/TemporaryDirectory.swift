@@ -46,7 +46,7 @@ package struct TemporaryDirectory: ~Copyable {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
 
         if Self.debugTmp {
-            stderrPrint("Created TemporaryDirectory: \(url.path)")
+            stderrPrint("Created TemporaryDirectory: \(url.nativeFileSystemPath)")
         }
     }
 
@@ -63,7 +63,7 @@ package struct TemporaryDirectory: ~Copyable {
         } catch {
             // Cross-volume directory moves (e.g. C:\ -> D:\) fail in Win32 MoveFileExW;
             // fall back to copy + delete.
-            if fm.fileExists(atPath: location.path) {
+            if fm.fileExists(atPath: location.nativeFileSystemPath) {
                 try? fm.removeItem(at: location)
             }
             try fm.copyItem(at: url, to: location)
@@ -120,7 +120,7 @@ private struct TemporaryDirectoryRoot {
             let lockFile = url.appending(path: "\(random).lock")
             #if os(macOS)
             let fd = try FileDescriptor.open(
-                FilePath(lockFile.path),
+                FilePath(lockFile.nativeFileSystemPath),
                 .writeOnly,
                 options: [.create, .exclusiveLock, .closeOnExec],
                 permissions: [.ownerReadWrite, .groupRead, .otherRead],
@@ -138,7 +138,7 @@ private struct TemporaryDirectoryRoot {
             }
             #else
             let fd = try FileDescriptor.open(
-                FilePath(lockFile.path),
+                FilePath(lockFile.nativeFileSystemPath),
                 .writeOnly,
                 options: [.create, .closeOnExec],
                 permissions: [.ownerReadWrite, .groupRead, .otherRead],
@@ -151,7 +151,7 @@ private struct TemporaryDirectoryRoot {
             }
             #endif
             #if !os(Windows)
-            guard isLinked(fd, at: lockFile.path) else {
+            guard isLinked(fd, at: lockFile.nativeFileSystemPath) else {
                 // a pruner removed the lock file between open and lock, so our lock protects nothing
                 try? fd.close()
                 continue
@@ -233,9 +233,9 @@ private struct TemporaryDirectoryRoot {
         var description: String {
             switch self {
             case let .tmpdirCreationFailed(url, error):
-                "Could not create temporary directory in '\(url.path)': \(error)"
+                "Could not create temporary directory in '\(url.nativeFileSystemPath)': \(error)"
             case let .tmpdirClaimFailed(url):
-                "Could not claim temporary directory in '\(url.path)'"
+                "Could not claim temporary directory in '\(url.nativeFileSystemPath)'"
             }
         }
     }

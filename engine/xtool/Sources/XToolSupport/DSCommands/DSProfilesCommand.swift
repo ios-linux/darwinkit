@@ -85,7 +85,7 @@ struct DSProfilesListCommand: AsyncParsableCommand {
                         d.out.print("    - \(certificate.serialNumber())")
                     }
                     d.out.print("    devices:")
-                    for device in digest.devices {
+                    for device in digest.devices ?? [] {
                         d.out.print("    - \(device)")
                     }
                     let entitlements = try? String(decoding: Self.encoder.encode(digest.entitlements), as: UTF8.self)

@@ -86,11 +86,7 @@ public actor RCodesignSigner: Signer {
 
     #if !canImport(RCodesign)
     private static func hostPath(_ url: URL) -> String {
-        #if os(Windows)
-        return url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
-        #else
-        return url.path
-        #endif
+        url.nativeFileSystemPath
     }
 
     private static func findRCodesign() throws -> String {

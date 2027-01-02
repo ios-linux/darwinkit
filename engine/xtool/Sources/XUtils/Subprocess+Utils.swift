@@ -52,12 +52,25 @@ extension PlatformOptions {
 }
 
 extension Environment {
-    public static func currentMap() -> [Environment.Key: String] {
+    /// Converts a raw process environment dictionary into a `Subprocess.Environment` map,
+    /// skipping invalid/empty keys (such as Windows hidden per-drive CWD variables `=C:`,
+    /// `=D:`, `=ExitCode`) and resolving case-insensitive key collisions safely.
+    public static func sanitizedMap(from environment: [String: String]) -> [Environment.Key: String] {
         Dictionary(
-            uniqueKeysWithValues: ProcessInfo.processInfo.environment.map {
-                (Environment.Key(rawValue: $0)!, $1)
-            }
+            environment.compactMap { rawKey, value -> (Environment.Key, String)? in
+                guard !rawKey.isEmpty,
+                      !rawKey.hasPrefix("="),
+                      let key = Environment.Key(rawValue: rawKey) else {
+                    return nil
+                }
+                return (key, value)
+            },
+            uniquingKeysWith: { _, new in new }
         )
+    }
+
+    public static func currentMap() -> [Environment.Key: String] {
+        sanitizedMap(from: ProcessInfo.processInfo.environment)
     }
 }
 

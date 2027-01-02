@@ -6,26 +6,83 @@ import Superutils
 public struct DarwinSDK {
     package struct TemporaryBundle: ~Copyable {
         package let url: URL
+        private var shouldDelete: Bool
 
         fileprivate init(url: URL) {
             self.url = url
+            self.shouldDelete = true
         }
 
-        package consuming func install() async throws {
+        package consuming func install(preservingXcodeFrom existing: DarwinSDK? = nil) async throws {
             guard DarwinSDK(bundle: url) != nil else {
-                throw StringError("Invalid Darwin SDK at '\(url.path)'")
+                throw StringError("Invalid Darwin SDK at '\(url.nativeFileSystemPath)'")
             }
 
+            // Prepare the new SDK completely before touching any existing installed bundle
+            // or moving a 10 GB+ Xcode.app out of it.
             try await DarwinSDK.addHostClangResourceDir(to: url)
 
             let destination = url.deletingLastPathComponent()
                 .appendingPathComponent("darwin.artifactbundle", isDirectory: true)
             try DarwinSDK.writePlatformLinkToolsets(in: url, installedBundle: destination)
-            try FileManager.default.moveItem(at: url, to: destination)
+            try commitIntoPlace(destination: destination, preservingXcodeFrom: existing)
+        }
+
+        package consuming func commitIntoPlace(
+            destination: URL? = nil,
+            preservingXcodeFrom existing: DarwinSDK? = nil
+        ) throws {
+            let fm = FileManager.default
+            let targetDestination = destination ?? url.deletingLastPathComponent()
+                .appendingPathComponent("darwin.artifactbundle", isDirectory: true)
+            let backupURL = targetDestination.deletingLastPathComponent()
+                .appendingPathComponent("darwin.artifactbundle.bak-\(UUID().uuidString)", isDirectory: true)
+            let hadExisting = fm.fileExists(atPath: targetDestination.nativeFileSystemPath)
+            if hadExisting {
+                try fm.moveItem(at: targetDestination, to: backupURL)
+            }
+
+            var movedXcodeToNewBundle = false
+            let sourceXcodeURL: URL?
+            if let existing {
+                if existing.bundle.standardizedFileURL == targetDestination.standardizedFileURL, hadExisting {
+                    sourceXcodeURL = backupURL.appendingPathComponent("Xcode.app", isDirectory: true)
+                } else {
+                    sourceXcodeURL = existing.bundle.appendingPathComponent("Xcode.app", isDirectory: true)
+                }
+            } else {
+                sourceXcodeURL = nil
+            }
+            let newXcodeURL = url.appendingPathComponent("Xcode.app", isDirectory: true)
+
+            do {
+                if let srcXcode = sourceXcodeURL, fm.fileExists(atPath: srcXcode.nativeFileSystemPath) {
+                    try fm.moveItem(at: srcXcode, to: newXcodeURL)
+                    movedXcodeToNewBundle = true
+                }
+                try fm.moveItem(at: url, to: targetDestination)
+                shouldDelete = false
+            } catch {
+                if movedXcodeToNewBundle,
+                   let srcXcode = sourceXcodeURL,
+                   fm.fileExists(atPath: newXcodeURL.nativeFileSystemPath) {
+                    try? fm.moveItem(at: newXcodeURL, to: srcXcode)
+                }
+                if hadExisting, !fm.fileExists(atPath: targetDestination.nativeFileSystemPath) {
+                    try? fm.moveItem(at: backupURL, to: targetDestination)
+                }
+                throw error
+            }
+
+            if hadExisting {
+                try? fm.removeItem(at: backupURL)
+            }
         }
 
         deinit {
-            try? FileManager.default.removeItem(at: url)
+            if shouldDelete {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
     }
 
@@ -47,7 +104,9 @@ public struct DarwinSDK {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) throws -> URL {
         if let configurationDirectory = environment["XDG_CONFIG_HOME"], !configurationDirectory.isEmpty {
-            guard (configurationDirectory as NSString).isAbsolutePath else {
+            let chars = Array(configurationDirectory)
+            let isWinAbs = chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
+            guard (configurationDirectory as NSString).isAbsolutePath || isWinAbs || configurationDirectory.hasPrefix("\\") else {
                 throw StringError("XDG_CONFIG_HOME must be an absolute path: '\(configurationDirectory)'")
             }
             return URL(fileURLWithPath: configurationDirectory, isDirectory: true)
@@ -92,7 +151,7 @@ public struct DarwinSDK {
         let sdksDirectory = try swiftSDKsDirectory(environment: environment, homeDirectory: homeDirectory)
         try FileManager.default.createDirectory(at: sdksDirectory, withIntermediateDirectories: true)
         let bundle = sdksDirectory.appendingPathComponent("darwin.artifactbundle.tmp", isDirectory: true)
-        if FileManager.default.fileExists(atPath: bundle.path) {
+        if FileManager.default.fileExists(atPath: bundle.nativeFileSystemPath) {
             try FileManager.default.removeItem(at: bundle)
         }
         return TemporaryBundle(url: bundle)
@@ -131,8 +190,8 @@ public struct DarwinSDK {
     ) throws {
         let manifestURL = stagingURL.appendingPathComponent("swift-sdk.json")
         let baseToolsetURL = stagingURL.appendingPathComponent("toolset.json")
-        guard FileManager.default.fileExists(atPath: manifestURL.path),
-              FileManager.default.fileExists(atPath: baseToolsetURL.path),
+        guard FileManager.default.fileExists(atPath: manifestURL.nativeFileSystemPath),
+              FileManager.default.fileExists(atPath: baseToolsetURL.nativeFileSystemPath),
               var manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any],
               var targetTriples = manifest["targetTriples"] as? [String: Any],
               let baseToolset = try JSONSerialization.jsonObject(
@@ -197,8 +256,7 @@ public struct DarwinSDK {
 
         let rawInstalledSDKPath = installedBundle
             .appendingPathComponent(sdkRootRel, isDirectory: true)
-            .standardizedFileURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-            ?? installedBundle.appendingPathComponent(sdkRootRel, isDirectory: true).standardizedFileURL.path
+            .standardizedFileURL.nativeFileSystemPath
         let installedSDKPath: String
         #if os(Windows)
         installedSDKPath = rawInstalledSDKPath.replacingOccurrences(of: "\\", with: "/")
@@ -209,11 +267,10 @@ public struct DarwinSDK {
             extraOptions += ["-Xclang-linker", "-isysroot", "-Xclang-linker", installedSDKPath]
         }
         #if os(Windows)
-        let rawLdPath = installedBundle
+        let ldPath = installedBundle
             .appendingPathComponent("toolset/bin/ld64.lld.exe")
-            .standardizedFileURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-            ?? installedBundle.appendingPathComponent("toolset/bin/ld64.lld.exe").standardizedFileURL.path
-        let ldPath = rawLdPath.replacingOccurrences(of: "\\", with: "/")
+            .standardizedFileURL.nativeFileSystemPath
+            .replacingOccurrences(of: "\\", with: "/")
         if !hasClangLinkerFlag("--ld-path", in: extraOptions) {
             extraOptions += ["-Xclang-linker", "--ld-path=\(ldPath)"]
         }
@@ -228,8 +285,8 @@ public struct DarwinSDK {
             platform: platform
         ), !hasClangLinkerFlag("-resource-dir", in: extraOptions) {
             let installedClangPath = remapPath(
-                stagedClang.standardizedFileURL.path,
-                from: stagingURL.standardizedFileURL.path,
+                stagedClang.standardizedFileURL.nativeFileSystemPath,
+                from: stagingURL.standardizedFileURL.nativeFileSystemPath,
                 to: installedBundle
             )
             extraOptions += ["-Xclang-linker", "-resource-dir", "-Xclang-linker", installedClangPath]
@@ -241,15 +298,16 @@ public struct DarwinSDK {
     }
 
     private static func remapPath(_ path: String, from stagingRootPath: String, to installedBundle: URL) -> String {
-        let prefix = stagingRootPath.hasSuffix("/") ? stagingRootPath : stagingRootPath + "/"
-        guard path.hasPrefix(prefix) else { return path }
-        let relative = String(path.dropFirst(prefix.count))
+        let normPath = path.replacingOccurrences(of: "\\", with: "/")
+        let normRoot = stagingRootPath.replacingOccurrences(of: "\\", with: "/")
+        let prefix = normRoot.hasSuffix("/") ? normRoot : normRoot + "/"
+        guard normPath.hasPrefix(prefix) else { return normPath }
+        let relative = String(normPath.dropFirst(prefix.count))
         let dst = installedBundle.appendingPathComponent(relative, isDirectory: true).standardizedFileURL
         #if os(Windows)
-        let native = dst.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? dst.path
-        return native.replacingOccurrences(of: "\\", with: "/")
+        return dst.nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
         #else
-        return dst.path
+        return dst.nativeFileSystemPath
         #endif
     }
 
@@ -259,6 +317,24 @@ public struct DarwinSDK {
         }
         if triple.contains("-ios") {
             return .iosDevice
+        }
+        if triple.contains("-tvos-simulator") {
+            return .tvosSimulator
+        }
+        if triple.contains("-tvos") {
+            return .tvosDevice
+        }
+        if triple.contains("-watchos-simulator") {
+            return .watchosSimulator
+        }
+        if triple.contains("-watchos") {
+            return .watchosDevice
+        }
+        if triple.contains("-xros-simulator") || triple.contains("-visionos-simulator") {
+            return .xrosSimulator
+        }
+        if triple.contains("-xros") || triple.contains("-visionos") {
+            return .xrosDevice
         }
         if triple.contains("-macos") || triple.contains("-darwin") {
             return .macos

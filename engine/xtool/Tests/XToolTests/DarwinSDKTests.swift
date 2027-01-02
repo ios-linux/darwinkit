@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import XUtils
 @testable import PackLib
 
 @Test func swiftPMDirectoryUsesXDGConfigHome() throws {
@@ -34,7 +35,7 @@ import Testing
         .appendingPathComponent("DarwinSDKTests-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: configDirectory) }
 
-    let environment = ["XDG_CONFIG_HOME": configDirectory.path]
+    let environment = ["XDG_CONFIG_HOME": configDirectory.nativeFileSystemPath]
     let sdksDirectory = configDirectory.appending(path: "swiftpm/swift-sdks")
     let temporaryURL = sdksDirectory.appendingPathComponent("darwin.artifactbundle.tmp", isDirectory: true)
     let installedBundle = sdksDirectory.appending(path: "darwin.artifactbundle")
@@ -44,14 +45,14 @@ import Testing
     do {
         let temporaryBundle = try DarwinSDK.prepareTemporaryBundle(environment: environment)
         #expect(temporaryBundle.url == temporaryURL)
-        #expect(!FileManager.default.fileExists(atPath: temporaryURL.path))
+        #expect(!FileManager.default.fileExists(atPath: temporaryURL.nativeFileSystemPath))
 
         try FileManager.default.createDirectory(at: temporaryBundle.url, withIntermediateDirectories: false)
         #expect(DarwinSDK(bundle: temporaryBundle.url)?.version == "develop")
     }
 
-    #expect(!FileManager.default.fileExists(atPath: temporaryURL.path))
-    #expect(FileManager.default.fileExists(atPath: installedBundle.path))
+    #expect(!FileManager.default.fileExists(atPath: temporaryURL.nativeFileSystemPath))
+    #expect(FileManager.default.fileExists(atPath: installedBundle.nativeFileSystemPath))
 }
 
 // swiftlint:disable:next function_body_length
@@ -142,8 +143,8 @@ import Testing
     )
     let iosSwift = try #require(iosToolset["swiftCompiler"] as? [String: Any])
     let iosFlags = try #require(iosSwift["extraCLIOptions"] as? [String])
-    let expectedIOSSDK = installed.appendingPathComponent(iosSDKRel).path
-    let expectedClang = installed.appendingPathComponent(clangRel).path
+    let expectedIOSSDK = installed.appendingPathComponent(iosSDKRel).nativeFileSystemPath
+    let expectedClang = installed.appendingPathComponent(clangRel).nativeFileSystemPath
     #expect(iosFlags.contains("-isysroot"))
     #expect(iosFlags.contains(expectedIOSSDK))
     #expect(iosFlags.contains("-resource-dir"))
@@ -173,5 +174,5 @@ import Testing
     let macSwift = try #require(macToolset["swiftCompiler"] as? [String: Any])
     let macFlags = try #require(macSwift["extraCLIOptions"] as? [String])
     #expect(macFlags.contains("-isysroot"))
-    #expect(macFlags.contains(installed.appendingPathComponent(macSDKRel).path))
+    #expect(macFlags.contains(installed.appendingPathComponent(macSDKRel).nativeFileSystemPath))
 }

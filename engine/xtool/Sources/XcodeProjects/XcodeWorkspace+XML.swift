@@ -3,7 +3,7 @@ private import XcodeProj
 
 extension XcodeWorkspace {
     public init(url: URL) throws {
-        let workspace = try XCWorkspace(pathString: url.path)
+        let workspace = try XCWorkspace(pathString: url.nativeFileSystemPath)
         self.init(workspace.data, url: url)
     }
 

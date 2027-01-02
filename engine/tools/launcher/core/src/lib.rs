@@ -10,6 +10,36 @@ pub fn hex(b: &[u8]) -> String {
     })
 }
 
+/// Strips Windows extended-length verbatim prefixes (`\\?\UNC\server\share` -> `\\server\share`,
+/// `\\?\C:\foo` -> `C:\foo`) returned by `std::fs::canonicalize` on Windows while leaving normal
+/// Windows and POSIX paths unchanged.
+pub fn strip_win_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return std::path::PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return std::path::PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+/// Resolves the canonical target of `exe` (following WinGet `Links\*.exe` and POSIX symlinks)
+/// and strips any Windows `\\?\` verbatim prefix.
+pub fn canonicalize_exe_path(exe: &std::path::Path) -> std::path::PathBuf {
+    let resolved = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    strip_win_verbatim_prefix(&resolved)
+}
+
+/// Canonicalized `std::env::current_exe()` safe for sibling/parent lookups under WinGet symlinks.
+pub fn canonical_current_exe() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(canonicalize_exe_path(&exe))
+}
+
 /// Resolves the DarwinKit release version from compile-time `DARWINKIT_VERSION`, runtime
 /// `X86SIM_VERSION`, an adjacent `VERSION` file, or Cargo's package version as final fallback.
 pub fn darwinkit_version() -> String {
@@ -25,7 +55,7 @@ pub fn darwinkit_version() -> String {
             return t.to_string();
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = canonical_current_exe() {
         for cand in [
             exe.parent().and_then(|d| d.parent()).map(|r| r.join("VERSION")),
             exe.parent().map(|d| d.join("VERSION")),
@@ -230,3 +260,54 @@ pub mod swiftlldb;
 pub mod simdevice;
 #[cfg(unix)]
 pub mod update;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn strip_win_verbatim_prefix_handles_drive_unc_and_posix() {
+        assert_eq!(
+            strip_win_verbatim_prefix(Path::new(r"\\?\C:\Users\dev\darwinkit\bin\x86sim.exe")),
+            PathBuf::from(r"C:\Users\dev\darwinkit\bin\x86sim.exe")
+        );
+        assert_eq!(
+            strip_win_verbatim_prefix(Path::new(r"\\?\UNC\server\share\bin\x86sim.exe")),
+            PathBuf::from(r"\\server\share\bin\x86sim.exe")
+        );
+        assert_eq!(
+            strip_win_verbatim_prefix(Path::new(r"\\?\unc\server\share\bin\x86sim.exe")),
+            PathBuf::from(r"\\server\share\bin\x86sim.exe")
+        );
+        assert_eq!(
+            strip_win_verbatim_prefix(Path::new("/opt/darwinkit/bin/x86sim")),
+            PathBuf::from("/opt/darwinkit/bin/x86sim")
+        );
+    }
+
+    #[test]
+    fn canonicalize_exe_path_follows_symlinks_without_verbatim_prefix() {
+        let dir = std::env::temp_dir().join(format!("x86sim-canon-exe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real_dir = dir.join("pkg/bin");
+        let link_dir = dir.join("links");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::create_dir_all(&link_dir).unwrap();
+
+        let target = real_dir.join("x86sim.bin");
+        std::fs::write(&target, b"bin").unwrap();
+        let link = link_dir.join("x86sim.bin");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target, &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+        if linked {
+            let resolved = canonicalize_exe_path(&link);
+            let expected = strip_win_verbatim_prefix(&std::fs::canonicalize(&target).unwrap());
+            assert_eq!(resolved, expected);
+            assert!(!resolved.to_string_lossy().starts_with(r"\\?\"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

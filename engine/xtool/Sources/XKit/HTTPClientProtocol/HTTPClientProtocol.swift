@@ -24,20 +24,72 @@ public protocol HTTPClientProtocol: Sendable {
     ) async throws -> T
 }
 
+public struct InvalidRequestURLError: Error, LocalizedError, Sendable, Equatable, CustomStringConvertible {
+    public let scheme: String?
+    public let authority: String?
+
+    public init(scheme: String?, authority: String?) {
+        self.scheme = scheme
+        self.authority = authority
+    }
+
+    public var description: String {
+        "Invalid HTTP request URL (scheme: '\(scheme ?? "")', authority: '\(authority ?? "")')"
+    }
+
+    public var errorDescription: String? { description }
+}
+
+public enum HTTPRequestBaseURL {
+    /// Builds a base URL from `HTTPRequest` `scheme` and `authority` (`host`, `host:port`,
+    /// or `[ipv6]:port`), throwing `InvalidRequestURLError` instead of trapping on ports or
+    /// malformed authorities.
+    public static func resolve(for request: HTTPRequest) throws -> URL {
+        try resolve(scheme: request.scheme, authority: request.authority)
+    }
+
+    package static func resolve(scheme: String?, authority: String?) throws -> URL {
+        guard let scheme, !scheme.isEmpty,
+              let authority, !authority.isEmpty,
+              !authority.contains(where: { "/?#@\\".contains($0) || $0.isWhitespace }) else {
+            throw InvalidRequestURLError(scheme: scheme, authority: authority)
+        }
+        guard let components = URLComponents(string: "\(scheme)://\(authority)"),
+              let host = components.host, !host.isEmpty,
+              components.path.isEmpty,
+              components.query == nil,
+              components.fragment == nil,
+              components.user == nil,
+              components.password == nil,
+              let url = components.url else {
+            throw InvalidRequestURLError(scheme: scheme, authority: authority)
+        }
+        if let port = components.port, !(1...65535).contains(port) {
+            throw InvalidRequestURLError(scheme: scheme, authority: authority)
+        }
+        return url
+    }
+}
+
 extension HTTPClientProtocol {
+    public static func baseURL(for request: HTTPRequest) throws -> URL {
+        try HTTPRequestBaseURL.resolve(for: request)
+    }
+
+    package static func baseURL(scheme: String?, authority: String?) throws -> URL {
+        try HTTPRequestBaseURL.resolve(scheme: scheme, authority: authority)
+    }
+
     public func send(
         _ request: HTTPRequest,
         body: HTTPBody? = nil
     ) async throws -> (response: HTTPResponse, body: HTTPBody?) {
         let transport = asOpenAPITransport
-        let request = request
-        var baseComponents = URLComponents()
-        baseComponents.scheme = request.scheme
-        baseComponents.host = request.authority
+        let baseURL = try HTTPRequestBaseURL.resolve(for: request)
         return try await transport.send(
             request,
             body: body,
-            baseURL: baseComponents.url!,
+            baseURL: baseURL,
             operationID: "dummy"
         )
     }

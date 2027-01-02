@@ -89,13 +89,10 @@ public struct BuildSettings: Sendable {
             self.sdkOptions = ["--swift-sdk", normalizedSDKTriple]
             if let darwinSDK = try DarwinSDK.current() {
                 let sdksParent = darwinSDK.bundle.deletingLastPathComponent()
-                let sdksParentPath = sdksParent.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-                    ?? sdksParent.path
+                let sdksParentPath = sdksParent.nativeFileSystemPath
                 self.sdkOptions = ["--swift-sdks-path", sdksParentPath, "--swift-sdk", normalizedSDKTriple]
                 #if os(Windows)
-                let toolsetBinPath = darwinSDK.bundle.appendingPathComponent("toolset/bin")
-                    .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-                    ?? darwinSDK.bundle.appendingPathComponent("toolset/bin").path
+                let toolsetBinPath = darwinSDK.bundle.appendingPathComponent("toolset/bin").nativeFileSystemPath
                 let sdkPlatformName: String = if triple.contains("-ios") && triple.contains("simulator") {
                     "iPhoneSimulator"
                 } else if triple.contains("-ios") {
@@ -121,8 +118,7 @@ public struct BuildSettings: Sendable {
                 let resolvedSDKURL: URL? = (try? FileManager.default.contentsOfDirectory(at: sdksDir, includingPropertiesForKeys: nil))?
                     .first { $0.lastPathComponent.hasPrefix(sdkPlatformName) && $0.pathExtension == "sdk" }
                 if let resolvedSDKURL {
-                    let sdkStr = (resolvedSDKURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? resolvedSDKURL.path)
-                        .replacingOccurrences(of: "\\", with: "/")
+                    let sdkStr = resolvedSDKURL.nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
                     self.sdkOptions += [
                         "-Xswiftc", "-Xclang-linker", "-Xswiftc", "-isysroot",
                         "-Xswiftc", "-Xclang-linker", "-Xswiftc", sdkStr,
@@ -147,17 +143,9 @@ public struct BuildSettings: Sendable {
             #if !os(macOS)
             let darwinSDK = try DarwinSDK.current()
                 .orThrow(StringError("No Darwin SDK configured. Please run `xtool setup`."))
-            let bundlePath = darwinSDK.bundle.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-                ?? darwinSDK.bundle.path
-            let toolsetBinPath = darwinSDK.bundle.appendingPathComponent("toolset/bin")
-                .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-                ?? darwinSDK.bundle.appendingPathComponent("toolset/bin").path
-            let toolsetSWBPath = darwinSDK.bundle.appendingPathComponent("toolset-swb.json")
-                .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-                ?? "\(bundlePath)/toolset-swb.json"
-            let extraPlatformsPath = darwinSDK.bundle.appendingPathComponent("Developer/Platforms")
-                .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-                ?? "\(bundlePath)/Developer/Platforms"
+            let toolsetBinPath = darwinSDK.bundle.appendingPathComponent("toolset/bin").nativeFileSystemPath
+            let toolsetSWBPath = darwinSDK.bundle.appendingPathComponent("toolset-swb.json").nativeFileSystemPath
+            let extraPlatformsPath = darwinSDK.bundle.appendingPathComponent("Developer/Platforms").nativeFileSystemPath
             self.sdkOptions += [
                 "--toolset", toolsetSWBPath,
             ]
@@ -311,7 +299,7 @@ public struct BuildSettings: Sendable {
             let clangName = "clang"
             #endif
             let sibling = resolved.deletingLastPathComponent().appendingPathComponent(clangName)
-            if FileManager.default.isExecutableFile(atPath: sibling.path),
+            if FileManager.default.isExecutableFile(atPath: sibling.nativeFileSystemPath),
                let path = FilePath(sibling) {
                 return path
             }

@@ -58,11 +58,11 @@ package enum ResourceOutput {
         guard GetFileInformationByHandle(handle, &info),
               (info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) == 0,
               (info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY)) == 0 else {
-            throw StringError("Expected a nonempty regular file at \(url.path).")
+            throw StringError("Expected a nonempty regular file at \(native).")
         }
         let size = (UInt64(info.nFileSizeHigh) << 32) | UInt64(info.nFileSizeLow)
         guard size > 0, size <= UInt64(Int.max) else {
-            throw StringError("Expected a nonempty regular file at \(url.path).")
+            throw StringError("Expected a nonempty regular file at \(native).")
         }
         var data = Data(count: Int(size))
         var totalRead: Int = 0
@@ -72,14 +72,14 @@ package enum ResourceOutput {
                 var chunkRead: DWORD = 0
                 let toRead = DWORD(min(Int(size) - totalRead, Int(DWORD.max)))
                 guard ReadFile(handle, base.advanced(by: totalRead), toRead, &chunkRead, nil) else {
-                    throw StringError("Failed to read regular file at \(url.path).")
+                    throw StringError("Failed to read regular file at \(native).")
                 }
                 if chunkRead == 0 { break }
                 totalRead += Int(chunkRead)
             }
         }
         guard totalRead == Int(size), !data.isEmpty else {
-            throw StringError("Failed to read regular file at \(url.path).")
+            throw StringError("Failed to read regular file at \(native).")
         }
         return data
     }
@@ -88,7 +88,7 @@ package enum ResourceOutput {
         let attrs = try attributes(url)
         guard (attrs & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) == 0,
               (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) != 0 else {
-            throw StringError("Expected a directory at \(url.path).")
+            throw StringError("Expected a directory at \(url.nativeFileSystemPath).")
         }
     }
 
@@ -161,6 +161,6 @@ package enum ResourceOutput {
                 hasNib = hasNib || child.pathExtension == "nib"
             }
         }
-        guard hasNib else { throw StringError("Missing compiled nib in \(url.path).") }
+        guard hasNib else { throw StringError("Missing compiled nib in \(url.nativeFileSystemPath).") }
     }
 }

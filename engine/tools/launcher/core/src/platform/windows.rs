@@ -297,7 +297,7 @@ pub fn find_shim_exe() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    if let Ok(cur) = std::env::current_exe() {
+    if let Ok(cur) = crate::canonical_current_exe() {
         let sib = cur.with_file_name("darwinkit-shim.exe");
         if sib.is_file() {
             return Some(sib);
@@ -516,10 +516,23 @@ pub fn ensure_posix_root(x86sim_exe: &Path) -> Result<PosixRoot> {
     })
 }
 
-/// Converts a Windows path (`D:\foo\bar`) to an MSYS2 POSIX path (`/d/foo/bar`)
-/// for sourcing inside MSYS2 bash.
+/// Converts a Windows path (`D:\foo\bar`, `\\?\C:\foo\bar`, or `\\?\UNC\server\share\dir`)
+/// to an MSYS2 POSIX path (`/d/foo/bar`, `/c/foo/bar`, or `//server/share/dir`) for sourcing
+/// inside MSYS2 bash.
 pub fn to_msys_path(p: &str) -> String {
-    let s = p.replace('\\', "/");
+    let stripped: std::borrow::Cow<'_, str> = if let Some(unc) = p
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| p.strip_prefix(r"\\?\unc\"))
+        .or_else(|| p.strip_prefix("//?/UNC/"))
+        .or_else(|| p.strip_prefix("//?/unc/"))
+    {
+        std::borrow::Cow::Owned(format!("//{unc}"))
+    } else if let Some(rest) = p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix("//?/")) {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(p)
+    };
+    let s = stripped.replace('\\', "/");
     let bytes = s.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         let drive = (bytes[0] as char).to_ascii_lowercase();
@@ -566,5 +579,16 @@ mod tests {
         assert_eq!(std::fs::read(&victim).unwrap(), b"secret-outside");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn to_msys_path_strips_verbatim_drive_and_unc_prefixes() {
+        assert_eq!(to_msys_path(r"D:\foo\bar"), "/d/foo/bar");
+        assert_eq!(to_msys_path(r"\\?\C:\Users\dev\app"), "/c/Users/dev/app");
+        assert_eq!(to_msys_path(r"\\?\D:\"), "/d");
+        assert_eq!(to_msys_path(r"\\?\UNC\server\share\dir"), "//server/share/dir");
+        assert_eq!(to_msys_path(r"\\?\unc\server\share\dir"), "//server/share/dir");
+        assert_eq!(to_msys_path("//?/C:/dk/bin"), "/c/dk/bin");
+        assert_eq!(to_msys_path("/already/posix"), "/already/posix");
     }
 }

@@ -175,8 +175,8 @@ public struct GradleFrameworkProducer: Sendable {
     private func validateComposeResources(_ rawPath: String?, relativeTo base: URL) throws -> URL? {
         guard let rawPath, !rawPath.isEmpty else { return nil }
         let url = resolvePath(rawPath, relativeTo: base)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw StringError("Declared Compose resources path is missing at '\(url.path)'.")
+        guard FileManager.default.fileExists(atPath: url.nativeFileSystemPath) else {
+            throw StringError("Declared Compose resources path is missing at '\(url.nativeFileSystemPath)'.")
         }
         return url
     }
@@ -362,8 +362,8 @@ public struct GradleFrameworkProducer: Sendable {
             "SDK_NAME": destination.platform.toolchainPlatformDir,
             "PLATFORM_NAME": destination.platform.toolchainPlatformDir,
             "ARCHS": destination.architecture,
-            "BUILT_PRODUCTS_DIR": products.path,
-            "TARGET_BUILD_DIR": products.path,
+            "BUILT_PRODUCTS_DIR": products.nativeFileSystemPath,
+            "TARGET_BUILD_DIR": products.nativeFileSystemPath,
             "FRAMEWORKS_FOLDER_PATH": "Frameworks",
             "DEPLOYMENT_TARGET_SETTING_NAME": "IPHONEOS_DEPLOYMENT_TARGET",
             "IPHONEOS_DEPLOYMENT_TARGET": destination.minimumOS,
@@ -670,7 +670,7 @@ public struct GradleFrameworkProducer: Sendable {
 
     private static func propertyDirectories(arguments: [String], projectRoot: URL, environment: [String: String]) -> [URL] {
         var project = projectRoot
-        let defaultHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gradle").path
+        let defaultHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gradle").nativeFileSystemPath
         var userHome = environment["GRADLE_USER_HOME"] ?? defaultHome
         for (index, arg) in arguments.enumerated() {
             func value(short: String, long: String) -> String? {
@@ -690,9 +690,9 @@ public struct GradleFrameworkProducer: Sendable {
         while true {
             dirs.append(project)
             let parent = project.deletingLastPathComponent().standardizedFileURL
-            if project.path == "/" || parent.path == project.path { break }
+            if project.nativeFileSystemPath == "/" || parent.nativeFileSystemPath == project.nativeFileSystemPath { break }
             if ["settings.gradle", "settings.gradle.kts"].contains(where: {
-                FileManager.default.fileExists(atPath: project.appendingPathComponent($0).path)
+                FileManager.default.fileExists(atPath: project.appendingPathComponent($0).nativeFileSystemPath)
             }) { break }
             project = parent
         }
@@ -700,7 +700,7 @@ public struct GradleFrameworkProducer: Sendable {
     }
 
     private static func declaresProperty(_ key: String, in file: URL) -> Bool {
-        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        guard FileManager.default.fileExists(atPath: file.nativeFileSystemPath) else { return false }
         guard let data = try? Data(contentsOf: file) else { return true }
         let systemKey = "org.gradle.project." + key
         let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
@@ -723,7 +723,7 @@ public struct GradleFrameworkProducer: Sendable {
         let fm = FileManager.default
         guard frameworkURL.dirExists else {
             throw StringError(
-                "Expected framework '\(name).framework' was not produced at '\(frameworkURL.path)'. " +
+                "Expected framework '\(name).framework' was not produced at '\(frameworkURL.nativeFileSystemPath)'. " +
                 "Gradle may have skipped the target on this host."
             )
         }
@@ -731,7 +731,8 @@ public struct GradleFrameworkProducer: Sendable {
             at: frameworkURL,
             name: name,
             architecture: destination.architecture,
-            expectedIsSimulator: destination.isSimulator
+            expectedIsSimulator: destination.isSimulator,
+            expectedPlatform: destination.platform
         )
         if let expected {
             switch (expected, detected) {
@@ -745,8 +746,8 @@ public struct GradleFrameworkProducer: Sendable {
         }
         let header = frameworkURL.appendingPathComponent("Headers/\(name).h")
         let modulemap = frameworkURL.appendingPathComponent("Modules/module.modulemap")
-        guard fm.fileExists(atPath: header.path) || fm.fileExists(atPath: modulemap.path) else {
-            throw StringError("Framework '\(name)' at '\(frameworkURL.path)' lacks Headers/\(name).h and Modules/module.modulemap.")
+        guard fm.fileExists(atPath: header.nativeFileSystemPath) || fm.fileExists(atPath: modulemap.nativeFileSystemPath) else {
+            throw StringError("Framework '\(name)' at '\(frameworkURL.nativeFileSystemPath)' lacks Headers/\(name).h and Modules/module.modulemap.")
         }
         return detected
     }
@@ -776,7 +777,9 @@ public struct GradleFrameworkProducer: Sendable {
     }
 
     private func resolvePath(_ raw: String, relativeTo base: URL) -> URL {
-        if (raw as NSString).isAbsolutePath {
+        let chars = Array(raw)
+        let isWinAbs = chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
+        if raw.hasPrefix("/") || raw.hasPrefix("\\") || isWinAbs || (raw as NSString).isAbsolutePath {
             return URL(fileURLWithPath: raw).standardizedFileURL
         }
         return URL(fileURLWithPath: raw, relativeTo: base).standardizedFileURL

@@ -8,14 +8,35 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
         case iosSimulator = "iPhoneSimulator"
         case iosDevice = "iPhoneOS"
         case macos = "MacOSX"
+        case tvosSimulator = "AppleTVSimulator"
+        case tvosDevice = "AppleTVOS"
+        case watchosSimulator = "WatchSimulator"
+        case watchosDevice = "WatchOS"
+        case xrosSimulator = "XRSimulator"
+        case xrosDevice = "XROS"
 
         public var sdkDirPlatform: String { rawValue }
+
+        public var isSimulator: Bool {
+            switch self {
+            case .iosSimulator, .tvosSimulator, .watchosSimulator, .xrosSimulator:
+                true
+            case .iosDevice, .macos, .tvosDevice, .watchosDevice, .xrosDevice:
+                false
+            }
+        }
 
         public var toolchainPlatformDir: String {
             switch self {
             case .iosSimulator: "iphonesimulator"
             case .iosDevice: "iphoneos"
             case .macos: "macosx"
+            case .tvosSimulator: "appletvsimulator"
+            case .tvosDevice: "appletvos"
+            case .watchosSimulator: "watchsimulator"
+            case .watchosDevice: "watchos"
+            case .xrosSimulator: "xrsimulator"
+            case .xrosDevice: "xros"
             }
         }
 
@@ -24,6 +45,55 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
             case .iosSimulator: "ios-simulator"
             case .iosDevice: "ios"
             case .macos: "macos"
+            case .tvosSimulator: "tvos-simulator"
+            case .tvosDevice: "tvos"
+            case .watchosSimulator: "watchos-simulator"
+            case .watchosDevice: "watchos"
+            case .xrosSimulator: "xros-simulator"
+            case .xrosDevice: "xros"
+            }
+        }
+
+        /// Mach-O `LC_BUILD_VERSION` platform constant (`<mach-o/loader.h>`).
+        public var machOPlatformID: UInt32 {
+            switch self {
+            case .macos: 1
+            case .iosDevice: 2
+            case .tvosDevice: 3
+            case .watchosDevice: 4
+            case .iosSimulator: 7
+            case .tvosSimulator: 8
+            case .watchosSimulator: 9
+            case .xrosDevice: 11
+            case .xrosSimulator: 12
+            }
+        }
+
+        /// Apple XCFramework `Info.plist` `SupportedPlatform` value.
+        public var xcframeworkPlatform: String {
+            switch self {
+            case .iosSimulator, .iosDevice: "ios"
+            case .macos: "macos"
+            case .tvosSimulator, .tvosDevice: "tvos"
+            case .watchosSimulator, .watchosDevice: "watchos"
+            case .xrosSimulator, .xrosDevice: "xros"
+            }
+        }
+
+        /// Apple XCFramework `Info.plist` `SupportedPlatformVariant` value (`"simulator"` or `nil`).
+        public var xcframeworkPlatformVariant: String? {
+            isSimulator ? "simulator" : nil
+        }
+
+        /// Matches an XCFramework `SupportedPlatform` string against this platform (accepting
+        /// both `"xros"` and `"visionos"` for visionOS manifests).
+        public func matchesXCFrameworkPlatform(_ raw: String) -> Bool {
+            let lower = raw.lowercased()
+            switch self {
+            case .xrosSimulator, .xrosDevice:
+                return lower == "xros" || lower == "visionos"
+            default:
+                return lower == xcframeworkPlatform
             }
         }
 
@@ -32,6 +102,12 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
             case .iosSimulator: "iossim"
             case .iosDevice: "ios"
             case .macos: "osx"
+            case .tvosSimulator: "tvossim"
+            case .tvosDevice: "tvos"
+            case .watchosSimulator: "watchossim"
+            case .watchosDevice: "watchos"
+            case .xrosSimulator: "xrossim"
+            case .xrosDevice: "xros"
             }
         }
     }
@@ -51,7 +127,7 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
     public let clangResourceDirPath: String?
 
     public var isSimulator: Bool {
-        platform == .iosSimulator
+        platform.isSimulator
     }
 
     public static func resolve(
@@ -66,9 +142,20 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
         guard components.contains("apple") else {
             throw StringError("Unsupported non-Apple target triple: '\(triple)'")
         }
-        let isMacOS = components.contains { $0.hasPrefix("macos") || $0.hasPrefix("darwin") }
-        let isSim = !isMacOS && components.contains("simulator")
-        let platform: Platform = isMacOS ? .macos : (isSim ? .iosSimulator : .iosDevice)
+        let lowerComponents = components.map { $0.lowercased() }
+        let isSim = lowerComponents.contains("simulator")
+        let platform: Platform
+        if lowerComponents.contains(where: { $0.hasPrefix("macos") || $0.hasPrefix("darwin") }) {
+            platform = .macos
+        } else if lowerComponents.contains(where: { $0.hasPrefix("tvos") }) {
+            platform = isSim ? .tvosSimulator : .tvosDevice
+        } else if lowerComponents.contains(where: { $0.hasPrefix("watchos") }) {
+            platform = isSim ? .watchosSimulator : .watchosDevice
+        } else if lowerComponents.contains(where: { $0.hasPrefix("xros") || $0.hasPrefix("visionos") }) {
+            platform = isSim ? .xrosSimulator : .xrosDevice
+        } else {
+            platform = isSim ? .iosSimulator : .iosDevice
+        }
         let sdkKey: String
         let konanTarget: String
         let gradleTarget: String
@@ -93,6 +180,46 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
             sdkKey = "x86_64-apple-macos"
             konanTarget = "macos_x64"
             gradleTarget = "macosX64"
+        case ("arm64", .tvosSimulator):
+            sdkKey = "arm64-apple-tvos-simulator"
+            konanTarget = "tvos_simulator_arm64"
+            gradleTarget = "tvosSimulatorArm64"
+        case ("x86_64", .tvosSimulator):
+            sdkKey = "x86_64-apple-tvos-simulator"
+            konanTarget = "tvos_x64"
+            gradleTarget = "tvosX64"
+        case ("arm64", .tvosDevice):
+            sdkKey = "arm64-apple-tvos"
+            konanTarget = "tvos_arm64"
+            gradleTarget = "tvosArm64"
+        case ("arm64", .watchosSimulator):
+            sdkKey = "arm64-apple-watchos-simulator"
+            konanTarget = "watchos_simulator_arm64"
+            gradleTarget = "watchosSimulatorArm64"
+        case ("x86_64", .watchosSimulator):
+            sdkKey = "x86_64-apple-watchos-simulator"
+            konanTarget = "watchos_x64"
+            gradleTarget = "watchosX64"
+        case ("arm64", .watchosDevice):
+            sdkKey = "arm64-apple-watchos"
+            konanTarget = "watchos_device_arm64"
+            gradleTarget = "watchosDeviceArm64"
+        case ("arm64_32", .watchosDevice):
+            sdkKey = "arm64_32-apple-watchos"
+            konanTarget = "watchos_arm64"
+            gradleTarget = "watchosArm64"
+        case ("arm64", .xrosSimulator):
+            sdkKey = "arm64-apple-xros-simulator"
+            konanTarget = "xros_simulator_arm64"
+            gradleTarget = "xrosSimulatorArm64"
+        case ("x86_64", .xrosSimulator):
+            sdkKey = "x86_64-apple-xros-simulator"
+            konanTarget = "xros_x64"
+            gradleTarget = "xrosX64"
+        case ("arm64", .xrosDevice):
+            sdkKey = "arm64-apple-xros"
+            konanTarget = "xros_arm64"
+            gradleTarget = "xrosArm64"
         default:
             throw StringError("Unsupported Apple destination triple: '\(triple)'")
         }
@@ -101,6 +228,12 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
         case .iosSimulator: "\(arch)-apple-ios\(minimumOS)-simulator"
         case .iosDevice: "\(arch)-apple-ios\(minimumOS)"
         case .macos: "\(arch)-apple-macos\(minimumOS)"
+        case .tvosSimulator: "\(arch)-apple-tvos\(minimumOS)-simulator"
+        case .tvosDevice: "\(arch)-apple-tvos\(minimumOS)"
+        case .watchosSimulator: "\(arch)-apple-watchos\(minimumOS)-simulator"
+        case .watchosDevice: "\(arch)-apple-watchos\(minimumOS)"
+        case .xrosSimulator: "\(arch)-apple-xros\(minimumOS)-simulator"
+        case .xrosDevice: "\(arch)-apple-xros\(minimumOS)"
         }
 
         let paths = try resolveSDKPaths(darwinSDK: darwinSDK, sdkKey: sdkKey, platform: platform)
@@ -242,7 +375,7 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
     ) -> URL? {
         let rtRelativePath = "lib/darwin/libclang_rt.\(platform.clangRuntimeSuffix).a"
         func hasRuntimeArchive(_ dir: URL) -> Bool {
-            FileManager.default.fileExists(atPath: dir.appendingPathComponent(rtRelativePath).path)
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent(rtRelativePath).nativeFileSystemPath)
         }
 
         if let swiftClang = swiftResources?.appendingPathComponent("clang", isDirectory: true),

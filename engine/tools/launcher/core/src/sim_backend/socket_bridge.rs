@@ -15,6 +15,9 @@ const INVALID_SOCKET: usize = usize::MAX;
 const SOCKET_ERROR: i32 = -1;
 const SD_SEND: i32 = 1;
 const MAX_WIN_AF_UNIX_PATH: usize = 80;
+/// Grace window after client half-close before terminating the guest bridge (aligned with `socat -t 30`
+/// so slow AX/HID responses are never truncated).
+pub(crate) const HALF_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[repr(C)]
 struct SockAddrUn {
@@ -64,6 +67,87 @@ fn ensure_wsa() -> Result<()> {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetShortPathNameW(lpsz_long_path: *const u16, lpsz_short_path: *mut u16, cch_buffer: u32) -> u32;
+    fn GetCurrentProcess() -> isize;
+    fn CloseHandle(handle: isize) -> i32;
+    fn LocalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenProcessToken(process_handle: isize, desired_access: u32, token_handle: *mut isize) -> i32;
+    fn GetTokenInformation(
+        token_handle: isize,
+        token_info_class: u32,
+        token_info: *mut u8,
+        token_info_len: u32,
+        return_len: *mut u32,
+    ) -> i32;
+    fn ConvertSidToStringSidW(sid: *mut std::ffi::c_void, string_sid: *mut *mut u16) -> i32;
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct SidAndAttributes {
+    sid: *mut std::ffi::c_void,
+    attributes: u32,
+}
+
+#[repr(C)]
+struct TokenUser {
+    user: SidAndAttributes,
+}
+
+fn current_user_sid_string() -> Result<String> {
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER_CLASS: u32 = 1;
+    let mut token: isize = 0;
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 || token == 0 {
+        bail!("OpenProcessToken failed: {}", std::io::Error::last_os_error());
+    }
+    let mut needed: u32 = 0;
+    unsafe {
+        GetTokenInformation(token, TOKEN_USER_CLASS, std::ptr::null_mut(), 0, &mut needed);
+    }
+    if (needed as usize) < std::mem::size_of::<TokenUser>() {
+        unsafe { CloseHandle(token) };
+        bail!("GetTokenInformation(TokenUser) returned invalid length {needed}");
+    }
+    let words = ((needed as usize) + 7) / 8;
+    let mut buf = vec![0u64; words];
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TOKEN_USER_CLASS,
+            buf.as_mut_ptr() as *mut u8,
+            (words * 8) as u32,
+            &mut needed,
+        )
+    };
+    unsafe { CloseHandle(token) };
+    if ok == 0 || (needed as usize) < std::mem::size_of::<TokenUser>() {
+        bail!(
+            "GetTokenInformation(TokenUser) failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let user = unsafe { &*(buf.as_ptr() as *const TokenUser) };
+    let mut wide_ptr: *mut u16 = std::ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(user.user.sid, &mut wide_ptr) } == 0 || wide_ptr.is_null() {
+        bail!(
+            "ConvertSidToStringSidW failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let mut len = 0usize;
+    while unsafe { *wide_ptr.add(len) } != 0 {
+        len += 1;
+    }
+    let sid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(wide_ptr, len) });
+    unsafe { LocalFree(wide_ptr as *mut std::ffi::c_void) };
+    if sid.is_empty() {
+        bail!("ConvertSidToStringSidW returned empty SID");
+    }
+    Ok(sid)
 }
 
 fn try_short_win_path(p: &Path) -> Option<PathBuf> {
@@ -134,17 +218,9 @@ fn lock_socket_dir_owner_only(dir: &Path) -> Result<()> {
             dir.display()
         );
     }
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    if user.is_empty() {
-        return Ok(());
-    }
-    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
-    let principal = if domain.is_empty() {
-        user
-    } else {
-        format!("{domain}\\{user}")
-    };
-    let grant = format!("{principal}:(OI)(CI)F");
+    let sid = current_user_sid_string()
+        .context("resolving current process token SID for Win32 AF_UNIX socket ACL")?;
+    let grant = format!("*{sid}:(OI)(CI)F");
     let st = Command::new("icacls")
         .arg(dir)
         .args(["/inheritance:r", "/grant:r", &grant])
@@ -372,8 +448,9 @@ fn pump_client_to_wsl(client: WinAfUnixStream, wsl: &Path, distro: &str, guest_s
         let _ = child_in.flush();
     }
     drop(child_in);
-    // Give the guest bridge a brief window to flush final response bytes, then terminate if stalled.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    // Give the guest bridge up to HALF_CLOSE_TIMEOUT (30s, matching `socat -t 30`) to flush
+    // final AX/HID response bytes after client half-close before terminating if stalled.
+    let deadline = std::time::Instant::now() + HALF_CLOSE_TIMEOUT;
     loop {
         if let Ok(Some(_)) = child.try_wait() {
             break;
@@ -416,5 +493,12 @@ mod tests {
         let n = client.read_chunk(&mut reply).unwrap();
         assert_eq!(&reply[..n], b"DARWINKIT_AF_UNIX_OK");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn half_close_timeout_matches_socat_30s_and_token_sid_resolves() {
+        assert_eq!(HALF_CLOSE_TIMEOUT, std::time::Duration::from_secs(30));
+        let sid = current_user_sid_string().expect("current process token SID");
+        assert!(sid.starts_with("S-1-"), "unexpected Windows SID format: {sid}");
     }
 }

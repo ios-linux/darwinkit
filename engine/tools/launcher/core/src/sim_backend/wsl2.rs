@@ -577,42 +577,50 @@ fn teardown_host_gpu_bridge_if_idle(distro: &str) {
     );
 }
 
-/// Simple cross-process Windows lockfile guard serializing cold host-GPU bridge startup (reclaims locks >30 s old).
-struct BridgeStartupLock(PathBuf);
+/// Cross-process Windows kernel lock (`LockFileEx`) serializing cold host-GPU bridge startup.
+/// Automatically released by the Windows kernel if the holder crashes, eliminating the 20 s
+/// stale-lockfile stall of `create_new` locks.
+struct BridgeStartupLock {
+    file: std::fs::File,
+}
 
 impl BridgeStartupLock {
     fn acquire(log_dir: &Path) -> Option<Self> {
+        Self::acquire_with_timeout(log_dir, Duration::from_secs(20))
+    }
+
+    fn acquire_with_timeout(log_dir: &Path, timeout: Duration) -> Option<Self> {
         let _ = std::fs::create_dir_all(log_dir);
         let lock_path = log_dir.join("mtlvk-host.lock");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
-                Ok(mut f) => {
-                    let _ = writeln!(f, "{}", std::process::id());
-                    return Some(Self(lock_path));
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .ok()?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match crate::platform::lock_file_exclusive(&file, true) {
+                Ok(true) => {
+                    let _ = file.set_len(0);
+                    let _ = writeln!(file, "{}", std::process::id());
+                    return Some(Self { file });
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if std::fs::metadata(&lock_path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|mt| mt.elapsed().ok())
-                        .is_some_and(|age| age > Duration::from_secs(30))
-                    {
-                        let _ = std::fs::remove_file(&lock_path);
-                        continue;
+                Ok(false) => {
+                    if Instant::now() >= deadline {
+                        return None;
                     }
-                    std::thread::sleep(Duration::from_millis(50));
+                    std::thread::sleep(Duration::from_millis(25));
                 }
                 Err(_) => return None,
             }
         }
-        None
     }
 }
 
 impl Drop for BridgeStartupLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        crate::platform::unlock_file(&self.file);
     }
 }
 
@@ -980,5 +988,30 @@ mod tests {
         assert!(!command_spawns_background_daemon(&s(&["serve"])));
         assert!(!command_spawns_background_daemon(&s(&["stop", "ci-dev"])));
         assert!(!command_spawns_background_daemon(&s(&["--phone", "ci-dev", "wait", "home", "600"])));
+    }
+
+    #[test]
+    fn bridge_startup_lock_uses_kernel_lock_and_releases_immediately_on_drop() {
+        let dir = std::env::temp_dir().join(format!("x86sim-wsl-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let lock1 = BridgeStartupLock::acquire_with_timeout(&dir, Duration::from_millis(500))
+            .expect("first LockFileEx acquisition must succeed");
+        // Contending handle cannot acquire while lock1 is held.
+        assert!(
+            BridgeStartupLock::acquire_with_timeout(&dir, Duration::from_millis(60)).is_none(),
+            "second acquisition must fail while LockFileEx is held"
+        );
+        drop(lock1);
+
+        // Immediately re-acquirable after drop (no 20s stale-lockfile wait).
+        let t0 = Instant::now();
+        let lock2 = BridgeStartupLock::acquire_with_timeout(&dir, Duration::from_millis(500))
+            .expect("re-acquisition after drop must succeed immediately");
+        assert!(t0.elapsed() < Duration::from_millis(400));
+        drop(lock2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -97,7 +97,7 @@ public struct DMGPackager: Sendable {
         try fm.copyItem(at: sourceBundleURL, to: stagedBundle)
         if effective.includeApplicationsSymlink {
             let appsLink = volumeDir.appendingPathComponent("Applications")
-            try fm.createSymbolicLink(atPath: appsLink.path, withDestinationPath: "/Applications")
+            try fm.createSymbolicLink(atPath: appsLink.nativeFileSystemPath, withDestinationPath: "/Applications")
         }
 
         #if os(macOS)
@@ -106,10 +106,10 @@ public struct DMGPackager: Sendable {
             arguments: [
                 "create",
                 "-volname", effective.volumeName,
-                "-srcfolder", volumeDir.path,
+                "-srcfolder", volumeDir.nativeFileSystemPath,
                 "-ov",
                 "-format", "UDZO",
-                outputDMGURL.path,
+                outputDMGURL.nativeFileSystemPath,
             ],
             output: .discarded,
             error: .currentStandardError
@@ -124,7 +124,7 @@ public struct DMGPackager: Sendable {
         if let dmgTool = Self.findExecutable(named: "dmg") {
             try await Subprocess.run(
                 .path(FilePath(dmgTool)),
-                arguments: ["dmg", rawImage.path, outputDMGURL.path],
+                arguments: ["dmg", rawImage.nativeFileSystemPath, outputDMGURL.nativeFileSystemPath],
                 environment: HostToolEnvironment.child(),
                 output: .discarded,
                 error: .currentStandardError
@@ -151,8 +151,8 @@ public struct DMGPackager: Sendable {
                     "-V", volumeName,
                     "-hfsplus",
                     "-r",
-                    "-o", rawImageURL.path,
-                    volumeDir.path,
+                    "-o", rawImageURL.nativeFileSystemPath,
+                    volumeDir.nativeFileSystemPath,
                 ],
                 output: .discarded,
                 error: .currentStandardError
@@ -168,8 +168,8 @@ public struct DMGPackager: Sendable {
                     "-R",
                     "-apple",
                     "-no-pad",
-                    "-o", rawImageURL.path,
-                    volumeDir.path,
+                    "-o", rawImageURL.nativeFileSystemPath,
+                    volumeDir.nativeFileSystemPath,
                 ],
                 output: .discarded,
                 error: .currentStandardError
@@ -340,7 +340,8 @@ public struct DMGPackager: Sendable {
         let fm = FileManager.default
         let env = ProcessInfo.processInfo.environment
         for envKey in ["DARWINKIT_PKGTOOLS_EXE", "DARWINKIT_PKGTOOLS"] {
-            if let explicit = env[envKey], !explicit.isEmpty, fm.fileExists(atPath: explicit) {
+            if let explicit = env.first(where: { $0.key.caseInsensitiveCompare(envKey) == .orderedSame })?.value,
+               !explicit.isEmpty, fm.fileExists(atPath: explicit) {
                 return explicit
             }
         }
@@ -360,8 +361,9 @@ public struct DMGPackager: Sendable {
         }
         for dirURL in dirURLs {
             let candidate = dirURL.appendingPathComponent("darwinkit-pkgtools.exe")
-            if fm.fileExists(atPath: candidate.path) {
-                return candidate.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? candidate.path
+            let native = candidate.nativeFileSystemPath
+            if fm.fileExists(atPath: native) {
+                return native
             }
         }
         return nil

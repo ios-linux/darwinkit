@@ -21,7 +21,7 @@ public final class Mobileprovision: @unchecked Sendable {
         public let teamIdentifiers: [DeveloperServicesTeam.ID]
         public let creationDate: Date
         public let expirationDate: Date
-        public let devices: [String]
+        public let devices: [String]?
         public let certificates: [Certificate]
         public let entitlements: Entitlements
 
@@ -54,16 +54,18 @@ public final class Mobileprovision: @unchecked Sendable {
     }
 
     public func digest() throws -> Digest {
-        var len = 0
-        guard let ptr = mobileprovision_get_digest(raw, &len), len > 0 else {
-            throw Error.invalidProfile
+        try withExtendedLifetime(self) {
+            var len = 0
+            guard let ptr = mobileprovision_get_digest(raw, &len), len > 0 else {
+                throw Error.invalidProfile
+            }
+            let data = Data(
+                bytesNoCopy: UnsafeMutableRawPointer(mutating: ptr),
+                count: len,
+                deallocator: .none
+            )
+            return try PropertyListDecoder().decode(Digest.self, from: data)
         }
-        let data = Data(
-            bytesNoCopy: UnsafeMutableRawPointer(mutating: ptr),
-            count: len,
-            deallocator: .none
-        )
-        return try PropertyListDecoder().decode(Digest.self, from: data)
     }
 
     public func data() throws -> Data {

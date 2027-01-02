@@ -78,7 +78,7 @@ enum LSPConfig {
         currentDirectory directory: URL
     ) async throws {
         let primaryURL = directory.appendingPathComponent(primary.0)
-        if FileManager.default.fileExists(atPath: primaryURL.path) {
+        if FileManager.default.fileExists(atPath: primaryURL.nativeFileSystemPath) {
             return
         }
 

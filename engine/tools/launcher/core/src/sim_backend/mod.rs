@@ -32,15 +32,32 @@ impl SimBackendKind {
     }
 }
 
-/// Converts a Windows drive path (`D:\foo\bar` or `C:/Users/me/app`) to a WSL2/guest
-/// mount path (`/mnt/d/foo/bar`). Leaves POSIX paths, URLs, and non-path flags unchanged.
+fn strip_win_verbatim_str(raw: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return std::borrow::Cow::Owned(format!(r"\\{unc}"));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return std::borrow::Cow::Borrowed(rest);
+    }
+    std::borrow::Cow::Borrowed(raw)
+}
+
+/// Converts a Windows drive path (`D:\foo\bar`, `C:/Users/me/app`, `\\?\D:\foo`, or
+/// flag-prefixed `-o\\?\D:\foo`) to a WSL2/guest mount path (`/mnt/d/foo/bar`). Normalizes
+/// `\\?\UNC\server\share` to `\\server\share` and leaves POSIX paths, URLs, and non-path flags unchanged.
 pub fn win_to_guest_path(raw: &str) -> String {
-    let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let stripped = strip_win_verbatim_str(raw);
+    let trimmed = stripped.as_ref();
     if let Some((prefix, rest)) = split_flag_win_path(trimmed) {
         return format!("{prefix}{}", drive_to_mnt(rest));
     }
     if is_win_drive_path(trimmed) {
         drive_to_mnt(trimmed)
+    } else if raw.starts_with(r"\\?\UNC\") || raw.starts_with(r"\\?\unc\") {
+        trimmed.to_string()
     } else {
         raw.to_string()
     }
@@ -65,15 +82,17 @@ fn drive_to_mnt(s: &str) -> String {
 fn split_flag_win_path(s: &str) -> Option<(&str, &str)> {
     for prefix in ["-I", "-o", "-F", "-L", "-isysroot", "-MF", "@"] {
         if let Some(rest) = s.strip_prefix(prefix) {
-            if is_win_drive_path(rest) {
-                return Some((prefix, rest));
+            let clean = rest.strip_prefix(r"\\?\").unwrap_or(rest);
+            if is_win_drive_path(clean) {
+                return Some((prefix, clean));
             }
         }
     }
     if let Some(eq) = s.find('=') {
         let rest = &s[eq + 1..];
-        if s.starts_with('-') && is_win_drive_path(rest) {
-            return Some((&s[..=eq], rest));
+        let clean = rest.strip_prefix(r"\\?\").unwrap_or(rest);
+        if s.starts_with('-') && is_win_drive_path(clean) {
+            return Some((&s[..=eq], clean));
         }
     }
     None
@@ -343,8 +362,11 @@ mod tests {
         assert_eq!(win_to_guest_path(r"D:\dk\app\Hello.app"), "/mnt/d/dk/app/Hello.app");
         assert_eq!(win_to_guest_path("C:/Users/dev/out.png"), "/mnt/c/Users/dev/out.png");
         assert_eq!(win_to_guest_path(r"\\?\D:\dk\Xcode.app"), "/mnt/d/dk/Xcode.app");
+        assert_eq!(win_to_guest_path(r"\\?\UNC\server\share\dir"), r"\\server\share\dir");
         assert_eq!(win_to_guest_path(r"-oD:\dk\default.metallib"), "-o/mnt/d/dk/default.metallib");
+        assert_eq!(win_to_guest_path(r"-o\\?\D:\dk\default.metallib"), "-o/mnt/d/dk/default.metallib");
         assert_eq!(win_to_guest_path(r"--out=D:\dk\applesim"), "--out=/mnt/d/dk/applesim");
+        assert_eq!(win_to_guest_path(r"--out=\\?\D:\dk\applesim"), "--out=/mnt/d/dk/applesim");
         assert_eq!(win_to_guest_path("/var/lib/darwinkit/data"), "/var/lib/darwinkit/data");
         assert_eq!(win_to_guest_path("org.ioslinux.hello"), "org.ioslinux.hello");
     }

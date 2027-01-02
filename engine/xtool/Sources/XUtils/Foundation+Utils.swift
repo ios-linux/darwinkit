@@ -38,7 +38,7 @@ extension FileManager {
             // Prefer copy-on-write reflinks on btrfs/XFS (#527), falling back to plain `cp -R` on non-GNU cp.
             let reflinkResult = try await Subprocess.run(
                 .name("cp"),
-                arguments: ["-R", "--reflink=auto", "--", srcURL.path, dstURL.path],
+                arguments: ["-R", "--reflink=auto", "--", srcURL.nativeFileSystemPath, dstURL.nativeFileSystemPath],
                 output: .discarded,
                 error: .string(limit: .max, encoding: UTF8.self),
             )
@@ -48,14 +48,14 @@ extension FileManager {
             #endif
             let result = try await Subprocess.run(
                 .name("cp"),
-                arguments: ["-R", srcURL.path, dstURL.path],
+                arguments: ["-R", srcURL.nativeFileSystemPath, dstURL.nativeFileSystemPath],
                 output: .discarded,
                 error: .string(limit: .max, encoding: UTF8.self),
             )
             do {
                 try result.checkSuccess()
             } catch {
-                d.out.print("Error copying \(srcURL.path) to \(dstURL.path): \(result.standardError)")
+                d.out.print("Error copying \(srcURL.nativeFileSystemPath) to \(dstURL.nativeFileSystemPath): \(result.standardError)")
                 throw error
             }
             return
