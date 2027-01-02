@@ -302,18 +302,36 @@ def _run_openssl_isolated(openssl: str, base_args: list[str], extra_ca_flags: bo
     return subprocess.run([openssl, *base_args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
 
+_PEM_CERT_RE = re.compile(
+    r"-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----"
+)
+
+
 def _check_apple_signer_subject(openssl: str, cert_pem_path: str, label: str) -> None:
-    res = subprocess.run(
-        [openssl, "x509", "-in", cert_pem_path, "-noout", "-subject"],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode != 0:
-        sys.exit(f"fetch-macos-sdk: {label}: failed to inspect signer certificate: {res.stderr.strip()}")
-    subj = res.stdout.strip()
-    if not re.search(r"\bO\s*=\s*Apple Inc\.", subj):
-        sys.exit(f"fetch-macos-sdk: {label}: refusing package signed by non-Apple subject: {subj!r}")
+    try:
+        with open(cert_pem_path, "r", encoding="ascii") as fp:
+            pem_text = fp.read()
+    except OSError as exc:
+        sys.exit(f"fetch-macos-sdk: {label}: failed to read signer certificate PEM: {exc}")
+    cert_blocks = _PEM_CERT_RE.findall(pem_text)
+    if not cert_blocks:
+        sys.exit(f"fetch-macos-sdk: {label}: signer PEM contains no X.509 certificate blocks")
+    for idx, block in enumerate(cert_blocks):
+        res = subprocess.run(
+            [openssl, "x509", "-noout", "-subject", "-nameopt", "sep_multiline,utf8"],
+            input=block,
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            sys.exit(
+                f"fetch-macos-sdk: {label}: failed to inspect signer certificate #{idx}: {res.stderr.strip()}"
+            )
+        if not re.search(r"^\s*O=Apple Inc\.\r?$", res.stdout, re.MULTILINE):
+            sys.exit(
+                f"fetch-macos-sdk: {label}: refusing package signed by non-Apple subject "
+                f"(signer #{idx}): {res.stdout.strip()!r}"
+            )
 
 
 def _verify_cms_signature(
@@ -506,12 +524,10 @@ def verify_xar_toc_and_signature(
     decomp = zlib.decompressobj()
     try:
         toc_xml = decomp.decompress(tocz, MAX_TOC_UNCOMPRESSED + 1)
-        if not decomp.eof:
-            toc_xml += decomp.flush(MAX_TOC_UNCOMPRESSED + 1 - len(toc_xml))
     except zlib.error as exc:
         sys.exit(f"fetch-macos-sdk: {label}: failed to decompress xar TOC: {exc}")
-    if len(toc_xml) > MAX_TOC_UNCOMPRESSED or decomp.unconsumed_tail:
-        sys.exit(f"fetch-macos-sdk: {label}: uncompressed xar TOC exceeds safety limit")
+    if len(toc_xml) > MAX_TOC_UNCOMPRESSED or decomp.unconsumed_tail or not decomp.eof:
+        sys.exit(f"fetch-macos-sdk: {label}: uncompressed xar TOC exceeds safety limit or is truncated")
     try:
         toc = ET.fromstring(toc_xml)
     except ET.ParseError as exc:

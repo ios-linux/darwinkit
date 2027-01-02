@@ -355,8 +355,17 @@ runs:
       run: |
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
+        function Assert-SafeGhVal([string]$Name, [string]$Val) {
+          if ($null -ne $Val -and ($Val.Contains("`r") -or $Val.Contains("`n"))) {
+            throw "$Name must not contain newline characters"
+          }
+        }
+        Assert-SafeGhVal 'RUNNER_TEMP' $env:RUNNER_TEMP
+        Assert-SafeGhVal 'darwinkit_release_url' $env:DARWINKIT_RELEASE_URL
+        Assert-SafeGhVal 'pkg_tools_local_bin' $env:PKG_TOOLS_LOCAL_BIN
         $tools = Join-Path $env:RUNNER_TEMP 'darwinkit-tools'
         $bin = Join-Path $tools 'bin'
+        Assert-SafeGhVal 'bin_dir' $bin
         New-Item -ItemType Directory -Force -Path $bin | Out-Null
 
         # Ensure LLVM bin dir is on PATH (pre-installed at C:\Program Files\LLVM\bin on windows-2025)
@@ -463,10 +472,13 @@ runs:
             if ($sumsLines -notcontains $simExpectedLine) {
               throw "Release SHA256SUMS does not list $($env:DARWINKIT_SIMROOTFS_NAME) with pinned digest"
             }
+            Assert-SafeGhVal 'DARWINKIT_SIMROOTFS_PATH' $simPath
             Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_SIMROOTFS_PATH=$simPath"
           }
           Remove-Item -Recurse -Force $dkPkg
           $winBundleBin = Join-Path $dkWinDir 'bin'
+          Assert-SafeGhVal 'DARWINKIT_HOME' $dkWinDir
+          Assert-SafeGhVal 'winBundleBin' $winBundleBin
           if (Test-Path $winBundleBin) {
             Add-Content -Path $env:GITHUB_PATH -Value $winBundleBin
             $env:PATH = "$winBundleBin;$env:PATH"
@@ -567,6 +579,8 @@ runs:
           }
         }
 
+        Assert-SafeGhVal 'bin_dir' $bin
+        Assert-SafeGhVal 'x86sim_appimage_dir' $dkWinDir
         Add-Content -Path $env:GITHUB_PATH -Value $bin
         $lipoExe = Join-Path $bin 'llvm-lipo.exe'
         if (-not (Test-Path $lipoExe)) {
@@ -574,6 +588,7 @@ runs:
           if (Test-Path $llvmLipo) { $lipoExe = $llvmLipo }
         }
         if (Test-Path $lipoExe) {
+          Assert-SafeGhVal 'LLVM_LIPO' $lipoExe
           Add-Content -Path $env:GITHUB_ENV -Value "LLVM_LIPO=$lipoExe"
         }
         Add-Content -Path $env:GITHUB_OUTPUT -Value "bin_dir=$bin"

@@ -224,6 +224,7 @@ runs:
                 fi
               fi
               export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$sdk_base/xtool-cfg}"
+              assert_safe_gh_val "XDG_CONFIG_HOME" "$XDG_CONFIG_HOME"
               mkdir -p "$XDG_CONFIG_HOME"
               xtool sdk install --slim "$xcode_app"
               xtool sdk status
@@ -653,6 +654,7 @@ runs:
               if ([string]::IsNullOrWhiteSpace($env:XDG_CONFIG_HOME)) {
                 $env:XDG_CONFIG_HOME = Join-Path $sdkBase 'xtool-cfg'
               }
+              Assert-SafeGhVal 'XDG_CONFIG_HOME' $env:XDG_CONFIG_HOME
               New-Item -ItemType Directory -Force -Path $env:XDG_CONFIG_HOME | Out-Null
               & $xtoolCmd.Source sdk install --slim $xcodeApp
               if ($LASTEXITCODE -ne 0) { throw "xtool sdk install --slim failed on Windows" }

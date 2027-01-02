@@ -141,20 +141,30 @@ class TestGitHubActionsSupplyChain(unittest.TestCase):
                 self.assertIn("refs/heads/main", cond, f"engine-ci.yml job {jid} with packages:write must require refs/heads/main")
                 self.assertIn("ios-linux/darwinkit", cond, f"engine-ci.yml job {jid} with packages:write must require ios-linux/darwinkit")
                 self.assertNotIn("pull_request", cond, f"engine-ci.yml job {jid} with packages:write must not run on pull_request")
+        # Trusted main build job must also verify GHCR cache provenance
+        self.assertIs((jobs["build"].get("with") or {}).get("verify-ghcr-cache"), True)
         # Dedicated PR build job must exist with strictly read-only packages permission and publish-ghcr/seed-ghcr-cache false.
         self.assertIn("build-pr", jobs)
         pr_job = jobs["build-pr"]
         self.assertEqual((pr_job.get("permissions") or {}).get("packages"), "read")
         self.assertIs((pr_job.get("with") or {}).get("publish-ghcr"), False)
         self.assertIs((pr_job.get("with") or {}).get("seed-ghcr-cache"), False)
+        self.assertIs((pr_job.get("with") or {}).get("verify-ghcr-cache"), True)
 
-        # engine-build.yml must default seed-ghcr-cache to false and refuse seeding on pull_request
+        # engine-build.yml must default seed-ghcr-cache to false, refuse seeding on pull_request,
+        # pin GHCR pulls to the resolved immutable OCI digest (no TOCTOU), and verify ancestor provenance.
         eb_text = (REPO_ROOT / ".github/workflows/engine-build.yml").read_text(encoding="utf-8")
         eb_data = yaml.safe_load(eb_text)
         eb_on = eb_data.get("on") or eb_data.get(True)
         eb_inputs = eb_on["workflow_call"]["inputs"]
         self.assertIs(eb_inputs["seed-ghcr-cache"]["default"], False)
         self.assertIn("inputs.seed-ghcr-cache && github.event_name != 'pull_request'", eb_text)
+        self.assertIn('oras resolve "$REF"', eb_text)
+        self.assertIn('DIGEST_REF="${REPO_REF}@${digest}"', eb_text)
+        self.assertIn('oras manifest fetch "$DIGEST_REF"', eb_text)
+        self.assertIn('oras pull "$DIGEST_REF"', eb_text)
+        self.assertIn('git merge-base --is-ancestor "$rev_anno" HEAD', eb_text)
+        self.assertNotIn("git cat-file -e", eb_text)
 
         # release.yml build job must hold packages: read and enable verified GHCR cache provenance
         rel_data = yaml.safe_load((REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
@@ -228,6 +238,18 @@ class TestGitHubActionsSupplyChain(unittest.TestCase):
         bench_txt = (REPO_ROOT / ".github/workflows/dual-os-e2e-benchmark.yml").read_text(encoding="utf-8")
         self.assertIn("51436637dd8a847eedb2cfaa566b9da6fa26f3648dd79321f8affd10b47c3523", bench_txt)
 
+        # windows-probe.yml must pin Swift 6.4.2 SHA-256 (no unpinned candidate fallback loop)
+        probe_txt = (REPO_ROOT / ".github/workflows/windows-probe.yml").read_text(encoding="utf-8")
+        self.assertIn("8fe5d31ca1153dfe6be3a76de0b93347fd42a27599671e9f9ade23a3648e7184", probe_txt)
+        self.assertNotIn("'6.4.1', '6.4.0'", probe_txt)
+
+        # setup-toolchain install_win and setup-apple-sdk XDG_CONFIG_HOME must guard against newline injection
+        self.assertIn("function Assert-SafeGhVal", st_txt)
+        self.assertIn("Assert-SafeGhVal 'RUNNER_TEMP'", st_txt)
+        sdk_txt = (REPO_ROOT / "actions/setup-apple-sdk/action.yml").read_text(encoding="utf-8")
+        self.assertIn('assert_safe_gh_val "XDG_CONFIG_HOME"', sdk_txt)
+        self.assertIn("Assert-SafeGhVal 'XDG_CONFIG_HOME'", sdk_txt)
+
     @unittest.skipIf(os.name == "nt", "POSIX bash verification test")
     def test_x86sim_ci_sh_enforces_sha256sums_fail_closed(self) -> None:
         script = REPO_ROOT / "engine/ci/x86sim-ci.sh"
@@ -288,7 +310,9 @@ def _pem_to_der_b64(pem_path: Path) -> str:
     return "".join(lines)
 
 
-def _make_test_ca_and_leaf(td: Path, prefix: str, org: str = "Apple Inc.") -> tuple[Path, Path, Path, str]:
+def _make_test_ca_and_leaf(
+    td: Path, prefix: str, org: str = "Apple Inc.", leaf_subj: str | None = None
+) -> tuple[Path, Path, Path, str]:
     """Generate a self-signed test Root CA and a leaf cert signed by it; return (ca_pem, leaf_pem, leaf_key, ca_sha256)."""
     ca_key = td / f"{prefix}_ca.key"
     ca_pem = td / f"{prefix}_ca.pem"
@@ -324,9 +348,10 @@ def _make_test_ca_and_leaf(td: Path, prefix: str, org: str = "Apple Inc.") -> tu
         "keyUsage=critical,digitalSignature\n",
         encoding="ascii",
     )
+    subj = leaf_subj if leaf_subj is not None else f"/CN=Software Update/O={org}/C=US"
     subprocess.run(
         ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", str(leaf_key), "-out", str(leaf_csr),
-         "-subj", f"/CN=Software Update/O={org}/C=US"],
+         "-subj", subj],
         check=True,
         capture_output=True,
     )
@@ -627,6 +652,62 @@ class TestFetchMacosSdkSecurity(unittest.TestCase):
             )
             with self.assertRaises(SystemExit):
                 fetch_sdk.xar_payload_info(io.BytesIO(bad_rsa), label="bad-rsa.pkg", trusted_root_sha256s=trusted)
+
+    def test_signer_subject_rejects_spoofed_rdns_and_multi_signer_pem(self) -> None:
+        openssl = fetch_sdk._find_openssl()
+        with tempfile.TemporaryDirectory(prefix="dk-subj-test-") as td:
+            tdp = Path(td)
+            _, good_leaf, _, _ = _make_test_ca_and_leaf(tdp, "good", org="Apple Inc.")
+            _, spoof_cn_leaf, _, _ = _make_test_ca_and_leaf(
+                tdp, "spoof_cn", org="Evil LLC", leaf_subj="/CN=Evil O = Apple Inc./O=Evil LLC/C=US"
+            )
+            _, spoof_prefix_leaf, _, _ = _make_test_ca_and_leaf(
+                tdp, "spoof_prefix", org="Evil LLC", leaf_subj="/CN=Evil/O=Apple Inc. Evil Corp/C=US"
+            )
+            _, attacker_leaf, _, _ = _make_test_ca_and_leaf(
+                tdp, "attacker2", org="Evil Corp", leaf_subj="/CN=Attacker/O=Evil Corp/C=US"
+            )
+
+            # Genuine Apple Inc. RDN passes
+            fetch_sdk._check_apple_signer_subject(openssl, str(good_leaf), "good.pkg")
+
+            # Spoofed CN containing "O = Apple Inc." must fail closed
+            with self.assertRaises(SystemExit) as cm1:
+                fetch_sdk._check_apple_signer_subject(openssl, str(spoof_cn_leaf), "spoof-cn.pkg")
+            self.assertIn("non-Apple subject", str(cm1.exception))
+
+            # Spoofed O with prefix "Apple Inc. Evil Corp" must fail closed
+            with self.assertRaises(SystemExit) as cm2:
+                fetch_sdk._check_apple_signer_subject(openssl, str(spoof_prefix_leaf), "spoof-prefix.pkg")
+            self.assertIn("non-Apple subject", str(cm2.exception))
+
+            # Multi-signer PEM where 1st cert is Apple Inc. and 2nd cert is attacker must fail closed
+            multi_pem = tdp / "multi-signer.pem"
+            multi_pem.write_text(
+                good_leaf.read_text(encoding="ascii") + "\n" + attacker_leaf.read_text(encoding="ascii"),
+                encoding="ascii",
+            )
+            with self.assertRaises(SystemExit) as cm3:
+                fetch_sdk._check_apple_signer_subject(openssl, str(multi_pem), "multi.pkg")
+            self.assertIn("signer #1", str(cm3.exception))
+
+            # Empty PEM must fail closed
+            empty_pem = tdp / "empty.pem"
+            empty_pem.write_text("", encoding="ascii")
+            with self.assertRaises(SystemExit) as cm4:
+                fetch_sdk._check_apple_signer_subject(openssl, str(empty_pem), "empty.pkg")
+            self.assertIn("no X.509 certificate", str(cm4.exception))
+
+    def test_xar_toc_zip_bomb_exits_cleanly_via_system_exit(self) -> None:
+        # 65 MiB of zeros compresses to ~65 KiB, exceeding MAX_TOC_UNCOMPRESSED (64 MiB).
+        # Declare toc_u = 1024 in the xar header so the header check passes and bounded zlib catches the bomb!
+        bomb_raw = b"\x00" * (fetch_sdk.MAX_TOC_UNCOMPRESSED + (1 << 20))
+        bomb_z = zlib.compress(bomb_raw, level=9)
+        self.assertLess(len(bomb_z), 1 << 20)
+        hdr = struct.pack(">4sHHQQI", b"xar!", 28, 1, len(bomb_z), 1024, 3)
+        with self.assertRaises(SystemExit) as cm:
+            fetch_sdk.verify_xar_toc_and_signature(io.BytesIO(hdr + bomb_z), label="zipbomb.pkg")
+        self.assertIn("exceeds safety limit", str(cm.exception))
 
 
 class TestAppleInputsCleanupFailClosed(unittest.TestCase):

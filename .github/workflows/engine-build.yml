@@ -173,7 +173,8 @@ jobs:
         run: |
           set -euo pipefail
           OWNER=$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
-          REF="ghcr.io/${OWNER}/darwinkit-darling-cache:${DARLING_KEY}"
+          REPO_REF="ghcr.io/${OWNER}/darwinkit-darling-cache"
+          REF="${REPO_REF}:${DARLING_KEY}"
           tmp="$RUNNER_TEMP/darling-ghcr"
           rm -rf "$tmp" && mkdir -p "$tmp"
           logged_in=0
@@ -182,12 +183,12 @@ jobs:
             rm -rf "$tmp"
           }
           trap cleanup_oras EXIT
-          manifest=""
-          if ! manifest=$(oras manifest fetch "$REF" 2>/dev/null); then
+          digest=""
+          if ! digest=$(oras resolve "$REF" 2>/dev/null); then
             if [ -n "${GH_TOKEN:-}" ]; then
               printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null 2>&1 || true
               logged_in=1
-              if ! manifest=$(oras manifest fetch "$REF" 2>/dev/null); then
+              if ! digest=$(oras resolve "$REF" 2>/dev/null); then
                 echo "hit=false" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
@@ -196,25 +197,36 @@ jobs:
               exit 0
             fi
           fi
-          # Verify OCI manifest provenance annotations (source repo + commit revision in repo history)
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::warning::Refusing GHCR Darling cache ${REF}: unexpected OCI digest (${digest:-empty}); rebuilding from source."
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Pin to immutable digest for both manifest provenance inspection and pull (prevents mutable-tag TOCTOU).
+          DIGEST_REF="${REPO_REF}@${digest}"
+          if ! manifest=$(oras manifest fetch "$DIGEST_REF" 2>/dev/null); then
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Verify OCI manifest provenance annotations (source repo + commit revision is an ancestor of HEAD).
           src_anno=$(jq -r '.annotations["org.opencontainers.image.source"] // ""' <<< "$manifest" | tr '[:upper:]' '[:lower:]')
           rev_anno=$(jq -r '.annotations["org.opencontainers.image.revision"] // ""' <<< "$manifest")
           expected_src="https://github.com/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           if [ "$VERIFY_GHCR_CACHE" = "true" ] || [ -n "$src_anno" ]; then
-            if [ "$src_anno" != "$expected_src" ] || [[ ! "$rev_anno" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "${rev_anno}^{commit}" 2>/dev/null; then
-              echo "::warning::Refusing GHCR Darling cache ${REF}: unverified manifest provenance (source=${src_anno:-missing}, revision=${rev_anno:-missing}); rebuilding from source."
+            if [ "$src_anno" != "$expected_src" ] || [[ ! "$rev_anno" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$rev_anno" HEAD 2>/dev/null; then
+              echo "::warning::Refusing GHCR Darling cache ${DIGEST_REF}: unverified manifest provenance (source=${src_anno:-missing}, revision=${rev_anno:-missing}); rebuilding from source."
               echo "hit=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
-          if ! oras pull "$REF" -o "$tmp" >/dev/null 2>&1; then
+          if ! oras pull "$DIGEST_REF" -o "$tmp" >/dev/null 2>&1; then
             echo "hit=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           (cd "$tmp" && sha256sum -c darling-cache.sha256)
           mkdir -p "$OUT"
           zstd -dc "$tmp/darling-cache.tar.zst" | tar -C "$OUT" -xf -
-          echo "Restored ${DARLING_KEY} from immutable GHCR cache (${REF}, rev=${rev_anno:-legacy})!"
+          echo "Restored ${DARLING_KEY} from immutable GHCR cache (${DIGEST_REF}, rev=${rev_anno:-legacy})!"
           echo "hit=true" >> "$GITHUB_OUTPUT"
       - name: Cached arm64jit
         id: arm64jit

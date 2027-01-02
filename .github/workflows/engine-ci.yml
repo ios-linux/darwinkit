@@ -42,6 +42,7 @@ jobs:
       fresh: ${{ github.event_name == 'workflow_dispatch' && inputs.fresh }}
       publish-ghcr: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.appimage) }}
       seed-ghcr-cache: true
+      verify-ghcr-cache: true
 
   build-pr:
     # Untrusted PR / non-main branch build: strictly read-only packages permission (prevents GHCR cache poisoning).
@@ -56,6 +57,7 @@ jobs:
       fresh: ${{ github.event_name == 'workflow_dispatch' && inputs.fresh }}
       publish-ghcr: false
       seed-ghcr-cache: false
+      verify-ghcr-cache: true
 
   web:
     # the hub's page (Rust → WebAssembly): its committed build (tools/launcher/core/src/share/dist) is what its source builds

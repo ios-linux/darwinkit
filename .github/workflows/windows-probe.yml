@@ -295,39 +295,47 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
-      - name: Check pre-installed Swift & download/verify official Swift 6.4.x for Windows
+      - name: Check pre-installed Swift & download/verify pinned official Swift 6.4.2 for Windows
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           Write-Host "Pre-installed swift: $(Get-Command swift -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)"
           $winget = Get-Command winget -ErrorAction SilentlyContinue
           Write-Host "winget available: $([bool]$winget)"
-          $url = $null
-          $ver = $null
-          foreach ($cand in @('6.4.2', '6.4.1', '6.4.0', '6.3.1', '6.3.0', '6.2.4', '6.2.3')) {
-            $u = "https://download.swift.org/swift-$cand-release/windows10/swift-$cand-RELEASE/swift-$cand-RELEASE-windows10.exe"
-            & curl.exe -fsIL $u *> $null
-            if ($LASTEXITCODE -eq 0) {
-              $url = $u
-              $ver = $cand
-              break
-            }
+          $pinnedSwiftHashes = @{
+            '6.4.2' = '8fe5d31ca1153dfe6be3a76de0b93347fd42a27599671e9f9ade23a3648e7184'
           }
-          if (-not $url) { Write-Error "Could not locate a Swift 6.x Windows installer URL"; exit 1 }
-          Write-Host "Selected Swift Windows installer: $ver ($url)"
+          $ver = '6.4.2'
+          if (-not $pinnedSwiftHashes.ContainsKey($ver)) {
+            throw "Refusing unpinned Swift Windows installer version: $ver"
+          }
+          $expectedSha = $pinnedSwiftHashes[$ver]
+          $url = "https://download.swift.org/swift-$ver-release/windows10/swift-$ver-RELEASE/swift-$ver-RELEASE-windows10.exe"
+          Write-Host "Selected pinned Swift Windows installer: $ver ($url)"
           $tmp = Join-Path $env:RUNNER_TEMP 'swift-probe'
           New-Item -ItemType Directory -Force -Path $tmp | Out-Null
           $exe = Join-Path $tmp "swift-$ver-windows10.exe"
-          & curl.exe -fsSL --retry 3 -o $exe $url
-          $sha = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
-          Write-Host "INSTALLER_SHA256=$sha"
-          $sig = Get-AuthenticodeSignature -FilePath $exe
-          Write-Host "AUTHENTICODE Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject) Thumbprint=$($sig.SignerCertificate.Thumbprint) NotAfter=$($sig.SignerCertificate.NotAfter)"
-          if ($sig.Status -ne 'Valid') {
-            throw "Refusing unsigned/untrusted Swift Windows installer (Authenticode Status=$($sig.Status))"
+          try {
+            & curl.exe -fsSL --retry 3 -o $exe $url
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sha = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+            Write-Host "INSTALLER_SHA256=$sha"
+            if ($sha -ne $expectedSha) {
+              throw "Swift $ver Windows installer SHA-256 mismatch: expected $expectedSha, got $sha"
+            }
+            $sig = Get-AuthenticodeSignature -FilePath $exe
+            Write-Host "AUTHENTICODE Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject) Thumbprint=$($sig.SignerCertificate.Thumbprint) NotAfter=$($sig.SignerCertificate.NotAfter)"
+            if ($sig.Status -ne 'Valid') {
+              throw "Refusing unsigned/untrusted Swift Windows installer (Authenticode Status=$($sig.Status))"
+            }
+            $instProc = Start-Process -FilePath $exe -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+            Write-Host "Installer ExitCode=$($instProc.ExitCode)"
+            if ($instProc.ExitCode -ne 0 -and $instProc.ExitCode -ne 3010) {
+              throw "Swift installer exited $($instProc.ExitCode)"
+            }
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
           }
-          $instProc = Start-Process -FilePath $exe -ArgumentList '/quiet', '/norestart' -Wait -PassThru
-          Write-Host "Installer ExitCode=$($instProc.ExitCode)"
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
 
           $swiftRoots = @(
             "$env:LOCALAPPDATA\Programs\Swift",
