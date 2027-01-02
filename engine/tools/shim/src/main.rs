@@ -830,7 +830,11 @@ fn format_rsp_token(token: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-fn write_exclusive_temp_rsp(tokens: &[String], temp_files: &mut Vec<PathBuf>) -> Option<PathBuf> {
+fn write_exclusive_temp_rsp(
+    tokens: &[String],
+    temp_dir: &Path,
+    temp_files: &mut Vec<PathBuf>,
+) -> Option<PathBuf> {
     let body = tokens
         .iter()
         .map(|t| format_rsp_token(t))
@@ -844,7 +848,7 @@ fn write_exclusive_temp_rsp(tokens: &[String], temp_files: &mut Vec<PathBuf>) ->
     let pid = std::process::id();
     for _ in 0..32 {
         let seq = RSP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = env::temp_dir().join(format!("dk-ld-{pid}-{nanos:x}-{seq}.rsp"));
+        let tmp_path = temp_dir.join(format!("dk-ld-{pid}-{nanos:x}-{seq}.rsp"));
         match OpenOptions::new().write(true).create_new(true).open(&tmp_path) {
             Ok(mut f) => {
                 if f.write_all(body.as_bytes()).is_ok() {
@@ -879,6 +883,7 @@ fn rewrite_arg_slice_recursive(
     apple_usr: Option<&Path>,
     toolchain_dest: Option<&Path>,
     apple_dev: Option<&Path>,
+    temp_dir: &Path,
     temp_files: &mut Vec<PathBuf>,
     depth: usize,
     seen: &HashSet<PathBuf>,
@@ -928,6 +933,7 @@ fn rewrite_arg_slice_recursive(
                                     apple_usr,
                                     toolchain_dest,
                                     apple_dev,
+                                    temp_dir,
                                     temp_files,
                                     depth + 1,
                                     &branch_seen,
@@ -935,7 +941,7 @@ fn rewrite_arg_slice_recursive(
                                 );
                                 if rsp_changed {
                                     if let Some(tmp_path) =
-                                        write_exclusive_temp_rsp(&new_tokens, temp_files)
+                                        write_exclusive_temp_rsp(&new_tokens, temp_dir, temp_files)
                                     {
                                         out.push(format!("@{}", format_path_for_ld(&tmp_path)));
                                         changed = true;
@@ -1020,12 +1026,24 @@ impl Drop for TempFileGuard {
 
 static RSP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
 fn transform_ld_args(
     base_dir: &Path,
     cfg: &ShimConfig,
     user_args: &[OsString],
     tokens: &[String],
     relocatable: bool,
+) -> (Vec<OsString>, Vec<String>, TempFileGuard) {
+    transform_ld_args_in(base_dir, cfg, user_args, tokens, relocatable, &env::temp_dir())
+}
+
+fn transform_ld_args_in(
+    base_dir: &Path,
+    cfg: &ShimConfig,
+    user_args: &[OsString],
+    tokens: &[String],
+    relocatable: bool,
+    temp_dir: &Path,
 ) -> (Vec<OsString>, Vec<String>, TempFileGuard) {
     let apple_usr = lookup_cfg_or_env(cfg, "DARWINKIT_APPLE_TOOLCHAIN_USR").map(PathBuf::from);
     let toolchain_dest = lookup_cfg_or_env(cfg, "DARWINKIT_APPLE_TOOLCHAIN_DEST")
@@ -1053,6 +1071,7 @@ fn transform_ld_args(
         apple_usr.as_deref(),
         toolchain_dest.as_deref(),
         apple_dev.as_deref(),
+        temp_dir,
         &mut temp_files,
         0,
         &seen,
@@ -1234,6 +1253,15 @@ fn infer_platform_version(base_dir: &Path, tokens: &[String]) -> Option<(String,
 }
 
 fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> i32 {
+    run_ld64_lld_in(base_dir, cfg, user_args, &env::temp_dir())
+}
+
+fn run_ld64_lld_in(
+    base_dir: &Path,
+    cfg: &ShimConfig,
+    user_args: &[OsString],
+    temp_dir: &Path,
+) -> i32 {
     let tokens = collect_effective_tokens(user_args);
     let relocatable = tokens.iter().any(|a| a == "-r");
     if relocatable {
@@ -1331,7 +1359,7 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> i3
         });
     // Rewrite hardcoded macOS Xcode.app paths and append staged Swift runtime/overlay paths (#74).
     let (transformed_args, post_tokens, _rsp_guard) =
-        transform_ld_args(base_dir, cfg, user_args, &tokens, relocatable);
+        transform_ld_args_in(base_dir, cfg, user_args, &tokens, relocatable, temp_dir);
 
     // LLVM lld/MachO requires -platform_version and ignores legacy *_version_min flags.
     let has_platform = post_tokens.iter().any(|s| s == "-platform_version");
@@ -1765,27 +1793,34 @@ mod tests {
             sim_sdk.as_os_str().to_os_string(),
             OsString::from(format!("@{}", rsp.display())),
         ];
-        let before: HashSet<PathBuf> = fs::read_dir(env::temp_dir())
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with(&format!("dk-ld-{}-", std::process::id())))
-            })
-            .collect();
-        let code = run_ld64_lld(&tc_bin, &cfg, &user_args);
+        // Use an isolated per-test temp directory so parallel unit tests in the same cargo-test
+        // PID cannot race on env::temp_dir() while checking TempFileGuard cleanup.
+        let rsp_tmp = dir.join("rsp-tmp");
+        fs::create_dir_all(&rsp_tmp).unwrap();
+
+        // Confirm these inputs actually rewrite the @rsp into a temp file inside rsp_tmp.
+        let tokens = collect_effective_tokens(&user_args);
+        let (_, _, check_guard) =
+            transform_ld_args_in(&tc_bin, &cfg, &user_args, &tokens, false, &rsp_tmp);
+        assert_eq!(check_guard.0.len(), 1);
+        assert!(check_guard.0[0].starts_with(&rsp_tmp));
+        assert!(check_guard.0[0].is_file());
+        drop(check_guard);
+        assert_eq!(fs::read_dir(&rsp_tmp).unwrap().count(), 0);
+
+        // Now run run_ld64_lld_in with the missing target binary: it must return 127 without
+        // exiting the process and TempFileGuard must delete the rewritten dk-ld-*.rsp file.
+        let code = run_ld64_lld_in(&tc_bin, &cfg, &user_args, &rsp_tmp);
         assert_eq!(code, 127);
-        let after: HashSet<PathBuf> = fs::read_dir(env::temp_dir())
+        let remaining: Vec<PathBuf> = fs::read_dir(&rsp_tmp)
             .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with(&format!("dk-ld-{}-", std::process::id())))
-            })
             .collect();
-        assert_eq!(before, after, "run_ld64_lld must clean up temp dk-ld-*.rsp files on non-zero exit");
+        assert!(
+            remaining.is_empty(),
+            "run_ld64_lld must clean up temp dk-ld-*.rsp files on non-zero exit, found: {remaining:?}"
+        );
 
         // Also verify empty quoted arguments survive tokenize_rsp.
         assert_eq!(tokenize_rsp(r#"-D "" -o out"#), vec!["-D", "", "-o", "out"]);

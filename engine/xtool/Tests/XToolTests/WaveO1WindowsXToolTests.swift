@@ -426,7 +426,7 @@ struct WaveO1WindowsXToolTests {
         for index in 0..<iterations {
             let writeFD = try output.makeDescriptor(for: .stdout)
             let chunk = Data("item-\(index)\n".utf8)
-            try chunk.withUnsafeBytes { try writeFD.writeAll($0) }
+            _ = try chunk.withUnsafeBytes { try writeFD.writeAll($0) }
             try writeFD.close()
         }
 
