@@ -1943,6 +1943,7 @@ impl DksvPassBindings {
     }
 }
 
+#[derive(Clone, Copy)]
 enum DksvDrawKind {
     Direct {
         start: u32,
@@ -2154,9 +2155,9 @@ fn build_dksv_render_pipeline(
         let fr = crate::spirv_cache::reflect_spirv_bindings(&fm.module.spirv_words);
         reflection.has_push_constants |= fr.has_push_constants;
         reflection.bindings.extend(fr.bindings);
-        reflection.bindings.sort_by_key(|b| (b.set, b.binding));
-        reflection.bindings.dedup_by_key(|b| (b.set, b.binding));
     }
+    // Validate BEFORE dedup_by_key so an unsupported fragment descriptor sharing `(set, binding)`
+    // with a vertex buffer cannot be silently deduplicated away.
     if let Err(why) = validate_dksv_supported_bindings("render", &vert.module.entry_name, &reflection) {
         unsafe {
             if frag_module != vk::ShaderModule::null() {
@@ -2166,6 +2167,8 @@ fn build_dksv_render_pipeline(
         }
         return Err(why);
     }
+    reflection.bindings.sort_by_key(|b| (b.set, b.binding));
+    reflection.bindings.dedup_by_key(|b| (b.set, b.binding));
 
     let set0_bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = reflection
         .bindings
@@ -13310,6 +13313,7 @@ impl State {
                         self.render_command(re, kind, &mut Rd::new(draw_body), active_pass, dirty_bufs, false)
                             .map_err(|e| format!("render command {kind}: {e}"))?;
                         enc.end()?;
+                        self.flush_dksv_staged_color(cb, cb_has_gpu_work)?;
                         pass_opened = false;
                         pass.color_attachments[0].load_action = LoadAction::Load;
                         pending_clear = None;
@@ -13356,6 +13360,7 @@ impl State {
                     if !plan.cpu_premul_only {
                     if pass_opened {
                         enc.end()?;
+                        self.flush_dksv_staged_color(cb, cb_has_gpu_work)?;
                         pass_opened = false;
                         pass.color_attachments[0].load_action = LoadAction::Load;
                         pending_clear = None;
@@ -13501,6 +13506,8 @@ impl State {
         let captured_alpha = active_pass.pass_alpha;
         let pending_shadow = active_pass.pending_shadow_capture.take();
         self.finalize_active_pass(active_pass);
+        self.flush_dksv_staged_color(cb, cb_has_gpu_work)?;
+        self.dksv_pass.borrow_mut().clear_render();
         if let Some((shadow_key, dst_id)) = pending_shadow {
             if self.capture_pass_shadow(cb, dst_id, shadow_key, captured_alpha) {
                 *cb_has_gpu_work = true;
@@ -13612,6 +13619,8 @@ impl State {
                     if is_elidable_empty_load_pass(&pass) {
                         enc.end()?;
                         self.finalize_active_pass(&mut active_pass);
+                        self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                        self.dksv_pass.borrow_mut().clear_render();
                         self.empty_passes_elided.set(self.empty_passes_elided.get() + 1);
                         cmd_idx = end_idx + 1;
                         continue;
@@ -13634,6 +13643,8 @@ impl State {
                     if let Some(end_idx) = pass_end_idx {
                         enc.end()?;
                         self.finalize_active_pass(&mut active_pass);
+                        self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                        self.dksv_pass.borrow_mut().clear_render();
                         if let Some(plan) = self.compute_subpass_elision_digest(
                             queue,
                             &pass,
@@ -13726,6 +13737,8 @@ impl State {
                         // so `tex_alpha_state` and `tex_gen_state` reflect the just-finished pass.
                         enc.end()?;
                         self.finalize_active_pass(&mut active_pass);
+                        self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                        self.dksv_pass.borrow_mut().clear_render();
                         let mut pass_ranges = vec![(cmd_idx, first_end)];
                         let mut elided_between: Vec<(usize, usize)> = Vec::new();
                         let mut hoisted_before: Vec<(usize, usize)> = Vec::new();
@@ -14222,6 +14235,7 @@ impl State {
                         enc.end()?;
                         self.finalize_active_pass(&mut active_pass);
                         self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                        self.dksv_pass.borrow_mut().clear_render();
                         enc = Enc::Blit(Box::new(cb.blit_command_encoder().map_err(err("blit encoder"))?));
                     }
                     let Enc::Blit(enc) = &mut enc else { unreachable!() };
@@ -14233,7 +14247,11 @@ impl State {
                     enc.end()?;
                     self.finalize_active_pass(&mut active_pass);
                     self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
-                    self.dksv_pass.borrow_mut().clear_compute();
+                    {
+                        let mut dp = self.dksv_pass.borrow_mut();
+                        dp.clear_render();
+                        dp.clear_compute();
+                    }
                     let dt = if c.u32() == 1 { DispatchType::Concurrent } else { DispatchType::Serial };
                     self.skip_draws.set(false);
                     let mut ce = cb.compute_command_encoder(dt).map_err(err("compute encoder"))?;
@@ -14308,6 +14326,7 @@ impl State {
                     enc.end()?;
                     self.finalize_active_pass(&mut active_pass);
                     self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                    self.dksv_pass.borrow_mut().clear_render();
                     if kind == C_SIGNAL {
                         let (e, v) = (c.u64(), c.u64());
                         let ev = self.event(e)?;
@@ -14384,6 +14403,11 @@ impl State {
         enc.end()?;
         self.finalize_active_pass(&mut active_pass);
         self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+        {
+            let mut dp = self.dksv_pass.borrow_mut();
+            dp.clear_render();
+            dp.clear_compute();
+        }
         let written = std::mem::take(&mut *self.written.borrow_mut());
         let mut proxy_ranges: IdMap<(u64, u64)> = IdMap::default();
         let mut written_proxy_roots: IdSet = IdSet::default();
@@ -15326,7 +15350,13 @@ impl State {
         for binfo in &set0_buf_bindings {
             let (init_bytes, metal_src): (Vec<u8>, Option<(u64, u64)>) =
                 if let Some(&(bid, off)) = pass.cs_buffers.get(&u64::from(binfo.binding)) {
-                    let b = self.buf(bid)?;
+                    let b = match self.buf(bid) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            cleanup_staged(dev, &mut staged);
+                            return Err(e);
+                        }
+                    };
                     let Some(ptr) = b.contents() else {
                         cleanup_staged(dev, &mut staged);
                         return Err(format!(
@@ -15677,7 +15707,13 @@ impl State {
         for binfo in &rps.reflection.bindings {
             let (init_bytes, metal_src): (Vec<u8>, Option<(u64, u64)>) =
                 if let Some(&(bid, off)) = re_buffers.get(&u64::from(binfo.binding)) {
-                    let b = self.buf(bid)?;
+                    let b = match self.buf(bid) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            cleanup_bufs(dev, &mut staged_desc_bufs);
+                            return Err(e);
+                        }
+                    };
                     let Some(ptr) = b.contents() else {
                         cleanup_bufs(dev, &mut staged_desc_bufs);
                         return Err(format!(
@@ -15789,9 +15825,10 @@ impl State {
                     4
                 }
             };
-            let need_bytes = (count as usize)
-                .checked_mul(elem_bytes)
-                .ok_or_else(|| "DKSV index buffer byte size overflow".to_string())?;
+            let Some(need_bytes) = (count as usize).checked_mul(elem_bytes) else {
+                cleanup_bufs(dev, &mut staged_desc_bufs);
+                return Err("DKSV index buffer byte size overflow".to_string());
+            };
             let b = match self.buf(ib) {
                 Ok(b) => b,
                 Err(e) => {
