@@ -635,123 +635,127 @@ inline bool exec_native_arm64(const std::vector<uint32_t> &insns, const CpuState
 #endif
 
 #if defined(A64DIFF_WITH_DYNARMIC)
-inline bool exec_dynarmic(const std::vector<uint32_t> &insns, const CpuState &in, NanMode nan_mode, CpuState &out) {
-    struct DynarmicSlot {
-        static constexpr uint64_t kCodeArenaBase = 0x10000000ull;
-        static constexpr uint64_t kCodeArenaSize = 0x01000000ull;  // 16 MiB ring of guest block PCs
-        static constexpr uint64_t kMemBase = 0x20000000ull;
+namespace detail {
 
-        struct Env final : Dynarmic::A64::UserCallbacks {
-            uint64_t block_base = kCodeArenaBase;
-            const std::vector<uint32_t> *code = nullptr;
-            uint8_t *mem = nullptr;
-            Dynarmic::A64::Jit *jit = nullptr;
-            bool done = false;
+struct DynarmicSlot {
+    static constexpr uint64_t kCodeArenaBase = 0x10000000ull;
+    static constexpr uint64_t kCodeArenaSize = 0x01000000ull;  // 16 MiB ring of guest block PCs
+    static constexpr uint64_t kMemBase = 0x20000000ull;
 
-            std::optional<uint32_t> MemoryReadCode(uint64_t a) override {
-                if (!code || a < block_base || (a & 3u) != 0) return std::nullopt;
-                const size_t idx = static_cast<size_t>((a - block_base) / 4u);
-                if (idx < code->size()) return (*code)[idx];
-                if (idx == code->size()) return 0xd41fffe1u;  // svc #0xffff terminator
-                return std::nullopt;
-            }
-            template <typename T> T rd(uint64_t a) {
-                T v{};
-                if (mem && a >= kMemBase && a + sizeof(T) <= kMemBase + kScratchBytes) {
-                    std::memcpy(&v, mem + (a - kMemBase), sizeof(T));
-                }
-                return v;
-            }
-            template <typename T> void wr(uint64_t a, T v) {
-                if (mem && a >= kMemBase && a + sizeof(T) <= kMemBase + kScratchBytes) {
-                    std::memcpy(mem + (a - kMemBase), &v, sizeof(T));
-                }
-            }
-            uint8_t MemoryRead8(uint64_t a) override { return rd<uint8_t>(a); }
-            uint16_t MemoryRead16(uint64_t a) override { return rd<uint16_t>(a); }
-            uint32_t MemoryRead32(uint64_t a) override { return rd<uint32_t>(a); }
-            uint64_t MemoryRead64(uint64_t a) override { return rd<uint64_t>(a); }
-            Dynarmic::A64::Vector MemoryRead128(uint64_t a) override { return rd<Dynarmic::A64::Vector>(a); }
-            void MemoryWrite8(uint64_t a, uint8_t v) override { wr(a, v); }
-            void MemoryWrite16(uint64_t a, uint16_t v) override { wr(a, v); }
-            void MemoryWrite32(uint64_t a, uint32_t v) override { wr(a, v); }
-            void MemoryWrite64(uint64_t a, uint64_t v) override { wr(a, v); }
-            void MemoryWrite128(uint64_t a, Dynarmic::A64::Vector v) override { wr(a, v); }
-            void InterpreterFallback(uint64_t pc, size_t num_instructions) override {
-                if (!jit) return;
-                // Mirror libarm64jit.so (jit.cpp:1828-1831 + fp16.cpp): execute FEAT_FP16 FADD.8H/FSUB.8H
-                // with exact ARM64 FPProcessNaNs + 0x7e00 default NaN and continue without halting!
-                uint64_t at = pc;
-                for (size_t k = 0; k < num_instructions; k++) {
-                    const auto insn = MemoryReadCode(at);
-                    if (!insn || !detail::is_fp16_vec_add_sub(*insn)) break;
-                    const uint32_t w = *insn;
-                    const size_t rd_i = static_cast<size_t>(w & 31u);
-                    const size_t rn_i = static_cast<size_t>((w >> 5) & 31u);
-                    const size_t rm_i = static_cast<size_t>((w >> 16) & 31u);
-                    const auto vn = jit->GetVector(rn_i);
-                    const auto vm = jit->GetVector(rm_i);
-                    const uint64_t rn_v[2] = {vn[0], vn[1]};
-                    const uint64_t rm_v[2] = {vm[0], vm[1]};
-                    uint64_t rd_v[2] = {0, 0};
-                    detail::exec_fp16_vec_add_sub_lanes(w, rn_v, rm_v, rd_v);
-                    jit->SetVector(rd_i, {rd_v[0], rd_v[1]});
-                    at += 4u;
-                }
-                if (at != pc) {
-                    jit->SetPC(at);
-                    return;
-                }
-                done = true;
-                jit->HaltExecution();
-            }
-            void CallSVC(uint32_t) override {
-                done = true;
-                if (jit) jit->HaltExecution();
-            }
-            void ExceptionRaised(uint64_t, Dynarmic::A64::Exception) override {
-                done = true;
-                if (jit) jit->HaltExecution();
-            }
-            void AddTicks(uint64_t) override {}
-            uint64_t GetTicksRemaining() override { return 1000000ull; }
-            uint64_t GetCNTPCT() override { return 0; }
-        };
+    struct Env final : Dynarmic::A64::UserCallbacks {
+        uint64_t block_base = kCodeArenaBase;
+        const std::vector<uint32_t> *code = nullptr;
+        uint8_t *mem = nullptr;
+        Dynarmic::A64::Jit *jit = nullptr;
+        bool done = false;
 
-        Env env{};
-        Dynarmic::ExclusiveMonitor mon{1};
-        std::unique_ptr<Dynarmic::A64::Jit> jit;
-        uint64_t next_pc = kCodeArenaBase;
-        size_t blocks_since_clear = 0;
-
-        explicit DynarmicSlot(NanMode mode) {
-            Dynarmic::A64::UserConfig cfg{};
-            cfg.callbacks = &env;
-            cfg.global_monitor = &mon;
-            cfg.code_cache_size = 16u << 20;
-            cfg.enable_cycle_counting = false;
-            if (mode == NanMode::Canonical) {
-                cfg.unsafe_optimizations = true;
-                cfg.optimizations |= Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN;
-            }
-            jit = std::make_unique<Dynarmic::A64::Jit>(cfg);
-            env.jit = jit.get();
+        std::optional<uint32_t> MemoryReadCode(uint64_t a) override {
+            if (!code || a < block_base || (a & 3u) != 0) return std::nullopt;
+            const size_t idx = static_cast<size_t>((a - block_base) / 4u);
+            if (idx < code->size()) return (*code)[idx];
+            if (idx == code->size()) return 0xd41fffe1u;  // svc #0xffff terminator
+            return std::nullopt;
         }
+        template <typename T> T rd(uint64_t a) {
+            T v{};
+            if (mem && a >= kMemBase && (a - kMemBase) <= kScratchBytes - sizeof(T)) {
+                std::memcpy(&v, mem + (a - kMemBase), sizeof(T));
+            }
+            return v;
+        }
+        template <typename T> void wr(uint64_t a, T v) {
+            if (mem && a >= kMemBase && (a - kMemBase) <= kScratchBytes - sizeof(T)) {
+                std::memcpy(mem + (a - kMemBase), &v, sizeof(T));
+            }
+        }
+        uint8_t MemoryRead8(uint64_t a) override { return rd<uint8_t>(a); }
+        uint16_t MemoryRead16(uint64_t a) override { return rd<uint16_t>(a); }
+        uint32_t MemoryRead32(uint64_t a) override { return rd<uint32_t>(a); }
+        uint64_t MemoryRead64(uint64_t a) override { return rd<uint64_t>(a); }
+        Dynarmic::A64::Vector MemoryRead128(uint64_t a) override { return rd<Dynarmic::A64::Vector>(a); }
+        void MemoryWrite8(uint64_t a, uint8_t v) override { wr(a, v); }
+        void MemoryWrite16(uint64_t a, uint16_t v) override { wr(a, v); }
+        void MemoryWrite32(uint64_t a, uint32_t v) override { wr(a, v); }
+        void MemoryWrite64(uint64_t a, uint64_t v) override { wr(a, v); }
+        void MemoryWrite128(uint64_t a, Dynarmic::A64::Vector v) override { wr(a, v); }
+        void InterpreterFallback(uint64_t pc, size_t num_instructions) override {
+            if (!jit) return;
+            // Mirror libarm64jit.so (jit.cpp:1828-1831 + fp16.cpp): execute FEAT_FP16 FADD.8H/FSUB.8H
+            // with exact ARM64 FPProcessNaNs + 0x7e00 default NaN and continue without halting!
+            uint64_t at = pc;
+            for (size_t k = 0; k < num_instructions; k++) {
+                const auto insn = MemoryReadCode(at);
+                if (!insn || !is_fp16_vec_add_sub(*insn)) break;
+                const uint32_t w = *insn;
+                const size_t rd_i = static_cast<size_t>(w & 31u);
+                const size_t rn_i = static_cast<size_t>((w >> 5) & 31u);
+                const size_t rm_i = static_cast<size_t>((w >> 16) & 31u);
+                const auto vn = jit->GetVector(rn_i);
+                const auto vm = jit->GetVector(rm_i);
+                const uint64_t rn_v[2] = {vn[0], vn[1]};
+                const uint64_t rm_v[2] = {vm[0], vm[1]};
+                uint64_t rd_v[2] = {0, 0};
+                exec_fp16_vec_add_sub_lanes(w, rn_v, rm_v, rd_v);
+                jit->SetVector(rd_i, {rd_v[0], rd_v[1]});
+                at += 4u;
+            }
+            if (at != pc) {
+                jit->SetPC(at);
+                return;
+            }
+            done = true;
+            jit->HaltExecution();
+        }
+        void CallSVC(uint32_t) override {
+            done = true;
+            if (jit) jit->HaltExecution();
+        }
+        void ExceptionRaised(uint64_t, Dynarmic::A64::Exception) override {
+            done = true;
+            if (jit) jit->HaltExecution();
+        }
+        void AddTicks(uint64_t) override {}
+        uint64_t GetTicksRemaining() override { return 1000000ull; }
+        uint64_t GetCNTPCT() override { return 0; }
     };
 
+    Env env{};
+    Dynarmic::ExclusiveMonitor mon{1};
+    uint64_t next_pc = kCodeArenaBase;
+    size_t blocks_since_clear = 0;
+    std::unique_ptr<Dynarmic::A64::Jit> jit;  // Final member so jit is destroyed before mon & env.
+
+    explicit DynarmicSlot(NanMode mode) {
+        Dynarmic::A64::UserConfig cfg{};
+        cfg.callbacks = &env;
+        cfg.global_monitor = &mon;
+        cfg.code_cache_size = 16u << 20;
+        cfg.enable_cycle_counting = false;
+        if (mode == NanMode::Canonical) {
+            cfg.unsafe_optimizations = true;
+            cfg.optimizations |= Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN;
+        }
+        jit = std::make_unique<Dynarmic::A64::Jit>(cfg);
+        env.jit = jit.get();
+    }
+};
+
+}  // namespace detail
+
+inline bool exec_dynarmic(const std::vector<uint32_t> &insns, const CpuState &in, NanMode nan_mode, CpuState &out) {
     // Persistent thread_local JIT instance per NanMode: avoids 200k x 16 MiB mmap/munmap constructions.
-    static thread_local std::unique_ptr<DynarmicSlot> slots[2];
+    static thread_local std::unique_ptr<detail::DynarmicSlot> slots[2];
     const size_t slot_idx = (nan_mode == NanMode::Strict) ? 1u : 0u;
     if (!slots[slot_idx]) {
-        slots[slot_idx] = std::make_unique<DynarmicSlot>(nan_mode);
+        slots[slot_idx] = std::make_unique<detail::DynarmicSlot>(nan_mode);
     }
-    DynarmicSlot &slot = *slots[slot_idx];
+    detail::DynarmicSlot &slot = *slots[slot_idx];
 
     const uint64_t block_bytes = (static_cast<uint64_t>(insns.size()) + 2u) * 4u;
-    if (slot.next_pc + block_bytes > DynarmicSlot::kCodeArenaBase + DynarmicSlot::kCodeArenaSize ||
+    if (slot.next_pc + block_bytes > detail::DynarmicSlot::kCodeArenaBase + detail::DynarmicSlot::kCodeArenaSize ||
         slot.blocks_since_clear >= 4096u) {
         slot.jit->ClearCache();
-        slot.next_pc = DynarmicSlot::kCodeArenaBase;
+        slot.next_pc = detail::DynarmicSlot::kCodeArenaBase;
         slot.blocks_since_clear = 0;
     }
     const uint64_t pc = slot.next_pc;
@@ -770,7 +774,7 @@ inline bool exec_dynarmic(const std::vector<uint32_t> &insns, const CpuState &in
     slot.jit->SetFpcr(0);
     slot.jit->SetFpsr(0);
     for (int i = 0; i < 28; i++) slot.jit->SetRegister(static_cast<size_t>(i), out.x[i]);
-    slot.jit->SetRegister(28, DynarmicSlot::kMemBase);
+    slot.jit->SetRegister(28, detail::DynarmicSlot::kMemBase);
     slot.jit->SetRegister(29, 0);
     slot.jit->SetRegister(30, 0);
     for (int i = 0; i < 32; i++) slot.jit->SetVector(static_cast<size_t>(i), {out.v[i][0], out.v[i][1]});
