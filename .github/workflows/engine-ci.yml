@@ -171,12 +171,16 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             engine/linux/mtlvk/target
+            engine/external/metal2vulkan/target
           key: ci-mtlvk-cargo-${{ runner.os }}-${{ hashFiles('engine/linux/mtlvk/Cargo.lock') }}
           restore-keys: ci-mtlvk-cargo-${{ runner.os }}-
       - name: Run mtlvk unit tests
         run: |
           cd engine/linux/mtlvk
           cargo test --bin mtlvk -- --nocapture
+      - name: Run metal2vulkan-runtime unit tests
+        run: |
+          cargo test --manifest-path engine/external/metal2vulkan/Cargo.toml -p metal2vulkan-runtime --lib -- --nocapture
       - name: Run metalhostd vkmtl_cmd, iosurfaced & simfb C unit tests (ASan/UBSan)
         run: |
           cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
