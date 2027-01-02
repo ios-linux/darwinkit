@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -1794,13 +1794,35 @@ fn peer_uid_ok(c: &UnixStream) -> bool {
     r == 0 && len as usize == std::mem::size_of::<libc::ucred>() && cred.uid == unsafe { libc::geteuid() }
 }
 
+fn ensure_private_socket_dir(d: &Path) -> std::io::Result<()> {
+    if let Err(e) = std::fs::symlink_metadata(d) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+        } else {
+            return Err(e);
+        }
+    }
+    let m = std::fs::symlink_metadata(d)?;
+    let uid = unsafe { libc::geteuid() };
+    if !m.file_type().is_dir() || m.file_type().is_symlink() || m.uid() != uid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("unsafe socket directory {}", d.display()),
+        ));
+    }
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 fn bind_mdns_socket(path: &Path) -> std::io::Result<UnixListener> {
+    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        ensure_private_socket_dir(d)?;
+    }
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
-    }
-    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
     }
     let l = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
@@ -2316,12 +2338,19 @@ mod tests {
     fn mdns_socket_uses_private_0600_mode_and_bounds_broker_peers() {
         let dir = std::env::temp_dir().join(format!("x86sim-mdns-sock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sock = dir.join("mDNSResponder");
         let _l = bind_mdns_socket(&sock).unwrap();
         assert_eq!(std::fs::symlink_metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::symlink_metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
         let (a, _b) = UnixStream::pair().unwrap();
         assert!(peer_uid_ok(&a));
+        let link = std::env::temp_dir().join(format!("x86sim-mdns-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(bind_mdns_socket(&link.join("mDNSResponder")).is_err());
+        let _ = std::fs::remove_file(&link);
         let _ = std::fs::remove_dir_all(&dir);
 
         let active = Arc::new(AtomicUsize::new(0));

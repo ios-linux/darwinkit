@@ -10,8 +10,8 @@
 //! link like any other: listed in the hub's Share as the client's name, revoked there. No refresh tokens: when it
 //! expires the client asks again.
 //!
-//! Registered clients are kept in ~/.config/x86sim/serve-oauth.json (0600; at most 200, oldest dropped); requests
-//! waiting for consent and codes live in memory (10 min and 2 min, a code works once).
+//! Registered clients are kept in ~/.config/x86sim/serve-oauth.json (0600; capped at 200 without evicting existing
+//! clients); requests waiting for consent and codes live in memory (10 min and 2 min, a code works once).
 use super::super::server::{pct_decode, pct_encode, Req, Server};
 use super::super::{now_s, random_token, Role};
 use super::reply;
@@ -256,6 +256,14 @@ fn host_of(uri: &str) -> String {
     uri.split("://").nth(1).and_then(|r| r.split(['/', '?']).next()).unwrap_or(uri).to_string()
 }
 
+fn try_insert_client(all: &mut Vec<Client>, c: Client) -> Result<(), &'static str> {
+    if all.len() >= MAX_CLIENTS {
+        return Err("too many registered OAuth clients");
+    }
+    all.push(c);
+    Ok(())
+}
+
 fn register(s: &mut TcpStream, req: &Req) {
     let b: Value = serde_json::from_slice(&req.body).unwrap_or_default();
     let uris: Vec<String> = b["redirect_uris"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(String::from)).collect();
@@ -269,10 +277,8 @@ fn register(s: &mut TcpStream, req: &Req) {
     let c = Client { client_id: random_token(), client_name: if name.trim().is_empty() { "MCP client".into() } else { name }, redirect_uris: uris, created: now_s() };
     let _g = CLIENTS.lock().unwrap();
     let mut all = load_clients();
-    all.push(c.clone());
-    if all.len() > MAX_CLIENTS {
-        let drop = all.len() - MAX_CLIENTS;
-        all.drain(..drop);
+    if let Err(msg) = try_insert_client(&mut all, c.clone()) {
+        return oauth_error(s, 429, "too_many_clients", msg);
     }
     if let Err(e) = save_clients(&all) {
         return oauth_error(s, 500, "server_error", &format!("failed to persist client registration: {e}"));
@@ -435,5 +441,37 @@ mod tests {
         assert_eq!(norm_scope("openid mcp"), "mcp");
         assert_eq!(norm_scope(""), "mcp:devices");
         assert_eq!(add_query("https://a/cb?x=1", &[("code", "a b")]), "https://a/cb?x=1&code=a%20b");
+    }
+
+    #[test]
+    fn register_cap_rejects_without_evicting_existing_clients() {
+        let mut clients = Vec::new();
+        for i in 0..MAX_CLIENTS {
+            try_insert_client(
+                &mut clients,
+                Client {
+                    client_id: format!("cid-{i}"),
+                    client_name: format!("client-{i}"),
+                    redirect_uris: vec!["https://example.com/cb".into()],
+                    created: i as u64,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(clients.len(), MAX_CLIENTS);
+        let err = try_insert_client(
+            &mut clients,
+            Client {
+                client_id: "cid-overflow".into(),
+                client_name: "overflow".into(),
+                redirect_uris: vec!["https://example.com/cb".into()],
+                created: 999,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("too many"));
+        assert_eq!(clients.len(), MAX_CLIENTS);
+        assert_eq!(clients[0].client_id, "cid-0");
+        assert!(clients.iter().all(|c| c.client_id != "cid-overflow"));
     }
 }

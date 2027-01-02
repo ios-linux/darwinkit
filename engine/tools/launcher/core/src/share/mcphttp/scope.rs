@@ -5,7 +5,6 @@
 //! there or in a device's own folder; and, for a link limited to a device, that device only (and its paired watch).
 use super::super::server::Grant;
 use serde_json::{json, Value};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -144,12 +143,18 @@ impl Scope {
         let upload_dir = session_upload_dir(session);
         check_tool_args(&dirs, &upload_dir, tool, args)?;
         if tool == "batch" {
+            if args.get("steps").is_some_and(|v| !v.is_null() && !v.is_array()) {
+                return Err("batch steps: must be an array".into());
+            }
             for st in args["steps"].as_array_mut().into_iter().flatten() {
                 let t = st["tool"].as_str().unwrap_or("").to_string();
                 if !DEVICE_TOOLS.contains(&t.as_str()) || t == "batch" {
                     return Err(format!("batch step {t}: not for this link"));
                 }
                 if let Some(p) = phone {
+                    if MANY_DEVICES.contains(&t.as_str()) {
+                        return Err(format!("batch step {t}: this link is for one device"));
+                    }
                     if st.get("phone").is_some() || st.get("device").is_some() {
                         check_phone(p, st)?;
                     }
@@ -174,6 +179,12 @@ impl Scope {
         tools.retain(|t| t["name"].as_str().is_some_and(|n| DEVICE_TOOLS.contains(&n) && !(phone.is_some() && MANY_DEVICES.contains(&n))));
         for t in tools.iter_mut() {
             match t["name"].as_str() {
+                Some("app_install") => {
+                    t["description"] = json!("Install an app on the device from an archive uploaded to this session via file_upload_url (.app, .ipa, .xcarchive, .zip, .tar.gz, .tgz, or .tar). Remote URLs are disabled for devices-only links.");
+                    if let Some(p) = t["inputSchema"]["properties"]["path"].as_object_mut() {
+                        p.insert("description".into(), json!("path returned by file_upload_url for an uploaded .app, .ipa, .xcarchive, .zip, or .tar(.gz) archive (remote URLs are not allowed for devices-only links)"));
+                    }
+                }
                 Some("sim_pasteboard") => {
                     if let Some(en) = t["inputSchema"]["properties"]["action"]["enum"].as_array_mut() {
                         en.retain(|v| matches!(v.as_str(), Some("get" | "set")));
@@ -218,21 +229,25 @@ fn partner(id: &str) -> Option<String> {
 }
 
 fn check_phone(allowed: &str, args: &mut Value) -> Result<(), String> {
-    let named = args["phone"].as_str().or(args["device"].as_str()).map(String::from);
-    match named {
-        None => {
-            args["phone"] = json!(allowed);
-            Ok(())
+    let mut saw_any = false;
+    for k in ["phone", "device"] {
+        let Some(v) = args.get(k) else { continue };
+        if v.is_null() {
+            continue;
         }
-        Some(n) => {
-            let id = crate::instance::find(&n).map(|i| i.id);
-            if id.as_deref() == Some(allowed) || id.is_some_and(|i| partner(allowed).as_deref() == Some(i.as_str())) {
-                Ok(())
-            } else {
-                Err(format!("{n}: this link is for another device"))
-            }
+        let Some(n) = v.as_str() else {
+            return Err(format!("{k}: must be a string"));
+        };
+        saw_any = true;
+        let id = crate::instance::find(n).map(|i| i.id);
+        if !(id.as_deref() == Some(allowed) || id.is_some_and(|i| partner(allowed).as_deref() == Some(i.as_str()))) {
+            return Err(format!("{n}: this link is for another device"));
         }
     }
+    if !saw_any {
+        args["phone"] = json!(allowed);
+    }
+    Ok(())
 }
 
 fn under_dirs(dirs: &[PathBuf], c: &Path) -> bool {
@@ -285,178 +300,6 @@ fn check_tree_symlinks(dirs: &[PathBuf], root: &Path, depth: usize) -> Result<()
         }
     }
     Ok(())
-}
-
-/// Returns true if an IP address is loopback, private (RFC1918), link-local (including cloud IMDS 169.254.169.254),
-/// unspecified, CGNAT/Tailscale (100.64/10), ULA (fc00::/7), multicast, documentation, or reserved.
-fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_blocked_v4(v4),
-        IpAddr::V6(v6) => is_blocked_v6(v6),
-    }
-}
-
-fn is_blocked_v4(v4: Ipv4Addr) -> bool {
-    let [a, b, c, _d] = v4.octets();
-    v4.is_loopback()                                // 127.0.0.0/8
-        || v4.is_private()                          // 10/8, 172.16/12, 192.168/16
-        || v4.is_link_local()                       // 169.254.0.0/16 (IMDS)
-        || v4.is_unspecified()                      // 0.0.0.0
-        || a == 0                                   // 0.0.0.0/8
-        || (a == 100 && (b & 0xc0) == 64)           // 100.64.0.0/10 CGNAT / Tailscale
-        || v4.is_broadcast()                        // 255.255.255.255
-        || v4.is_multicast()                        // 224.0.0.0/4
-        || v4.is_documentation()                    // 192.0.2/24, 198.51.100/24, 203.0.113/24
-        || (a == 192 && b == 0 && c == 0)           // 192.0.0.0/24
-        || (a == 198 && (b == 18 || b == 19))       // 198.18.0.0/15
-        || a >= 240                                 // 240.0.0.0/4 reserved
-}
-
-fn is_blocked_v6(v6: Ipv6Addr) -> bool {
-    if let Some(v4) = v6.to_ipv4_mapped() {
-        return is_blocked_v4(v4);
-    }
-    let segs = v6.segments();
-    // Deprecated IPv4-compatible (::a.b.c.d)
-    if segs[0..6] == [0, 0, 0, 0, 0, 0] && !(segs[6] == 0 && (segs[7] == 0 || segs[7] == 1)) {
-        let v4 = Ipv4Addr::new((segs[6] >> 8) as u8, segs[6] as u8, (segs[7] >> 8) as u8, segs[7] as u8);
-        return is_blocked_v4(v4);
-    }
-    // NAT64 well-known prefix (64:ff9b::/96)
-    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0] {
-        let v4 = Ipv4Addr::new((segs[6] >> 8) as u8, segs[6] as u8, (segs[7] >> 8) as u8, segs[7] as u8);
-        return is_blocked_v4(v4);
-    }
-    v6.is_loopback()                                // ::1
-        || v6.is_unspecified()                      // ::
-        || v6.is_multicast()                        // ff00::/8
-        || (segs[0] & 0xfe00) == 0xfc00             // fc00::/7 ULA
-        || (segs[0] & 0xffc0) == 0xfe80             // fe80::/10 link-local
-        || (segs[0] & 0xffc0) == 0xfec0             // fec0::/10 deprecated site-local
-        || (segs[0] == 0x2001 && segs[1] == 0x0db8) // 2001:db8::/32 documentation
-}
-
-fn looks_like_numeric_ipv4(host: &str) -> bool {
-    let Some(last) = host.rsplit('.').next().filter(|s| !s.is_empty()) else { return false };
-    last.bytes().all(|b| b.is_ascii_digit())
-        || last
-            .strip_prefix("0x")
-            .or_else(|| last.strip_prefix("0X"))
-            .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-fn parse_canonical_ipv4(host: &str) -> Option<Ipv4Addr> {
-    let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() != 4 {
-        return None;
-    }
-    for p in &parts {
-        if p.is_empty() || (p.len() > 1 && p.starts_with('0')) || !p.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-    }
-    host.parse::<Ipv4Addr>().ok()
-}
-
-/// Validates an `app_install` URL against SSRF (scheme, userinfo, numeric IP encodings, private/loopback/link-local
-/// IP ranges, cloud metadata names, and DNS resolution to any blocked IP).
-fn validate_url_with_resolver<F>(url: &str, resolve: F) -> Result<(), String>
-where
-    F: FnOnce(&str, u16) -> Result<Vec<SocketAddr>, String>,
-{
-    if url.is_empty() || url.len() > 2048 || url.contains('\\') || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(format!("app_install: invalid URL {url:?}"));
-    }
-    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
-    let (default_port, rest) = if lower.starts_with("https://") {
-        (443u16, &url[8..])
-    } else if lower.starts_with("http://") {
-        (80u16, &url[7..])
-    } else {
-        return Err(format!("app_install: only http:// and https:// URLs are allowed ({url:?})"));
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return Err(format!("app_install: invalid URL authority in {url:?}"));
-    }
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((inner, tail)) = after_open.split_once(']') else {
-            return Err(format!("app_install: invalid IPv6 host in {url:?}"));
-        };
-        if inner.contains('%') {
-            return Err(format!("app_install: IPv6 zone ID not allowed in {url:?}"));
-        }
-        if !tail.is_empty() {
-            let Some(p) = tail.strip_prefix(':') else {
-                return Err(format!("app_install: invalid port in {url:?}"));
-            };
-            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().ok().filter(|&n| n > 0).is_none() {
-                return Err(format!("app_install: invalid port in {url:?}"));
-            }
-        }
-        let Ok(v6) = inner.parse::<Ipv6Addr>() else {
-            return Err(format!("app_install: invalid IPv6 address in {url:?}"));
-        };
-        if is_blocked_v6(v6) {
-            return Err(format!("app_install: private/loopback/link-local address {v6} is blocked"));
-        }
-        return Ok(());
-    }
-    let (host_raw, port) = match authority.split_once(':') {
-        Some((h, p)) => {
-            if p.contains(':') || p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(format!("app_install: invalid port in {url:?}"));
-            }
-            let port = p.parse::<u16>().ok().filter(|&n| n > 0).ok_or_else(|| format!("app_install: invalid port in {url:?}"))?;
-            (h, port)
-        }
-        None => (authority, default_port),
-    };
-    let host = host_raw.trim_end_matches('.');
-    if host.is_empty() || host.starts_with('.') || host.contains("..") {
-        return Err(format!("app_install: invalid host in {url:?}"));
-    }
-    let host_lc = host.to_ascii_lowercase();
-    if host_lc == "localhost"
-        || host_lc.ends_with(".localhost")
-        || host_lc == "metadata.google.internal"
-        || host_lc == "metadata.goog"
-        || host_lc == "metadata"
-        || host_lc == "instance-data"
-    {
-        return Err(format!("app_install: host {host:?} is blocked"));
-    }
-    if looks_like_numeric_ipv4(host) {
-        let Some(v4) = parse_canonical_ipv4(host) else {
-            return Err(format!("app_install: non-canonical numeric IP {host:?} is blocked"));
-        };
-        if is_blocked_v4(v4) {
-            return Err(format!("app_install: private/loopback/link-local address {v4} is blocked"));
-        }
-        return Ok(());
-    }
-    if !host.split('.').all(|lbl| !lbl.is_empty() && !lbl.starts_with('-') && !lbl.ends_with('-') && lbl.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
-        return Err(format!("app_install: invalid hostname {host:?}"));
-    }
-    let addrs = resolve(host, port)?;
-    if addrs.is_empty() {
-        return Err(format!("app_install: host {host:?} did not resolve to any address"));
-    }
-    for sa in addrs {
-        if is_blocked_ip(sa.ip()) {
-            return Err(format!("app_install: host {host:?} resolved to blocked address {}", sa.ip()));
-        }
-    }
-    Ok(())
-}
-
-fn validate_public_http_url(url: &str) -> Result<(), String> {
-    validate_url_with_resolver(url, |host, port| {
-        (host, port)
-            .to_socket_addrs()
-            .map(|it| it.collect())
-            .map_err(|e| format!("app_install: DNS lookup failed for {host:?}: {e}"))
-    })
 }
 
 fn validate_xctestrun_path(
@@ -700,15 +543,29 @@ fn check_tool_args(dirs: &[PathBuf], upload_dir: &Path, tool: &str, args: &Value
 fn check_paths_in(dirs: &[PathBuf], tool: &str, args: &Value) -> Result<(), String> {
     let Some((_, keys)) = PATH_ARGS.iter().find(|(t, _)| *t == tool) else { return Ok(()) };
     for k in *keys {
-        let vals: Vec<&str> = match &args[*k] {
+        let val = &args[*k];
+        if val.is_null() {
+            continue;
+        }
+        let vals: Vec<&str> = match val {
             Value::String(s) => vec![s.as_str()],
-            Value::Array(a) => a.iter().filter_map(|v| v.as_str()).collect(),
-            _ => vec![],
+            Value::Array(a) => {
+                let mut out = Vec::with_capacity(a.len());
+                for item in a {
+                    let Some(s) = item.as_str() else {
+                        return Err(format!("{tool} {k}: path arguments must be strings"));
+                    };
+                    out.push(s);
+                }
+                out
+            }
+            _ => return Err(format!("{tool} {k}: path argument must be a string")),
         };
         for v in vals {
             if tool == "app_install" && v.contains("://") {
-                validate_public_http_url(v)?;
-                continue;
+                return Err(format!(
+                    "app_install path={v:?}: remote URLs are blocked for devices-only links; upload the app archive via file_upload_url first"
+                ));
             }
             if !path_ok_in(dirs, v) {
                 return Err(format!("{tool} {k}={v:?}: a devices-only link reaches only the files it uploaded (file_upload_url) or a tool wrote for it"));
@@ -735,14 +592,23 @@ mod tests {
         assert!(s.check("dev_build", &mut json!({})).is_err());
         assert!(s.check("share_status", &mut json!({})).is_err());
         assert!(s.check("app_install", &mut json!({"path": "/etc/passwd"})).is_err());
-        assert!(s.check("app_install", &mut json!({"path": "https://93.184.215.14/a.ipa"})).is_ok());
+        assert!(s.check("app_install", &mut json!({"path": "https://93.184.215.14/a.ipa"})).is_err());
         assert!(s.check("sim_addmedia", &mut json!({"paths": ["/home/x/../../etc/shadow"]})).is_err());
         assert!(s.check("batch", &mut json!({"steps": [{"tool": "tap", "target": "x"}, {"tool": "debug_start", "app": "a"}]})).is_err());
+
+        // Non-string path arguments must fail closed rather than slipping through to JSON string coercion
+        assert!(s.check("app_install", &mut json!({"path": 123})).is_err());
+        assert!(s.check("screenshot", &mut json!({"path": 123})).is_err());
+        assert!(s.check("screenshot", &mut json!({"path": true})).is_err());
+        assert!(s.check("sim_documents", &mut json!({"paths": [123]})).is_err());
+        assert!(s.check("sim_addmedia", &mut json!({"paths": [123]})).is_err());
+        assert!(s.check("batch", &mut json!({"steps": [{"tool": "app_install", "path": 123}]})).is_err());
 
         let up = session_upload_dir(&sid).join("t-scope").join("a.png");
         std::fs::create_dir_all(up.parent().unwrap()).unwrap();
         std::fs::write(&up, b"x").unwrap();
         assert!(s.check("sim_addmedia", &mut json!({"paths": [up.to_string_lossy()]})).is_ok());
+        assert!(s.check("sim_addmedia", &mut json!({"paths": [up.to_string_lossy(), 42]})).is_err());
 
         // Cross-session isolation: another session MUST NOT access or download this session's uploads
         let other = Scope::Devices { phone: None, session: format!("other-scope-{}", std::process::id()) };
@@ -754,12 +620,18 @@ mod tests {
         cleanup_session_dirs(&format!("other-scope-{}", std::process::id()));
 
         assert!(Scope::Full.check("debug_command", &mut json!({})).is_ok());
+        assert!(Scope::Full.check("app_install", &mut json!({"path": "https://example.com/a.ipa"})).is_ok());
         let one = Scope::Devices { phone: Some("device-a64-nosuch".into()), session: format!("one-{}", std::process::id()) };
         let mut a = json!({"target": "OK"});
         assert!(one.check("tap", &mut a).is_ok());
         assert_eq!(a["phone"], "device-a64-nosuch");
         assert!(one.check("phone_take", &mut json!({})).is_err());
         assert!(one.check("tap", &mut json!({"phone": "someone-else"})).is_err());
+        assert!(one.check("tap", &mut json!({"phone": 123})).is_err());
+        // MANY_DEVICES tools are also rejected inside batch steps for a single-device link
+        assert!(one.check("batch", &mut json!({"steps": [{"tool": "pool_status"}]})).is_err());
+        assert!(one.check("batch", &mut json!({"steps": [{"tool": "phone_take"}]})).is_err());
+        assert!(one.check("batch", &mut json!({"steps": [{"tool": "phone_release", "phone": "device-a64-nosuch"}]})).is_err());
         cleanup_session_dirs(&format!("one-{}", std::process::id()));
     }
 
@@ -847,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn devices_scope_blocks_host_pasteboard_and_ssrf_urls() {
+    fn devices_scope_blocks_host_pasteboard_and_remote_app_install_urls() {
         let sid = format!("test-ssrf-{}", std::process::id());
         let s = Scope::Devices { phone: None, session: sid.clone() };
 
@@ -858,55 +730,54 @@ mod tests {
         assert!(s.check("sim_pasteboard", &mut json!({"action": "to_host"})).is_err());
         assert!(s.check("batch", &mut json!({"steps": [{"tool": "sim_pasteboard", "action": "from_host"}]})).is_err());
 
-        // app_install blocks SSRF schemes, loopback, RFC1918, link-local IMDS, IPv6, Tailscale/CGNAT, and numeric encodings
-        let pub_resolver = |_: &str, p: u16| Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 215, 14)), p)]);
-        let priv_resolver = |_: &str, p: u16| Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)), p)]);
-        let lo_resolver = |_: &str, p: u16| Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p)]);
-        let mixed_resolver = |_: &str, p: u16| {
-            Ok(vec![
-                SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 215, 14)), p),
-                SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), p),
-            ])
-        };
-
-        assert!(validate_url_with_resolver("https://example.com/app.ipa", pub_resolver).is_ok());
-        assert!(validate_url_with_resolver("https://93.184.215.14/app.ipa", pub_resolver).is_ok());
-        assert!(validate_url_with_resolver("https://rebind.example/app.ipa", priv_resolver).is_err());
-        assert!(validate_url_with_resolver("https://rebind.example/app.ipa", lo_resolver).is_err());
-        assert!(validate_url_with_resolver("https://dual.example/app.ipa", mixed_resolver).is_err());
-
+        // app_install blocks ALL remote URLs (public and private/loopback/metadata/redirect/DNS-rebind SSRF)
+        // for Scope::Devices, requiring session-uploaded archives via file_upload_url instead.
         for bad in [
+            "https://example.com/app.ipa",
+            "https://93.184.215.14/app.ipa",
+            "http://example.com/redirect-to-imds.ipa",
             "http://169.254.169.254/latest/meta-data/",
             "HTTP://169.254.169.254/latest/meta-data/",
             "http://127.0.0.1:7380/api/urls",
-            "http://127.0.1.1/app.ipa",
             "http://localhost:7380/api/urls",
-            "http://sub.localhost/app.ipa",
             "http://metadata.google.internal/computeMetadata/v1/",
             "http://[::1]:7380/",
-            "http://[::ffff:127.0.0.1]/app.ipa",
             "http://[::ffff:169.254.169.254]/",
-            "http://[64:ff9b::169.254.169.254]/",
-            "http://[fe80::1]/app.ipa",
-            "http://[fc00::1]/app.ipa",
             "http://10.0.0.1/app.ipa",
             "http://172.16.0.1/app.ipa",
             "http://192.168.1.1/app.ipa",
-            "http://100.64.0.1/app.ipa",
             "http://0.0.0.0/app.ipa",
-            "http://0.1.2.3/app.ipa",
-            "http://2130706433/app.ipa",
-            "http://0x7f000001/app.ipa",
-            "http://0177.0.0.1/app.ipa",
-            "http://127.1/app.ipa",
-            "https://example.com@127.0.0.1/app.ipa",
             "file:///etc/passwd",
             "gopher://127.0.0.1:7380/_GET",
             "ftp://93.184.215.14/app.ipa",
         ] {
-            assert!(validate_url_with_resolver(bad, pub_resolver).is_err(), "SSRF URL must be blocked: {bad}");
-            assert!(s.check("app_install", &mut json!({"path": bad})).is_err(), "app_install must block: {bad}");
+            let err = s.check("app_install", &mut json!({"path": bad})).unwrap_err();
+            assert!(err.contains("file_upload_url"), "expected upload guidance for {bad}, got: {err}");
+            assert!(s.check("batch", &mut json!({"steps": [{"tool": "app_install", "path": bad}]})).is_err());
         }
+
+        // Uploaded local archive inside this session's mcp-upload/<session> succeeds
+        let ipa = session_upload_dir(&sid).join("app1").join("Demo.ipa");
+        std::fs::create_dir_all(ipa.parent().unwrap()).unwrap();
+        std::fs::write(&ipa, b"PK\x03\x04").unwrap();
+        assert!(s.check("app_install", &mut json!({"path": ipa.to_string_lossy()})).is_ok());
+
+        // Another session's uploaded archive is rejected
+        let other = Scope::Devices { phone: None, session: format!("test-ssrf-other-{}", std::process::id()) };
+        assert!(other.check("app_install", &mut json!({"path": ipa.to_string_lossy()})).is_err());
+
+        // Schema advertised to devices-only sessions no longer advertises remote URLs on app_install
+        let mut tools = vec![json!({
+            "name": "app_install",
+            "description": "install app or URL",
+            "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "or an http(s) URL"}}}
+        })];
+        s.list(&mut tools);
+        let inst = tools.iter().find(|t| t["name"] == "app_install").unwrap();
+        assert!(inst["description"].as_str().unwrap().contains("file_upload_url"));
+        assert!(inst["inputSchema"]["properties"]["path"]["description"].as_str().unwrap().contains("file_upload_url"));
+
         cleanup_session_dirs(&sid);
+        cleanup_session_dirs(&format!("test-ssrf-other-{}", std::process::id()));
     }
 }

@@ -42,9 +42,31 @@ fn peer_uid_ok(c: &UnixStream) -> bool {
     r == 0 && len as usize == std::mem::size_of::<libc::ucred>() && cred.uid == unsafe { libc::geteuid() }
 }
 
+fn ensure_private_socket_dir(d: &Path) -> std::io::Result<()> {
+    if let Err(e) = std::fs::symlink_metadata(d) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+        } else {
+            return Err(e);
+        }
+    }
+    let m = std::fs::symlink_metadata(d)?;
+    let uid = unsafe { libc::geteuid() };
+    if !m.file_type().is_dir() || m.file_type().is_symlink() || m.uid() != uid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("unsafe socket directory {}", d.display()),
+        ));
+    }
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 fn bind_private_socket(sock: &Path) -> std::io::Result<UnixListener> {
     if let Some(d) = sock.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+        ensure_private_socket_dir(d)?;
     }
     let _ = std::fs::remove_file(sock);
     let l = UnixListener::bind(sock)?;
@@ -208,7 +230,7 @@ impl Relay {
 pub fn run(sock: PathBuf, mac: String, src: PathBuf) -> std::io::Result<()> {
     validate_mac(&mac)?;
     let run_dir = crate::rundir::run_dir();
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run_dir)?;
+    ensure_private_socket_dir(run_dir)?;
     let d = run_dir.join(format!("x86sim-fmrelay-{}-{}", std::process::id(), &crate::share::random_token()[..12]));
     std::fs::DirBuilder::new().mode(0o700).create(&d)?;
     let relay = Arc::new(Relay {
@@ -291,12 +313,21 @@ mod tests {
     fn socket_is_0600_and_checks_peercred() {
         let dir = std::env::temp_dir().join(format!("x86sim-fmrelay-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        // Pre-existing 0755 directory is tightened to 0700 before bind
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sock = dir.join("fmrelay.sock");
         let _l = bind_private_socket(&sock).unwrap();
         assert_eq!(std::fs::symlink_metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::symlink_metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
         let (a, _b) = UnixStream::pair().unwrap();
         assert!(peer_uid_ok(&a));
+        // Symlinked parent directory is rejected
+        let link = std::env::temp_dir().join(format!("x86sim-fmrelay-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(bind_private_socket(&link.join("s.sock")).is_err());
+        let _ = std::fs::remove_file(&link);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

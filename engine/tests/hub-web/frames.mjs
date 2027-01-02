@@ -45,8 +45,25 @@ const deadline = setTimeout(() => { console.error("frames: timed out"); cleanup(
 const env = { ...process.env, XDG_RUNTIME_DIR: join(T, "rt"), XDG_CONFIG_HOME: join(T, "cfg"), XDG_STATE_HOME: join(T, "state"), X86SIM_ROOT: join(T, "root"), X86SIM_SCRATCH: join(T, "scratch"), X86SIM_NO_AUTO_AOT: "1" };
 if (!liveHub) procs.push(spawn(x86sim, ["serve", "run", "--listen", `127.0.0.1:${port}`], { env, stdio: ["ignore", "ignore", "ignore"] }));
 const base = liveHub || `http://127.0.0.1:${port}`;
-for (let i = 0; i < 100; i++) { try { if ((await fetch(base + "/api/me", { headers: { "X-X86sim": "1" } })).ok) break; } catch {} await sleep(100); }
-const { phones } = await (await fetch(base + "/api/phones", { headers: { "X-X86sim": "1" } })).json();
+let tok = process.env.X86SIM_TOKEN || null;
+if (!liveHub) {
+  const stFile = join(T, "rt/x86sim-serve.json");
+  let st = null;
+  for (let i = 0; i < 100 && !st; i++) {
+    try { st = JSON.parse(readFileSync(stFile, "utf8")); } catch {}
+    if (!st) await sleep(100);
+  }
+  if (!st?.control_token) { console.error("frames: x86sim serve did not write state file"); process.exit(3); }
+  tok = st.control_token;
+} else if (!tok) {
+  const rtDir = process.env.XDG_RUNTIME_DIR || (process.getuid ? `/run/user/${process.getuid()}` : null);
+  if (rtDir) {
+    try { tok = JSON.parse(readFileSync(join(rtDir, "x86sim-serve.json"), "utf8")).control_token || null; } catch {}
+  }
+}
+const authH = { "X-X86sim": "1", ...(tok ? { Authorization: "Bearer " + tok } : {}) };
+for (let i = 0; i < 100; i++) { try { if ((await fetch(base + "/api/me", { headers: authH })).ok) break; } catch {} await sleep(100); }
+const { phones } = await (await fetch(base + "/api/phones", { headers: authH })).json();
 
 const chrome = spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(T, "chrome")}`, "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore" });
 procs.push(chrome);
@@ -88,9 +105,13 @@ const MEASURE = `(() => {
 const near = (a, b, e = 0.75) => Math.abs(a - b) <= e;
 const sizes = [[1280, 860], [800, 700], [390, 760]];
 const pages = liveHub ? liveDevices.map((d) => d.replace(/^device-a64-/, "")) : FRAMES.map((f) => f[0]).filter((n) => n !== "f-pairwatch");
+if (tok) {
+  await cdp("Page.navigate", { url: `${base}/?t=${tok}` });
+  await waitFor("document.readyState === 'complete'", 5000);
+}
 for (const scheme of ["light", "dark"]) {
   // the theme through Settings › Appearance (what the page follows)
-  await fetch(base + "/api/hub/settings", { method: "POST", headers: { "X-X86sim": "1", "Content-Type": "application/json" }, body: JSON.stringify({ appearance: scheme }) });
+  await fetch(base + "/api/hub/settings", { method: "POST", headers: { ...authH, "Content-Type": "application/json" }, body: JSON.stringify({ appearance: scheme }) });
   for (const [w, h] of sizes) {
     await cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
     for (const name of pages) {

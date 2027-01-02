@@ -425,23 +425,33 @@ pub fn session_alive(dev: &Dev) -> bool {
     pid.is_some_and(|p| unsafe { libc::kill(p, 0) } == 0) && session_sock(dev).exists()
 }
 
+fn open_private_file(path: &Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        std::fs::remove_file(path).with_context(|| path.display().to_string())?;
+    }
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .with_context(|| path.display().to_string())?;
+    anyhow::ensure!(f.metadata()?.is_file(), "unsafe non-regular file {}", path.display());
+    f.set_permissions(std::fs::Permissions::from_mode(0o600)).with_context(|| path.display().to_string())?;
+    Ok(f)
+}
+
 /// Starts the background session (`x86sim ctl debug --serve-session`): its first answer (setup, state, threads)
 pub fn start(dev: &Dev, a: &Attach, ll: &Lldb, extra: &[String]) -> Result<Value> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if session_alive(dev) {
         return Err(anyhow!("a debug session is already running on this device (x86sim debug --stop)"));
     }
     let dap = ll.dap.as_ref().ok_or_else(|| anyhow!("no lldb-dap next to {} (the session needs it)", ll.lldb.display()))?;
     ensure_private_dir(&session_dir())?;
     let log = logfile(dev);
-    let logf = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&log)
-        .with_context(|| log.display().to_string())?;
-    logf.set_permissions(std::fs::Permissions::from_mode(0o600)).with_context(|| log.display().to_string())?;
+    let logf = open_private_file(&log)?;
     let cfg = json!({"dap": dap, "setup": a.setup, "extra": extra, "device": dev.dir});
     let mut c = ll.command(&crate::aot::bin());
     c.args(["ctl", "debug", "--serve-session", &cfg.to_string()]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(logf);
@@ -449,8 +459,7 @@ pub fn start(dev: &Dev, a: &Attach, ll: &Lldb, extra: &[String]) -> Result<Value
     unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || (libc::setsid() >= 0).then_some(()).ok_or_else(std::io::Error::last_os_error)) };
     let mut child = c.spawn().context("starting the session")?;
     let pf = pidfile(dev);
-    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&pf) {
-        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    if let Ok(mut f) = open_private_file(&pf) {
         let _ = f.write_all(child.id().to_string().as_bytes());
     }
     let mut line = String::new();
@@ -766,6 +775,19 @@ mod tests {
         assert_eq!(std::fs::symlink_metadata(&test_sock).unwrap().permissions().mode() & 0o777, 0o600);
         let (a, _b) = UnixStream::pair().unwrap();
         assert!(peer_allowed(&a));
+
+        // open_private_file unlinks a pre-existing symlink without touching its target and creates a 0600 regular file
+        let victim = tmp_dir.join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        let log_link = tmp_dir.join("session.log");
+        std::os::unix::fs::symlink(&victim, &log_link).unwrap();
+        let mut f = open_private_file(&log_link).unwrap();
+        f.write_all(b"logdata").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        let lm = std::fs::symlink_metadata(&log_link).unwrap();
+        assert!(!lm.file_type().is_symlink());
+        assert_eq!(lm.permissions().mode() & 0o777, 0o600);
+
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
