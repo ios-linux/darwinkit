@@ -30,10 +30,22 @@
   function parseModel(buf) {
     const dv = new DataView(buf);
     if (buf.byteLength < 8 || dv.getUint32(0, true) !== 0x4d363858) return null;
-    const hl = dv.getUint32(4, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, hl))), base = 8 + hl;
+    const hl = dv.getUint32(4, true);
+    if (8 + hl > buf.byteLength) return null;
+    const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, hl))), base = 8 + hl;
     const [va, vn] = head.verts, [ia, iN] = head.indices, [fa, fN] = head.frames, J = head.joints;
-    return { head, J, nv: vn, vbytes: new Uint8Array(buf, base + va, vn * 48), vf: new Float32Array(buf, base + va, vn * 12),
-      vu8: new Uint8Array(buf, base + va, vn * 48), idx: new Uint32Array(buf, base + ia, iN), frames: new Float32Array(buf, base + fa, fN * J * 16),
+    const f32View = (off, len) => {
+      const bytes = len * 4;
+      if (off + bytes > buf.byteLength) throw new RangeError("model buffer truncated");
+      return (off & 3) === 0 ? new Float32Array(buf, off, len) : new Float32Array(buf.slice(off, off + bytes));
+    };
+    const u32View = (off, len) => {
+      const bytes = len * 4;
+      if (off + bytes > buf.byteLength) throw new RangeError("model buffer truncated");
+      return (off & 3) === 0 ? new Uint32Array(buf, off, len) : new Uint32Array(buf.slice(off, off + bytes));
+    };
+    return { head, J, nv: vn, vbytes: new Uint8Array(buf, base + va, vn * 48), vf: f32View(base + va, vn * 12),
+      vu8: new Uint8Array(buf, base + va, vn * 48), idx: u32View(base + ia, iN), frames: f32View(base + fa, fN * J * 16),
       nFrames: fN, images: head.images.map((im) => new Blob([new Uint8Array(buf, base + im.at, im.len)], { type: im.mime })) };
   }
   // the joint matrices at hinge angle deg: the frames either side blended
@@ -246,8 +258,12 @@ void main() {
   // the model, fetched once per page: null when the server has none (the page then shows the phone flat)
   let loading = null;
   function load() {
-    if (!loading) loading = fetch("/devicemodel/duo", { credentials: "same-origin" }).then((r) => (r.ok ? r.arrayBuffer() : null))
-      .then((buf) => buf && parseModel(buf)).catch(() => null);
+    if (!loading) {
+      loading = fetch("/devicemodel/duo", { credentials: "same-origin" })
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .then((buf) => (buf ? parseModel(buf) : null))
+        .catch(() => { loading = null; return null; });
+    }
     return loading;
   }
 
@@ -286,6 +302,11 @@ void main() {
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, M.idx, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
       const bitmaps = await Promise.all(M.images.map((b) => createImageBitmap(b, { imageOrientation: "none", premultiplyAlpha: "none", colorSpaceConversion: "none" }).catch(() => null)));
+      if (!alive) {
+        bitmaps.forEach((bm) => bm && bm.close());
+        gl.deleteBuffer(vb); gl.deleteBuffer(ib); gl.deleteVertexArray(vao); gl.deleteProgram(p);
+        return null;
+      }
       const tex = bitmaps.map((bm) => {
         const t = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, t);
@@ -302,9 +323,9 @@ void main() {
       const black = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, black);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
-      return { M, p, U, vao, tex, black };
+      return { M, p, U, vao, vb, ib, tex, black };
     }
-    appleGL(M).then((a) => { if (alive) { apple = a; dirty = true; } }).catch((e) => console.warn("duo3d:", e));
+    appleGL(M).then((a) => { if (alive && a) { apple = a; markDirty(); } }).catch((e) => console.warn("duo3d:", e));
     // the model drawn: the opaque groups, the screens a little nearer, then the see-through ones blended
     function drawApple(a) {
       const { M, U } = a;
@@ -371,7 +392,7 @@ void main() {
       }
       gl.generateMipmap(gl.TEXTURE_2D);
       s.w = w; s.h = h;
-      dirty = true;
+      markDirty();
       opts.onFrame && opts.onFrame(w, h, s.name);
     }
 
@@ -386,6 +407,7 @@ void main() {
     }
     const keyFrame = (s) => opts.send({ t: "key-frame", s: s.name });
     async function onH264(s, key, w, h, t, data) {
+      if (!("VideoDecoder" in window && window.isSecureContext)) { opts.onNoH264 && opts.onNoH264(); return; }
       if (s.needKey && !key) return;
       if (key) {
         const c = codecOf(data);
@@ -396,10 +418,12 @@ void main() {
               error: () => { s.needKey = true; s.decCodec = ""; s.dec = null; keyFrame(s); },
             });
           }
+          const dec = s.dec;
           const cfg = { codec: c, optimizeForLatency: true, codedWidth: w, codedHeight: h };
           const sup = await VideoDecoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
+          if (!alive || s.dec !== dec || dec.state === "closed") return;
           if (!sup.supported) { opts.onNoH264 && opts.onNoH264(); return; }
-          s.dec.configure(cfg);
+          dec.configure(cfg);
           s.decCodec = c;
         }
         s.needKey = false;
@@ -424,7 +448,14 @@ void main() {
     }
 
     // ---- state
-    let alive = true, dirty = true, raf = 0;
+    let alive = true, dirty = true, anim = true, sleeping = false, raf = 0;
+    function schedule() {
+      if (alive && !raf) raf = requestAnimationFrame(frame);
+    }
+    function markDirty() {
+      dirty = true;
+      schedule();
+    }
     // reported: the device's orientation (simhid's); orient: the one the phone is placed in (a pose's from here at
     // once; face up / down keep the last); placeOff: how far the drawn placement still is from it (eases to nothing)
     let hinge = 180, reported = "", orient = "", commanded = null, commandedOrient = null, placeOff = [0, 0];
@@ -439,10 +470,10 @@ void main() {
     function state(m) {
       if (m.hinge != null) hinge = Number(m.hinge);
       if (m.orientation) reported = m.orientation;
-      dirty = true;
+      markDirty();
     }
     // the angle the page's hinge panel sent (the hinge file only changes at a move's start and end)
-    function command(deg) { commanded = [Number(deg), performance.now() / 1000]; dirty = true; }
+    function command(deg) { commanded = [Number(deg), performance.now() / 1000]; markDirty(); }
     // a pose chosen on the page: drawn moving there at once, its orientation too, and the view settles on the
     // pose's default (a turn or zoom by hand is dropped)
     function pose(deg, o) {
@@ -453,16 +484,18 @@ void main() {
     }
 
     function resize(w, h) {
+      if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return;
       w = Math.max(50, Math.floor(w)); h = Math.max(50, Math.floor(h));
-      if (w === cssW && h === cssH && canvas.width) return;
-      cssW = w; cssH = h;
-      canvas.style.width = w + "px"; canvas.style.height = h + "px";
-      el.style.width = w + "px"; el.style.height = h + "px";
       // device pixels, at most ~4.5 million (60 fps on a laptop's GPU with 4x MSAA)
       let dpr = window.devicePixelRatio || 1;
       dpr = Math.min(dpr, Math.sqrt(4.5e6 / (w * h)));
-      canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
-      dirty = true;
+      const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+      if (w === cssW && h === cssH && canvas.width === pw && canvas.height === ph) return;
+      cssW = w; cssH = h;
+      canvas.style.width = w + "px"; canvas.style.height = h + "px";
+      el.style.width = w + "px"; el.style.height = h + "px";
+      canvas.width = pw; canvas.height = ph;
+      markDirty();
     }
 
     // moves the drawn hinge and the camera on; true while either still moves
@@ -589,14 +622,22 @@ void main() {
       raf = 0;
       if (!alive) return;
       const now = performance.now() / 1000;
+      if (sleeping) {
+        sleeping = false;
+        if (!isNaN(lastT)) lastT = now;
+        if (!isNaN(fitT)) fitT = now;
+      }
       if (dirty || anim) {
         dirty = false;
         anim = render(now);
-      } else { lastT = now; fitT = now; }
-      raf = requestAnimationFrame(frame);
+      }
+      if (dirty || anim) {
+        schedule();
+      } else {
+        sleeping = true;
+      }
     }
-    let anim = true;
-    raf = requestAnimationFrame(frame);
+    schedule();
 
     // ---- pointer to screen (DuoMap)
     function ray(px, py) {
@@ -632,13 +673,13 @@ void main() {
     const pts = new Map(); // pointerId -> [px, py]
     let g = null; // the gesture: {kind: "view" | "touch" | "touch2" | "wait", ...}
     let lastRight = 0, twoTaps = [];
-    function turn(dx, dy) { orbit = [orbit[0] - dx * 0.008, orbit[1] + dy * 0.008]; dirty = true; }
-    function zoomBy(k) { zoom = zoomShown = Math.max(0.4, Math.min(5, zoom * k)); dirty = true; }
+    function turn(dx, dy) { orbit = [orbit[0] - dx * 0.008, orbit[1] + dy * 0.008]; markDirty(); }
+    function zoomBy(k) { zoom = zoomShown = Math.max(0.4, Math.min(5, zoom * k)); markDirty(); }
     // back to the pose's default view: the turn is handed to the camera, which eases from where it is drawn to the
     // default view, and the zoom eases back (no jump)
     function resetView() {
       if (cam) cam = [wrap(cam[0] + orbit[0]), Math.max(-1.5, Math.min(1.5, cam[1] + orbit[1]))];
-      orbit = [0, 0]; zoom = 1; dirty = true;
+      orbit = [0, 0]; zoom = 1; markDirty();
       // aimed for the angle just sent from here (a pose moving there), else where the hinge is drawn
       const recent = commanded && performance.now() / 1000 - commanded[1] < 3;
       if (recent) viewDeg = commanded[0]; else if (!isNaN(shown)) viewDeg = shown;
@@ -784,18 +825,36 @@ void main() {
 
     function close() {
       alive = false;
-      if (raf) cancelAnimationFrame(raf);
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (g && g.timer) { clearTimeout(g.timer); }
+      g = null;
+      if (wheel && wheel.timer) { clearTimeout(wheel.timer); }
+      wheel = null;
       reset();
+      try {
+        for (const s of Object.values(scr)) if (s.tex) gl.deleteTexture(s.tex);
+        if (apple) {
+          apple.tex.forEach((t) => gl.deleteTexture(t));
+          gl.deleteTexture(apple.black);
+          gl.deleteBuffer(apple.vb);
+          gl.deleteBuffer(apple.ib);
+          gl.deleteVertexArray(apple.vao);
+          gl.deleteProgram(apple.p);
+          apple = null;
+        }
+        const lose = gl.getExtension("WEBGL_lose_context");
+        if (lose) lose.loseContext();
+      } catch {}
       el.remove();
     }
     // for scripted checks: the drawn hinge and where a screen point is on the page
-    const debug = { get shown() { return shown; }, get proj() { return proj; }, get orbit() { return orbit; }, get zoom() { return zoom; }, get orient() { return orient; }, hit,
+    const debug = { get shown() { return shown; }, get proj() { return proj; }, get orbit() { return orbit; }, get zoom() { return zoom; }, get orient() { return orient; }, get rafActive() { return raf !== 0; }, hit,
       // n frames drawn back to back, GPU included: ms per frame (the hinge swept so the model is posed each time)
       bench(n = 60, sweep = true) {
         const t0 = performance.now(), keep = hinge;
         for (let i = 0; i < n; i++) { if (sweep) { shown = 30 + (i * 2.5) % 140; } render(performance.now() / 1000); }
         gl.finish();
-        hinge = keep; dirty = true;
+        hinge = keep; markDirty();
         return (performance.now() - t0) / n;
       }, project(s, x, y) {
       // the page point of picture point (x, y) on screen s ("inner" | "outer"), by search along the ray map

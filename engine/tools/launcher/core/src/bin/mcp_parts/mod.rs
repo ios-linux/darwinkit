@@ -56,6 +56,60 @@ mod mcp_targets;
 mod mcp_capture;
 #[path = "hold.rs"]
 mod mcp_hold;
+#[path = "profiles.rs"]
+mod mcp_profiles;
+#[path = "resources.rs"]
+mod mcp_resources;
+
+/// Decodes a PNG buffer into RGB pixels and encodes a JPEG at `quality` (`1..=100`) using the
+/// workspace's existing `png` and `jpeg-encoder` crates.
+pub(crate) fn encode_png_to_jpeg(png_bytes: &[u8], quality: u8) -> anyhow::Result<Vec<u8>> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut dec = decoder
+        .read_info()
+        .map_err(|e| anyhow::anyhow!("decoding PNG for JPEG conversion: {e}"))?;
+    let buf_size = dec
+        .output_buffer_size()
+        .ok_or_else(|| anyhow::anyhow!("PNG output buffer size overflow"))?;
+    let mut buf = vec![0u8; buf_size];
+    let info = dec
+        .next_frame(&mut buf)
+        .map_err(|e| anyhow::anyhow!("reading PNG frame: {e}"))?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    anyhow::ensure!(w > 0 && h > 0 && w <= u16::MAX as usize && h <= u16::MAX as usize, "invalid image dimensions {w}x{h}");
+    let raw = &buf[..info.buffer_size()];
+    let rgb: std::borrow::Cow<'_, [u8]> = match info.color_type {
+        png::ColorType::Rgb => std::borrow::Cow::Borrowed(raw),
+        png::ColorType::Rgba => {
+            let mut out = Vec::with_capacity(w * h * 3);
+            for px in raw.chunks_exact(4) {
+                out.extend_from_slice(&px[..3]);
+            }
+            std::borrow::Cow::Owned(out)
+        }
+        png::ColorType::Grayscale => {
+            let mut out = Vec::with_capacity(w * h * 3);
+            for &g in raw {
+                out.extend_from_slice(&[g, g, g]);
+            }
+            std::borrow::Cow::Owned(out)
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut out = Vec::with_capacity(w * h * 3);
+            for px in raw.chunks_exact(2) {
+                out.extend_from_slice(&[px[0], px[0], px[0]]);
+            }
+            std::borrow::Cow::Owned(out)
+        }
+        other => anyhow::bail!("unsupported PNG color type {other:?} for JPEG conversion"),
+    };
+    let mut jpeg = Vec::with_capacity((w * h / 4).max(1024));
+    let enc = jpeg_encoder::Encoder::new(&mut jpeg, quality.clamp(1, 100));
+    enc.encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| anyhow::anyhow!("encoding JPEG: {e}"))?;
+    Ok(jpeg)
+}
 
 fn tools() -> Value {
     let phone = json!({"type": "string", "description": "the device: its name (as in the hub, e.g. \"QA\"), folder (device-a64-qa) or path. Default: the only running device, else the configured one"});
@@ -129,13 +183,13 @@ fn tools() -> Value {
         {"name": "pinch", "description": "A two-finger pinch (zoom a map, photo or web page): fingers on a line through the center (target as tap, or x and y in points; default the screen's middle), half their distance going from radius (default 60) to to_radius (larger zooms in, smaller zooms out; default radius*2.5) over ms (default 500). rotate: degrees the fingers turn (clockwise; a two-finger rotation, e.g. a map's heading; with to_radius = radius it only turns). iPhone and iPad.",
          "inputSchema": {"type": "object", "properties": {"phone": phone, "target": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}, "radius": {"type": "number"}, "to_radius": {"type": "number"}, "rotate": {"type": "number"}, "ms": {"type": "integer"}, "after": after}}},
         {"name": "wait_for", "description": "Wait until an element (target as tap: text matched exactly, then by prefix, then as a part of the label; @ref, id:...) is on screen, or with gone=true until it is not; timeout seconds (default 20). Wakes on every new frame (no fixed polling). Answers with the screen.",
-         "inputSchema": {"type": "object", "properties": {"phone": phone, "target": {"type": "string"}, "gone": {"type": "boolean"}, "timeout": {"type": "number"}}, "required": ["target"]}},
+         "inputSchema": {"type": "object", "properties": {"phone": phone, "target": {"type": "string"}, "gone": {"type": "boolean"}, "timeout": {"type": "number"}}}},
         {"name": "press", "description": "Press a hardware button (home, lock, side, volup, voldown, siri, action, ...; as sim_button) and answer with the screen after it.",
          "inputSchema": {"type": "object", "properties": {"phone": phone, "button": {"type": "string"}, "ms": {"type": "integer"}, "after": after}, "required": ["button"]}},
         {"name": "sim_keyboard", "description": "Apple Simulator's I/O > Keyboard. software: on / off / toggle the on-screen keyboard while a hardware keyboard is connected (Toggle Software Keyboard, Cmd-K; it shows while a text field is focused). hardware: connect / disconnect / toggle the simulated hardware keyboard (Connect Hardware Keyboard, Shift-Cmd-K; disconnected, the software keyboard shows on every focus as on a device; kept across boots, also for a device that is off). status: both states. Typing (type, key) works either way; snapshot lists the keyboard's keys (role key) while it is up. Answers with the screen.",
          "inputSchema": {"type": "object", "properties": {"phone": phone, "keyboard": {"type": "string", "enum": ["software", "hardware", "status"]}, "action": {"type": "string", "enum": ["on", "off", "toggle", "connect", "disconnect"]}, "after": after}, "required": ["keyboard"]}},
-        {"name": "screenshot", "description": "The screen as an image (PNG), upright. Default scale: one pixel per point, so positions match the snapshot's coordinates; scale=1 for full device pixels, 2 for half, etc. (a divisor). marks=true: every element of a fresh snapshot outlined with its @ref beside it (marks=actionable: only controls, links, fields, icons and [ocr] text), the snapshot's text alongside, for working from the image; ocr=true marks the whole screen's text read from pixels too. target=@e3 (or id:..., or text): only that element, cropped with a margin. path: also write the PNG to a file.",
-         "inputSchema": {"type": "object", "properties": {"phone": phone, "scale": {"type": "integer"}, "marks": {"type": ["boolean", "string"], "description": "true | actionable"}, "target": {"type": "string"}, "ocr": {"type": "boolean"}, "path": {"type": "string", "description": "also save the PNG to this file on this machine (the answer names it)"}}}},
+        {"name": "screenshot", "description": "The screen as an image (PNG or JPEG), upright. Default scale: one pixel per point, so positions match the snapshot's coordinates; scale=1 for full device pixels, 2 for half, etc. (a divisor). format: \"png\" (default) or \"jpeg\" (smaller token payload); quality: JPEG quality 1..=100 (default 75). marks=true: every element of a fresh snapshot outlined with its @ref beside it (marks=actionable: only controls, links, fields, icons and [ocr] text), the snapshot's text alongside, for working from the image; ocr=true marks the whole screen's text read from pixels too. target=@e3 (or id:..., or text): only that element, cropped with a margin. path: also write the image to a file.",
+         "inputSchema": {"type": "object", "properties": {"phone": phone, "scale": {"type": "integer"}, "format": {"type": "string", "enum": ["png", "jpeg"]}, "quality": {"type": "integer", "minimum": 1, "maximum": 100}, "marks": {"type": ["boolean", "string"], "description": "true | actionable"}, "target": {"type": "string"}, "ocr": {"type": "boolean"}, "path": {"type": "string", "description": "also save the image to this file on this machine (the answer names it)"}}}},
         {"name": "open_url", "description": "Open a URL (web page in Safari, deep link, prefs:/settings link) as simctl openurl, and answer with the screen.",
          "inputSchema": {"type": "object", "properties": {"phone": phone, "url": {"type": "string"}, "after": after}, "required": ["url"]}},
         {"name": "app_terminate", "description": "Stop a running app by bundle id (simctl terminate) and answer with the screen.",
@@ -236,21 +290,21 @@ fn phone_of(a: &Value, cfg: &aot::Config) -> anyhow::Result<instance::Instance> 
 }
 
 /// What a tool answers: JSON (shown as text too), text for an agent to read (with optional structured content), or an
-/// image
+/// image (`(base64, caption, mime_type)`)
 enum Answer {
     Json(Value),
     Text(String, Option<Value>),
-    Image(String, String),
+    Image(String, String, &'static str),
     /// MCP content parts as they are (batch)
     Parts(Vec<Value>),
 }
 
 /// An answer as MCP content parts (batch's steps)
-fn parts_of(a: Answer) -> Vec<Value> {
+fn parts_of(a: Answer, compact: bool) -> Vec<Value> {
     match a {
-        Answer::Json(v) => vec![json!({"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()})],
+        Answer::Json(v) => vec![json!({"type": "text", "text": mcp_profiles::format_json(&v, compact)})],
         Answer::Text(t, _) => vec![json!({"type": "text", "text": t})],
-        Answer::Image(b64, caption) => vec![json!({"type": "image", "data": b64, "mimeType": "image/png"}), json!({"type": "text", "text": caption})],
+        Answer::Image(b64, caption, mime) => vec![json!({"type": "image", "data": b64, "mimeType": mime}), json!({"type": "text", "text": caption})],
         Answer::Parts(p) => p,
     }
 }
@@ -278,14 +332,17 @@ fn launch_env(v: &Value) -> anyhow::Result<Vec<(String, String)>> {
         .collect()
 }
 
-fn call(name: &str, a: &Value) -> anyhow::Result<Answer> {
+fn call(name: &str, a: &Value, compact: bool) -> anyhow::Result<Answer> {
     // tests/mcp/panic.sh: a tool that panics, to prove the server survives one (only with this variable set)
     if name == "__test_panic" && std::env::var_os("X86SIM_MCP_TEST_PANIC").is_some() {
         panic!("test panic");
     }
+    // Windows host path proxy (C:\..., \\?\..., \\wsl$\...) preserving SEC-9 traversal/ADS/SMB checks
+    let mut proxied = a.clone();
+    x86sim_core::mcp_path::proxy_tool_args(name, &mut proxied)?;
     // role=icon target=Siri: the target icon:Siri
-    let folded = mcp_targets::apply_role(a)?;
-    let a = folded.as_ref().unwrap_or(a);
+    let folded = mcp_targets::apply_role(&proxied)?;
+    let a = folded.as_ref().unwrap_or(&proxied);
     // a device this session holds: its use renews the lease and takes it back when parked (mcp_hold)
     if mcp_hold::holds_any() && !matches!(name, "phone_take" | "phone_release" | "phone_park" | "sim_start" | "sim_stop" | "sim_delete") && has_phone(name) {
         let cfg = aot::Paths::new(&aot::Paths::default_jc()).load_config();
@@ -301,7 +358,7 @@ fn call(name: &str, a: &Value) -> anyhow::Result<Answer> {
             anyhow::bail!("{name}: {off}");
         }
     }
-    let r = call_json(name, a);
+    let r = call_json(name, a, compact);
     note_use(name, a);
     r
 }
@@ -329,7 +386,7 @@ fn note_use(name: &str, a: &Value) {
 
 const NEEDS_RUNNING: &[&str] = &["app_launch", "app_list", "app_state", "app_terminate", "app_install", "app_uninstall", "open_url"];
 
-fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
+fn call_json(name: &str, a: &Value, compact: bool) -> anyhow::Result<Answer> {
     if name.starts_with("dev_") {
         return x86sim_core::dev::mcp_call(name, a).map(Answer::Json);
     }
@@ -386,7 +443,7 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
         return r.map(Answer::Json);
     }
     if name == "batch" {
-        return mcp_actions::batch(a, &|n, args| call(n, args).map(parts_of), &phone).map(Answer::Parts);
+        return mcp_actions::batch(a, &|n, args| call(n, args, compact).map(|ans| parts_of(ans, compact)), &phone).map(Answer::Parts);
     }
     if let Some(r) = mcp_actions::call(name, a, &phone) {
         return r.map(|t| Answer::Text(t, None));
@@ -669,8 +726,10 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
             return Ok(ax_answer(o));
         }
         "wait_for" => {
-            let t = std::time::Duration::from_secs_f64(a["timeout"].as_f64().unwrap_or(20.0).clamp(0.1, 600.0));
-            return Ok(ax_answer(ax::wait_for(&inst, a["target"].as_str().unwrap_or(""), a["gone"].as_bool().unwrap_or(false), t)?));
+            let t = mcp_actions::bounded_wait_timeout(a["timeout"].as_f64())?;
+            let target = a["target"].as_str().unwrap_or("");
+            anyhow::ensure!(!target.is_empty(), "wait_for requires target, any_of, or network_idle_ms");
+            return Ok(ax_answer(ax::wait_for(&inst, target, a["gone"].as_bool().unwrap_or(false), t)?));
         }
         "sim_keyboard" => return Ok(ax_answer(ax::keyboard(&inst, a["keyboard"].as_str().unwrap_or("status"), a["action"].as_str().unwrap_or("toggle"), after)?)),
         "press" => return Ok(ax_answer(ax::press(&inst, a["button"].as_str().unwrap_or("home"), a["ms"].as_u64().unwrap_or(100), after)?)),
@@ -678,6 +737,9 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
         "app_terminate" => return Ok(ax_answer(ax::terminate(&inst, a["bundle_id"].as_str().unwrap_or(""), after)?)),
         "screenshot" => {
             let div = a["scale"].as_u64().map(|s| s as u32).unwrap_or(inst.scale.round().max(1.0) as u32);
+            let fmt = a["format"].as_str().unwrap_or("png");
+            anyhow::ensure!(matches!(fmt, "png" | "jpeg"), "screenshot format must be \"png\" or \"jpeg\" (got {fmt:?})");
+            let quality = a["quality"].as_u64().unwrap_or(75).clamp(1, 100) as u8;
             // a stable frame: what an action or setting just changed, not the frame before it
             ax::settle(&inst, std::time::Duration::from_millis(150), std::time::Duration::from_millis(1500));
             let marks = match &a["marks"] {
@@ -685,15 +747,22 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
                 Value::String(s) => x86sim_core::marks::Marks::parse(s),
                 _ => None,
             };
-            // path: the PNG also goes to a file (a test driver keeps it without decoding the answer)
+            // path: the image also goes to a file (a test driver keeps it without decoding the answer)
             let save = |png: &[u8], caption: String| -> anyhow::Result<Answer> {
-                let Some(p) = a["path"].as_str().filter(|p| !p.is_empty()) else { return Ok(Answer::Image(ax::base64(png), caption)) };
+                let (encoded, mime) = if fmt == "jpeg" {
+                    (encode_png_to_jpeg(png, quality)?, "image/jpeg")
+                } else {
+                    (png.to_vec(), "image/png")
+                };
+                let Some(p) = a["path"].as_str().filter(|p| !p.is_empty()) else {
+                    return Ok(Answer::Image(ax::base64(&encoded), caption, mime));
+                };
                 let p = std::path::absolute(p)?;
                 if let Some(d) = p.parent() {
                     std::fs::create_dir_all(d)?;
                 }
-                std::fs::write(&p, png).map_err(|e| anyhow::anyhow!("screenshot: writing {}: {e}", p.display()))?;
-                Ok(Answer::Image(ax::base64(png), format!("{caption}\nsaved to {}", p.display())))
+                std::fs::write(&p, &encoded).map_err(|e| anyhow::anyhow!("screenshot: writing {}: {e}", p.display()))?;
+                Ok(Answer::Image(ax::base64(&encoded), format!("{caption}\nsaved to {}", p.display()), mime))
             };
             if let Some(t) = a["target"].as_str().filter(|t| !t.is_empty()) {
                 let (png, w, h, e) = x86sim_core::marks::element_shot(&inst, t, div)?;
@@ -758,13 +827,13 @@ fn annotate(tools: &mut Value) {
 }
 
 /// One tools/call's result (an error is a result with isError, as MCP wants)
-fn call_result(name: &str, args: &Value) -> Value {
+fn call_result(name: &str, args: &Value, compact: bool) -> Value {
     if let Some(e) = unknown_args(name, args) {
         return json!({"content": [{"type": "text", "text": e}], "isError": true});
     }
     // a panic in a tool (a bug, a malformed input that slipped through) is that call's error: the server goes on, with
     // the pool leases its process holds
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(name, args))).unwrap_or_else(|p| {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(name, args, compact))).unwrap_or_else(|p| {
         let m = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
         tracing::error!("{name}: panic: {m}");
         Err(anyhow::anyhow!("{name}: internal error (panic: {m})"))
@@ -779,11 +848,11 @@ fn call_result(name: &str, args: &Value) -> Value {
     let mut out = match r {
         Ok(Answer::Json(v)) => {
             let v = versioned(v);
-            json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}], "structuredContent": v})
+            json!({"content": [{"type": "text", "text": mcp_profiles::format_json(&v, compact)}], "structuredContent": v})
         }
         Ok(Answer::Text(t, None)) => json!({"content": [{"type": "text", "text": t}]}),
         Ok(Answer::Text(t, Some(v))) => json!({"content": [{"type": "text", "text": t}], "structuredContent": versioned(v)}),
-        Ok(Answer::Image(b64, caption)) => json!({"content": [{"type": "image", "data": b64, "mimeType": "image/png"}, {"type": "text", "text": caption}]}),
+        Ok(Answer::Image(b64, caption, mime)) => json!({"content": [{"type": "image", "data": b64, "mimeType": mime}, {"type": "text", "text": caption}]}),
         Ok(Answer::Parts(p)) => json!({"content": p}),
         Err(e) => {
             // an error on a phone whose SpringBoard is stuck: say so, and how to restart it
@@ -873,14 +942,16 @@ pub fn main() -> std::process::ExitCode {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
+    let cli_opts = mcp_profiles::parse_cli_opts(std::env::args().skip(2));
+    let compact = cli_opts.compact;
     let out: Out = Arc::new(Mutex::new(std::io::stdout()));
     let inflight: InflightMap = Default::default();
     let turns: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>> = Default::default();
-    let mut tools = all_tools().clone();
-    annotate(&mut tools);
+    let mut full_tools = all_tools().clone();
+    annotate(&mut full_tools);
     let with_phone: std::collections::HashSet<String> =
-        tools.as_array().into_iter().flatten().filter(|t| t["inputSchema"]["properties"].get("phone").is_some()).filter_map(|t| t["name"].as_str().map(String::from)).collect();
-    let tools = Arc::new(tools);
+        full_tools.as_array().into_iter().flatten().filter(|t| t["inputSchema"]["properties"].get("phone").is_some()).filter_map(|t| t["name"].as_str().map(String::from)).collect();
+    let listed_tools = Arc::new(mcp_profiles::filter_tools(&full_tools, &cli_opts.tools_spec));
     let with_phone = Arc::new(with_phone);
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
@@ -891,12 +962,18 @@ pub fn main() -> std::process::ExitCode {
         let result: Result<Value, (i64, String)> = match method {
             "initialize" => Ok(json!({
                 "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {}, "resources": {"subscribe": false, "listChanged": false}},
                 "serverInfo": {"name": "x86sim", "version": x86sim_core::setup::version()},
                 "instructions": INSTRUCTIONS
             })),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": *tools})),
+            "tools/list" => Ok(json!({"tools": *listed_tools})),
+            "resources/list" => Ok(json!({"resources": mcp_resources::list_resources()})),
+            "resources/templates/list" => Ok(json!({"resourceTemplates": mcp_resources::resource_templates()})),
+            "resources/read" => {
+                let uri = req["params"]["uri"].as_str().unwrap_or("");
+                mcp_resources::read_resource(uri, compact)
+            }
             "notifications/cancelled" => {
                 if let Some(f) = inflight.lock().unwrap_or_else(|e| e.into_inner()).get(&req["params"]["requestId"].to_string()) {
                     f.store(true, Ordering::Release);
@@ -943,7 +1020,7 @@ pub fn main() -> std::process::ExitCode {
                         if flag.load(Ordering::Acquire) {
                             json!({"content": [{"type": "text", "text": "cancelled"}], "isError": true})
                         } else {
-                            call_result(&name, &args)
+                            call_result(&name, &args, compact)
                         }
                     });
                     let phone = args["phone"].as_str().or(args["device"].as_str()).unwrap_or("");
@@ -1090,5 +1167,188 @@ mod tests {
         assert!(unwind.is_err());
         assert!(done2.load(Ordering::Acquire));
         assert!(inflight.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tools_list_core_profile_is_under_16kb_and_composable() {
+        let mut full = all_tools().clone();
+        annotate(&mut full);
+        let full_json = serde_json::to_string(&json!({"tools": full})).unwrap();
+        let core = mcp_profiles::filter_tools(&full, "core");
+        let tools_list_core_json = serde_json::to_string(&json!({"tools": core})).unwrap();
+        assert!(
+            tools_list_core_json.len() <= mcp_profiles::CORE_TOOLS_LIST_MAX_BYTES,
+            "core tools/list JSON ({} bytes) exceeded 16 KB gate (16384 bytes)",
+            tools_list_core_json.len()
+        );
+        assert!(
+            tools_list_core_json.len() * 5 < full_json.len(),
+            "expected >= 80% token reduction: core={}B vs full={}B",
+            tools_list_core_json.len(),
+            full_json.len()
+        );
+        let core_names: Vec<&str> = core
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        for required in ["phones_list", "snapshot", "screenshot", "tap", "wait_for", "ax_audit", "xctest_run"] {
+            assert!(core_names.contains(&required), "core profile missing {required}");
+        }
+
+        // Comma-separated groups compose cleanly
+        let combo = mcp_profiles::filter_tools(&full, "core,net,debug");
+        let combo_names: Vec<&str> = combo
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(combo_names.contains(&"net_log"));
+        assert!(combo_names.contains(&"debug_start"));
+
+        // CLI option parser
+        let parsed = mcp_profiles::parse_cli_opts(["--tools", "core,net", "--compact"]);
+        assert_eq!(parsed.tools_spec, "core,net");
+        assert!(parsed.compact);
+
+        // Compact JSON output mode is valid and strictly smaller than pretty JSON
+        let sample = json!({"phone": "QA", "running": true, "items": [1, 2, 3]});
+        let compact_s = mcp_profiles::format_json(&sample, true);
+        let pretty_s = mcp_profiles::format_json(&sample, false);
+        assert!(compact_s.len() < pretty_s.len());
+        assert_eq!(serde_json::from_str::<Value>(&compact_s).unwrap(), sample);
+    }
+
+    #[test]
+    fn screenshot_jpeg_encoding_and_unknown_args_validation() {
+        // Synthesize a 16x16 RGB PNG in memory and transcode to JPEG quality 75
+        let mut png_buf = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_buf, 16, 16);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            let pixels = vec![0x64u8; 16 * 16 * 3];
+            w.write_image_data(&pixels).unwrap();
+        }
+        let jpg = encode_png_to_jpeg(&png_buf, 75).unwrap();
+        assert!(jpg.len() >= 4 && jpg[0] == 0xff && jpg[1] == 0xd8, "valid JPEG SOI header expected");
+        assert_eq!(&jpg[jpg.len() - 2..], &[0xff, 0xd9], "valid JPEG EOI trailer expected");
+
+        // Indexed palette PNG also expands cleanly via Transformations::EXPAND | STRIP_16
+        let mut pal_png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut pal_png, 8, 8);
+            enc.set_color(png::ColorType::Indexed);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.set_palette(vec![255, 0, 0, 0, 255, 0]);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&vec![0u8; 8 * 8]).unwrap();
+        }
+        let pal_jpg = encode_png_to_jpeg(&pal_png, 75).unwrap();
+        assert!(pal_jpg.len() >= 4 && pal_jpg[0] == 0xff && pal_jpg[1] == 0xd8);
+
+        // Schema validation accepts new format/quality, compound wait_for, and ax_audit matrix flags
+        assert!(unknown_args("screenshot", &json!({"format": "jpeg", "quality": 75})).is_none());
+        assert!(unknown_args(
+            "wait_for",
+            &json!({"any_of": [{"target": "Done"}, {"target": "Error"}], "network_idle_ms": 500, "no_crash": true, "timeout": 10.0})
+        )
+        .is_none());
+        assert!(unknown_args(
+            "ax_audit",
+            &json!({"rtl": true, "dark_mode": true, "ui_diff": true, "dynamic_type": false})
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn mcp_resources_uri_parsing_templates_and_compound_wait_logic() {
+        let templates = mcp_resources::resource_templates();
+        let arr = templates.as_array().unwrap();
+        assert_eq!(arr.len(), 4);
+        assert_eq!(
+            mcp_resources::parse_resource_uri("darwinkit://device/iPhone%2016/ax").unwrap(),
+            ("iPhone 16".into(), mcp_resources::ResourceKind::Ax)
+        );
+        assert_eq!(
+            mcp_resources::parse_resource_uri("darwinkit://device/qa/logs").unwrap(),
+            ("qa".into(), mcp_resources::ResourceKind::Logs)
+        );
+        assert_eq!(
+            mcp_resources::parse_resource_uri("darwinkit://device/qa/screenshot").unwrap(),
+            ("qa".into(), mcp_resources::ResourceKind::Screenshot { png: false })
+        );
+        assert_eq!(
+            mcp_resources::parse_resource_uri("darwinkit://device/qa/screenshot?format=png").unwrap(),
+            ("qa".into(), mcp_resources::ResourceKind::Screenshot { png: true })
+        );
+        assert_eq!(
+            mcp_resources::parse_resource_uri("darwinkit://device/qa/metrics").unwrap(),
+            ("qa".into(), mcp_resources::ResourceKind::Metrics)
+        );
+        for bad in [
+            "file:///etc/passwd",
+            "darwinkit://device/../etc/ax",
+            "darwinkit://device/foo%2fbar/ax",
+            "darwinkit://device/qa/unknown",
+        ] {
+            assert!(mcp_resources::parse_resource_uri(bad).is_err(), "expected error for {bad}");
+        }
+
+        // Compound wait_for evaluation (any_of, network_idle_ms strict validation, bounded timeout)
+        assert!(mcp_actions::bounded_wait_timeout(Some(f64::NAN)).is_err());
+        assert!(mcp_actions::bounded_wait_timeout(Some(-1.0)).is_err());
+        assert_eq!(mcp_actions::bounded_wait_timeout(Some(9999.0)).unwrap().as_secs(), 600);
+        assert_eq!(mcp_actions::parse_network_idle_ms(&Value::Null).unwrap(), None);
+        assert_eq!(mcp_actions::parse_network_idle_ms(&json!(500)).unwrap(), Some(500));
+        assert!(mcp_actions::parse_network_idle_ms(&json!(-5)).is_err());
+        assert!(mcp_actions::parse_network_idle_ms(&json!(12.5)).is_err());
+        assert!(mcp_actions::parse_network_idle_ms(&json!("500")).is_err());
+
+        let snap = ax::Snapshot {
+            screen: (390.0, 844.0),
+            elements: vec![ax::El {
+                r: "e1".into(),
+                role: "button".into(),
+                label: Some("Welcome Home".into()),
+                frame: [10.0, 100.0, 120.0, 44.0],
+                enabled: true,
+                app: "com.example.App".into(),
+                layer: "app".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let hit = mcp_actions::eval_any_of(
+            &snap,
+            &[json!({"target": "Login Failed"}), json!({"target": "Welcome Home"})],
+        );
+        assert_eq!(hit.map(|(i, _)| i), Some(1));
+
+        let req_pending = x86sim_core::net::Entry {
+            id: "1.1".into(),
+            kind: "request",
+            app: "com.example.App".into(),
+            pid: 1,
+            ts: 100.0,
+            method: "GET".into(),
+            url: "https://api.example.com".into(),
+            status: None,
+            duration_ms: None,
+            size: None,
+            error: None,
+            mock: None,
+            pending: true,
+            raw: Value::Null,
+        };
+        assert!(!mcp_actions::is_network_idle(&[req_pending.clone()], Some("com.example.App"), 105.0, 500));
+        let mut req_done = req_pending;
+        req_done.pending = false;
+        req_done.duration_ms = Some(200.0);
+        assert!(!mcp_actions::is_network_idle(&[req_done.clone()], Some("com.example.App"), 100.3, 500));
+        assert!(mcp_actions::is_network_idle(&[req_done], Some("com.example.App"), 101.0, 500));
     }
 }

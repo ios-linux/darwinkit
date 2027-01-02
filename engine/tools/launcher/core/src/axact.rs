@@ -1130,7 +1130,7 @@ fn nearest<'a>(snap: &'a Snapshot, text: &str, n: usize) -> Vec<&'a El> {
 }
 
 /// Checks the screen once: pass, and one line saying what was seen
-fn expect_once(snap: &Snapshot, target: &str, x: &Expect) -> (bool, String) {
+pub fn expect_once(snap: &Snapshot, target: &str, x: &Expect) -> (bool, String) {
     let m = expect_matches(snap, target, x);
     let meets: Vec<&El> = m.iter().filter(|e| x.miss(e).is_none()).collect();
     let line = |e: &El| e.line(snap.screen);

@@ -2,6 +2,7 @@
 //! commands run most of them in-process), one module each, and what they share
 pub mod applesim;
 pub mod boot;
+pub mod chaos;
 pub mod debug;
 pub mod device;
 pub mod devctl;
@@ -34,13 +35,14 @@ pub mod xip;
 use std::io::Write;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-const TOOLS: &str = "boot, debug, simctl, simdevice, devctl, simtouch, fbring, fb2png, framecheck, fpsmeter, limits, saved, pairs, simenv, simhw, jetsam, simaudio, mdnsresponder, mdnsbroker, fmrelay, prefetch, placeapp, mkplacement, mksimdevice, device, applesim, runtime, test, xcresult, xcrt, xip";
+const TOOLS: &str = "boot, chaos, debug, simctl, simdevice, devctl, simtouch, fbring, fb2png, framecheck, fpsmeter, limits, saved, pairs, simenv, simhw, jetsam, simaudio, mdnsresponder, mdnsbroker, fmrelay, prefetch, placeapp, mkplacement, mksimdevice, device, applesim, runtime, test, xcresult, xcrt, xip";
 
 pub fn main(mut a: Vec<String>) -> std::process::ExitCode {
     let tool = if a.is_empty() { String::new() } else { a.remove(0) };
     x86sim_core::log::init(&tool);
     let r = match tool.as_str() {
         "boot" => boot::main(a),
+        "chaos" => chaos::main(a),
         "debug" => debug::main(a),
         "simctl" => simctl::main(a),
         "simdevice" => simdevice::main(a),

@@ -11,6 +11,7 @@
 //! - `shard`: one run spread over several devices (x86Sim's own); `xcrt`: Apple's xcresulttool run in a device
 pub mod actionlog;
 pub mod args;
+pub mod bisect;
 pub mod bundle;
 pub mod config;
 pub mod coverage;

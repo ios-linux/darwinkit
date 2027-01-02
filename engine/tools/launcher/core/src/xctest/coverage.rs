@@ -122,6 +122,151 @@ fn objects(bins: &[String]) -> Vec<String> {
     bins.iter().enumerate().flat_map(|(k, b)| if k == 0 { vec![b.clone()] } else { vec!["-object".into(), b.clone()] }).collect()
 }
 
+/// Computes per-line execution counts (`DA:<line>,<count>`) directly from `llvm-cov export -format=text`
+/// file `segments` (`[line, col, count, has_count, is_region_entry, is_gap_region?]`), implementing
+/// LLVM's `LineCoverageStats` mapping in-process so a second `llvm-cov export -format=lcov` pass is
+/// never needed (`OPT-O2-1`, #125).
+pub fn da_lines_from_segments(segments: &[Value]) -> indexmap::IndexMap<i64, i64> {
+    #[derive(Clone, Copy)]
+    struct Seg {
+        col: i64,
+        count: i64,
+        has_count: bool,
+        is_region_entry: bool,
+        is_gap: bool,
+    }
+
+    let mut by_line: BTreeMap<i64, Vec<Seg>> = BTreeMap::new();
+    for sg in segments.iter().filter_map(Value::as_array) {
+        if sg.len() < 5 {
+            continue;
+        }
+        let line = sg[0].as_i64().unwrap_or(0);
+        if line <= 0 {
+            continue;
+        }
+        by_line.entry(line).or_default().push(Seg {
+            col: sg[1].as_i64().unwrap_or(0),
+            count: sg[2].as_i64().unwrap_or(0),
+            has_count: sg[3].as_bool().unwrap_or(false),
+            is_region_entry: sg[4].as_bool().unwrap_or(false),
+            is_gap: sg.get(5).and_then(Value::as_bool).unwrap_or(false),
+        });
+    }
+
+    let mut out = indexmap::IndexMap::new();
+    let mut wrapped: Option<Seg> = None;
+    let mut prev_line: Option<i64> = None;
+
+    for (line, segs) in by_line {
+        // Fill interior lines between `prev_line` and `line` carried by an active non-gap region.
+        if let (Some(prev), Some(w)) = (prev_line, wrapped) {
+            if w.has_count && !w.is_gap {
+                for mid in (prev + 1)..line {
+                    out.insert(mid, w.count);
+                }
+            }
+        }
+
+        // LLVM `LineCoverageStats` parity (`llvm/lib/ProfileData/Coverage/CoverageMapping.cpp`):
+        // 1. Suppress `wrapped` when a segment replaces column 1 OR when the line starts with a
+        //    skipped region entry (`!has_count && is_region_entry`, even when indented at col > 1).
+        // 2. Only fold `LineSegments` where `!is_gap && has_count && is_region_entry` so non-entry
+        //    restoration segments (closing `}` of uncovered branches or gap-region exits) never
+        //    mark uncovered/unmapped lines as covered.
+        let starts_at_col1 = segs.first().is_some_and(|s| s.col == 1);
+        let starts_skipped = segs.first().is_some_and(|s| !s.has_count && s.is_region_entry);
+        let mut line_count: Option<i64> = None;
+        if !starts_at_col1 && !starts_skipped {
+            if let Some(w) = wrapped {
+                if w.has_count && !w.is_gap {
+                    line_count = Some(w.count);
+                }
+            }
+        }
+        for s in &segs {
+            if !s.is_gap && s.has_count && s.is_region_entry {
+                line_count = Some(match line_count {
+                    Some(cur) => cur.max(s.count),
+                    None => s.count,
+                });
+            }
+        }
+        if let Some(c) = line_count {
+            out.insert(line, c);
+        }
+
+        wrapped = segs.last().copied();
+        prev_line = Some(line);
+    }
+
+    out
+}
+
+/// Synthesizes LCOV text (`SF:`, `FN:`, `FNDA:`, `FNF:`, `FNH:`, `DA:`, `LF:`, `LH:`, `end_of_record`)
+/// directly from one `llvm-cov export -format=text -skip-expansions` `data[0]` object, eliminating
+/// the redundant second `llvm-cov export -format=lcov` process invocation (`OPT-O2-1`, #125).
+pub fn lcov_from_export_json(data: &Value) -> String {
+    let empty = vec![];
+    let funcs_all = data["functions"].as_array().unwrap_or(&empty);
+    let files = data["files"].as_array().unwrap_or(&empty);
+    let mut out = String::new();
+
+    // Group functions by their primary filename (first element of `filenames` with region file_id == 0).
+    let mut funcs_by_file: HashMap<&str, Vec<(i64, &str, i64)>> = HashMap::new();
+    for fn_ in funcs_all {
+        let Some(fname) = fn_["filenames"].as_array().and_then(|a| a.first()).and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(regions) = fn_["regions"].as_array().filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        let first_line = regions
+            .iter()
+            .filter_map(Value::as_array)
+            .filter(|r| r.get(5).and_then(Value::as_i64) == Some(0))
+            .filter_map(|r| r.first().and_then(Value::as_i64))
+            .min();
+        let Some(line) = first_line else { continue };
+        let name = fn_["name"].as_str().unwrap_or("");
+        let count = fn_["count"].as_i64().unwrap_or(0);
+        funcs_by_file.entry(fname).or_default().push((line, name, count));
+    }
+
+    for f in files {
+        let Some(fname) = f["filename"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        out.push_str("SF:");
+        out.push_str(fname);
+        out.push('\n');
+
+        let fns = funcs_by_file.get(fname).map(Vec::as_slice).unwrap_or(&[]);
+        for (line, name, _) in fns {
+            out.push_str(&format!("FN:{line},{name}\n"));
+        }
+        let mut fnh = 0usize;
+        for (_, name, count) in fns {
+            if *count > 0 {
+                fnh += 1;
+            }
+            out.push_str(&format!("FNDA:{count},{name}\n"));
+        }
+        out.push_str(&format!("FNF:{}\nFNH:{fnh}\n", fns.len()));
+
+        let da = da_lines_from_segments(f["segments"].as_array().unwrap_or(&empty));
+        let mut lh = 0usize;
+        for (line, count) in &da {
+            if *count > 0 {
+                lh += 1;
+            }
+            out.push_str(&format!("DA:{line},{count}\n"));
+        }
+        out.push_str(&format!("LF:{}\nLH:{lh}\nend_of_record\n", da.len()));
+    }
+    out
+}
+
 /// The result bundle's coverage report and archive from a run's coverage (its profdata and products' binaries), as
 /// xccov reports them; None without the tools or data
 pub fn report(cov: &Coverage) -> Option<Report> {
@@ -136,27 +281,25 @@ pub fn report(cov: &Coverage) -> Option<Report> {
             continue;
         }
         let objs = objects(&bins);
+        // OPT-O2-1 (#125): single `llvm-cov export -format=text -skip-expansions` pass per product
+        // (eliminating the redundant `-format=lcov` invocation by computing DA lines from `segments`).
         let Ok(v) = serde_json::from_str::<Value>(&llvm_cov(&tool, &["-format=text", "-skip-expansions"], pd, &objs)) else { continue };
         let data = &v["data"][0];
         if data.is_null() {
             continue;
         }
-        // lcov's DA lines, in their order per file (several objects: the largest count)
+        let empty = vec![];
         let mut lines: HashMap<String, indexmap::IndexMap<i64, i64>> = HashMap::new();
-        let mut cur: Option<String> = None;
-        for ln in llvm_cov(&tool, &["-format=lcov"], pd, &objs).lines() {
-            if let Some(p) = ln.strip_prefix("SF:") {
-                lines.entry(p.into()).or_default();
-                cur = Some(p.into());
-            } else if let (Some(da), Some(c)) = (ln.strip_prefix("DA:"), &cur) {
-                let mut p = da.split(',');
-                if let (Some(Ok(n)), Some(Ok(k))) = (p.next().map(str::parse::<i64>), p.next().map(str::parse::<i64>)) {
-                    let e = lines.get_mut(c).unwrap().entry(n).or_insert(0);
-                    *e = (*e).max(k);
-                }
+        for f in data["files"].as_array().unwrap_or(&empty) {
+            let Some(fname) = f["filename"].as_str() else { continue };
+            let file_da = da_lines_from_segments(f["segments"].as_array().unwrap_or(&empty));
+            let entry = lines.entry(fname.to_string()).or_default();
+            for (n, k) in file_da {
+                let c = entry.entry(n).or_insert(0);
+                *c = (*c).max(k);
             }
         }
-        let (empty, no_lines) = (vec![], indexmap::IndexMap::new());
+        let no_lines = indexmap::IndexMap::new();
         let funcs_all = data["functions"].as_array().unwrap_or(&empty);
         let names: Vec<String> = funcs_all.iter().filter_map(|f| f["name"].as_str().map(String::from)).collect();
         let names = super::demangle(&names);
@@ -342,7 +485,9 @@ pub fn collect(profraw: &Path, root: &Path, out: &Path, say: &mut dyn FnMut(&str
             continue; // (not one of the test plan's code coverage targets)
         }
         let objs = objects(&bins);
-        let Ok(v) = serde_json::from_str::<Value>(&llvm_cov(&cov, &["-format=text", "-summary-only"], &pds, &objs)) else { continue };
+        // OPT-O2-1 (#125): single `llvm-cov export -format=text -skip-expansions` pass per product
+        // produces both the per-file/product summary AND the LCOV text in-process.
+        let Ok(v) = serde_json::from_str::<Value>(&llvm_cov(&cov, &["-format=text", "-skip-expansions"], &pds, &objs)) else { continue };
         let data = &v["data"][0];
         if data.is_null() {
             continue;
@@ -362,7 +507,7 @@ pub fn collect(profraw: &Path, root: &Path, out: &Path, say: &mut dyn FnMut(&str
         res.products.push(CovProduct { name: product, binaries: bins, covered: c, executable: n, percent: p, files });
         tot_c += c;
         tot_n += n;
-        lcov += &llvm_cov(&cov, &["-format=lcov"], &pds, &objs);
+        lcov += &lcov_from_export_json(data);
     }
     res.lines = CovLines { covered: tot_c, executable: tot_n, percent: if tot_n != 0 { round(100.0 * tot_c as f64 / tot_n as f64, 2) } else { 0.0 } };
     res.finished = Some(round(super::now(), 3));
@@ -391,5 +536,102 @@ mod tests {
         let segs: Vec<Value> = serde_json::from_str("[[1,1,2,true,true,false],[1,5,0,true,true,false],[1,9,2,true,false,false]]").unwrap();
         assert_eq!(subranges(&da, &segs), vec![(1, 5, 4, 0), (3, 1, 0, 2), (4, 1, 0, 2)]);
         // (the Python writer's)
+    }
+
+    #[test]
+    fn single_pass_da_lines_and_lcov_from_export_json() {
+        // Multi-line function with wrapped body (lines 1-3, count 2), unmapped comment line 4,
+        // unexecuted branch on line 6 starting at col 1 (count 0), gap region on line 7,
+        // and closing region at col 1 on line 8 (unmapped).
+        let data: Value = serde_json::json!({
+            "files": [{
+                "filename": "/src/App.swift",
+                "segments": [
+                    [1, 1, 2, true, true, false],
+                    [1, 5, 0, true, true, false],
+                    [1, 9, 2, true, false, false],
+                    [3, 2, 0, false, false, false],
+                    [5, 1, 5, true, true, false],
+                    [6, 1, 0, true, true, false],
+                    [7, 1, 0, true, false, true],
+                    [8, 1, 0, false, false, false]
+                ]
+            }],
+            "functions": [
+                {
+                    "name": "coveredFn",
+                    "count": 2,
+                    "filenames": ["/src/App.swift"],
+                    "regions": [[1, 1, 3, 2, 2, 0, 0, 0]]
+                },
+                {
+                    "name": "uncoveredFn",
+                    "count": 0,
+                    "filenames": ["/src/App.swift"],
+                    "regions": [[6, 1, 6, 10, 0, 0, 0, 0]]
+                }
+            ]
+        });
+
+        let segs = data["files"][0]["segments"].as_array().unwrap();
+        let da = da_lines_from_segments(segs);
+        let pairs: Vec<(i64, i64)> = da.into_iter().collect();
+        assert_eq!(pairs, vec![(1, 2), (2, 2), (3, 2), (5, 5), (6, 0)]);
+
+        let lcov = lcov_from_export_json(&data);
+        let expected = "\
+SF:/src/App.swift
+FN:1,coveredFn
+FN:6,uncoveredFn
+FNDA:2,coveredFn
+FNDA:0,uncoveredFn
+FNF:2
+FNH:1
+DA:1,2
+DA:2,2
+DA:3,2
+DA:5,5
+DA:6,0
+LF:5
+LH:4
+end_of_record
+";
+        assert_eq!(lcov, expected);
+    }
+
+    #[test]
+    fn da_lines_llvm_parity_for_uncovered_close_brace_gap_exit_and_indented_skipped() {
+        // 1) Uncovered branch closing `}` at col 2 restoring outer count 5 (non-entry):
+        //    line 10 starts covered (5) then enters uncovered branch (0), line 11 inherits 0,
+        //    line 12 closing `}` has non-entry restoration `[12, 2, 5, true, false, false]` -> MUST stay 0!
+        // 2) Gap-region exit line:
+        //    line 20 enters gap region `[20, 10, 0, true, false, true]`,
+        //    line 21 restores outer count `[21, 2, 5, true, false, false]` (non-entry) -> MUST stay unmapped!
+        // 3) Indented skipped region (`col > 1`):
+        //    line 30 is covered (5), line 31 begins skipped region at col 5 `[31, 5, 0, false, true, false]`
+        //    -> `wrapped` MUST be suppressed so line 31 is unmapped!
+        let segs: Vec<Value> = serde_json::from_value(serde_json::json!([
+            [10, 1, 5, true, true, false],
+            [10, 12, 0, true, true, false],
+            [12, 2, 5, true, false, false],
+            [13, 1, 0, false, false, false],
+            [20, 1, 5, true, true, false],
+            [20, 10, 0, true, false, true],
+            [21, 2, 5, true, false, false],
+            [22, 1, 0, false, false, false],
+            [30, 1, 5, true, true, false],
+            [31, 5, 0, false, true, false],
+            [32, 1, 0, false, false, false]
+        ]))
+        .unwrap();
+
+        let da = da_lines_from_segments(&segs);
+        assert_eq!(da.get(&10), Some(&5));
+        assert_eq!(da.get(&11), Some(&0));
+        assert_eq!(da.get(&12), Some(&0), "closing brace of uncovered branch must stay count=0");
+        assert_eq!(da.get(&20), Some(&5));
+        assert_eq!(da.get(&21), None, "gap-region non-entry exit line must stay unmapped");
+        assert_eq!(da.get(&30), Some(&5));
+        assert_eq!(da.get(&31), None, "indented skipped region (col > 1) must suppress wrapped count");
     }
 }
