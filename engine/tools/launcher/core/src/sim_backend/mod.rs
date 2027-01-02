@@ -32,31 +32,22 @@ impl SimBackendKind {
     }
 }
 
-fn strip_win_verbatim_str(raw: &str) -> std::borrow::Cow<'_, str> {
-    if let Some(unc) = raw
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
-    {
-        return std::borrow::Cow::Owned(format!(r"\\{unc}"));
-    }
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        return std::borrow::Cow::Borrowed(rest);
-    }
-    std::borrow::Cow::Borrowed(raw)
-}
-
 /// Converts a Windows drive path (`D:\foo\bar`, `C:/Users/me/app`, `\\?\D:\foo`, or
 /// flag-prefixed `-o\\?\D:\foo`) to a WSL2/guest mount path (`/mnt/d/foo/bar`). Normalizes
 /// `\\?\UNC\server\share` to `\\server\share` and leaves POSIX paths, URLs, and non-path flags unchanged.
 pub fn win_to_guest_path(raw: &str) -> String {
-    let stripped = strip_win_verbatim_str(raw);
+    let stripped = crate::strip_win_verbatim_str(raw);
     let trimmed = stripped.as_ref();
     if let Some((prefix, rest)) = split_flag_win_path(trimmed) {
-        return format!("{prefix}{}", drive_to_mnt(rest));
+        return format!("{prefix}{}", drive_to_mnt(&rest));
     }
     if is_win_drive_path(trimmed) {
         drive_to_mnt(trimmed)
-    } else if raw.starts_with(r"\\?\UNC\") || raw.starts_with(r"\\?\unc\") {
+    } else if raw.starts_with(r"\\?\UNC\")
+        || raw.starts_with(r"\\?\unc\")
+        || raw.starts_with("//?/UNC/")
+        || raw.starts_with("//?/unc/")
+    {
         trimmed.to_string()
     } else {
         raw.to_string()
@@ -79,19 +70,19 @@ fn drive_to_mnt(s: &str) -> String {
     }
 }
 
-fn split_flag_win_path(s: &str) -> Option<(&str, &str)> {
+fn split_flag_win_path(s: &str) -> Option<(&str, std::borrow::Cow<'_, str>)> {
     for prefix in ["-I", "-o", "-F", "-L", "-isysroot", "-MF", "@"] {
         if let Some(rest) = s.strip_prefix(prefix) {
-            let clean = rest.strip_prefix(r"\\?\").unwrap_or(rest);
-            if is_win_drive_path(clean) {
+            let clean = crate::strip_win_verbatim_str(rest);
+            if is_win_drive_path(&clean) {
                 return Some((prefix, clean));
             }
         }
     }
     if let Some(eq) = s.find('=') {
         let rest = &s[eq + 1..];
-        let clean = rest.strip_prefix(r"\\?\").unwrap_or(rest);
-        if s.starts_with('-') && is_win_drive_path(clean) {
+        let clean = crate::strip_win_verbatim_str(rest);
+        if s.starts_with('-') && is_win_drive_path(&clean) {
             return Some((&s[..=eq], clean));
         }
     }

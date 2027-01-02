@@ -259,7 +259,7 @@ fn default_pipeline_cache_dir() -> Option<std::path::PathBuf> {
     let cands = pipeline_cache_candidates(
         std::env::var_os("MTLVK_PIPELINE_CACHE"),
         std::env::var_os("DARWINKIT_HOME"),
-        std::env::current_exe().ok(),
+        gpus::canonical_current_exe(),
         std::env::var_os("XDG_CACHE_HOME"),
         std::env::var_os("LOCALAPPDATA"),
         std::env::var_os("HOME"),

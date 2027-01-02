@@ -9,6 +9,7 @@
 
 import Foundation
 import SwiftyMobileDevice
+import XUtils
 
 public final class IPAUploader: Sendable {
 
@@ -61,7 +62,7 @@ public final class IPAUploader: Sendable {
     }
 
     private func upload(_ src: URL, to dest: URL, progress: (Double) -> Void) async throws {
-        let attrs = try FileManager.default.attributesOfItem(atPath: src.path)
+        let attrs = try FileManager.default.attributesOfItem(atPath: src.nativeFileSystemPath)
         let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
         let sizeDouble = Double(size)
         let handle = try FileHandle(forReadingFrom: src)

@@ -520,18 +520,7 @@ pub fn ensure_posix_root(x86sim_exe: &Path) -> Result<PosixRoot> {
 /// to an MSYS2 POSIX path (`/d/foo/bar`, `/c/foo/bar`, or `//server/share/dir`) for sourcing
 /// inside MSYS2 bash.
 pub fn to_msys_path(p: &str) -> String {
-    let stripped: std::borrow::Cow<'_, str> = if let Some(unc) = p
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| p.strip_prefix(r"\\?\unc\"))
-        .or_else(|| p.strip_prefix("//?/UNC/"))
-        .or_else(|| p.strip_prefix("//?/unc/"))
-    {
-        std::borrow::Cow::Owned(format!("//{unc}"))
-    } else if let Some(rest) = p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix("//?/")) {
-        std::borrow::Cow::Borrowed(rest)
-    } else {
-        std::borrow::Cow::Borrowed(p)
-    };
+    let stripped = crate::strip_win_verbatim_str(p);
     let s = stripped.replace('\\', "/");
     let bytes = s.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {

@@ -11,21 +11,6 @@ fn is_windows_abs(p: &str) -> bool {
     is_windows_drive_abs(p) || p.starts_with(r"\\")
 }
 
-fn strip_win_verbatim_str(p: &str) -> std::borrow::Cow<'_, str> {
-    if let Some(unc) = p
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| p.strip_prefix(r"\\?\unc\"))
-        .or_else(|| p.strip_prefix("//?/UNC/"))
-        .or_else(|| p.strip_prefix("//?/unc/"))
-    {
-        std::borrow::Cow::Owned(format!("//{unc}"))
-    } else if let Some(rest) = p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix("//?/")) {
-        std::borrow::Cow::Borrowed(rest)
-    } else {
-        std::borrow::Cow::Borrowed(p)
-    }
-}
-
 pub fn join(a: &str, b: &str) -> String {
     if b.starts_with('/') || is_windows_abs(b) || a.is_empty() {
         b.to_string()
@@ -40,7 +25,7 @@ pub fn normpath(p: &str) -> String {
     if p.is_empty() {
         return ".".into();
     }
-    let stripped = strip_win_verbatim_str(p);
+    let stripped = crate::strip_win_verbatim_str(p);
     let owned = if cfg!(windows) || is_windows_abs(&stripped) || stripped.starts_with("//") {
         std::borrow::Cow::Owned(stripped.replace('\\', "/"))
     } else {

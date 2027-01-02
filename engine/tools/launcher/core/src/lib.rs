@@ -10,21 +10,42 @@ pub fn hex(b: &[u8]) -> String {
     })
 }
 
+/// Strips Windows extended-length verbatim prefixes from a path string:
+/// - `\\?\UNC\server\share` / `\\?\unc\...` -> `\\server\share`
+/// - `//?/UNC/server/share` / `//?/unc/...` -> `//server/share`
+/// - `\\?\C:\foo` / `//?/C:/foo` -> `C:\foo` / `C:/foo`
+/// Normal Windows and POSIX paths are returned unchanged.
+pub fn strip_win_verbatim_str(raw: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return std::borrow::Cow::Owned(format!(r"\\{unc}"));
+    }
+    if let Some(unc) = raw
+        .strip_prefix("//?/UNC/")
+        .or_else(|| raw.strip_prefix("//?/unc/"))
+    {
+        return std::borrow::Cow::Owned(format!("//{unc}"));
+    }
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+    {
+        return std::borrow::Cow::Borrowed(rest);
+    }
+    std::borrow::Cow::Borrowed(raw)
+}
+
 /// Strips Windows extended-length verbatim prefixes (`\\?\UNC\server\share` -> `\\server\share`,
 /// `\\?\C:\foo` -> `C:\foo`) returned by `std::fs::canonicalize` on Windows while leaving normal
 /// Windows and POSIX paths unchanged.
 pub fn strip_win_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
     let raw = path.to_string_lossy();
-    if let Some(unc) = raw
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
-    {
-        return std::path::PathBuf::from(format!(r"\\{unc}"));
+    match strip_win_verbatim_str(&raw) {
+        std::borrow::Cow::Borrowed(s) if s.len() == raw.len() => path.to_path_buf(),
+        stripped => std::path::PathBuf::from(stripped.into_owned()),
     }
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        return std::path::PathBuf::from(rest);
-    }
-    path.to_path_buf()
 }
 
 /// Resolves the canonical target of `exe` (following WinGet `Links\*.exe` and POSIX symlinks)
@@ -284,6 +305,8 @@ mod tests {
             strip_win_verbatim_prefix(Path::new("/opt/darwinkit/bin/x86sim")),
             PathBuf::from("/opt/darwinkit/bin/x86sim")
         );
+        assert_eq!(strip_win_verbatim_str("//?/UNC/server/share/dir").as_ref(), "//server/share/dir");
+        assert_eq!(strip_win_verbatim_str("//?/C:/dk/bin").as_ref(), "C:/dk/bin");
     }
 
     #[test]

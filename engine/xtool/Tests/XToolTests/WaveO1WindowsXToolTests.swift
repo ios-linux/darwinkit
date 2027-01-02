@@ -291,9 +291,16 @@ struct WaveO1WindowsXToolTests {
         let ipv6Port = try HTTPRequestBaseURL.resolve(scheme: "http", authority: "[::1]:8080")
         #expect(ipv6Port.absoluteString == "http://[::1]:8080")
 
+        let rfc3986Scheme = try HTTPRequestBaseURL.resolve(scheme: "custom+v1.0-test", authority: "example.com")
+        #expect(rfc3986Scheme.absoluteString == "custom+v1.0-test://example.com")
+
         for (scheme, authority) in [
             (nil as String?, "example.com" as String?),
             ("", "example.com"),
+            ("1http", "example.com"),
+            ("ht tp", "example.com"),
+            ("http!", "example.com"),
+            ("ht_tp", "example.com"),
             ("https", nil),
             ("https", ""),
             ("https", "example.com/path"),
@@ -304,6 +311,25 @@ struct WaveO1WindowsXToolTests {
                 _ = try HTTPRequestBaseURL.resolve(scheme: scheme, authority: authority)
             }
         }
+    }
+
+    @Test func isAbsoluteHostPathDistinguishesWindowsAndPosixRules() {
+        // Windows rules: drive-rooted and UNC only; drive-relative (C:foo) and single-backslash (\foo) are false.
+        #expect(isAbsoluteHostPath("C:\\foo", isWindows: true))
+        #expect(isAbsoluteHostPath("C:/foo", isWindows: true))
+        #expect(isAbsoluteHostPath("\\\\server\\share", isWindows: true))
+        #expect(isAbsoluteHostPath("//server/share", isWindows: true))
+        #expect(!isAbsoluteHostPath("C:relative", isWindows: true))
+        #expect(!isAbsoluteHostPath("a:b", isWindows: true))
+        #expect(!isAbsoluteHostPath("\\foo", isWindows: true))
+        #expect(!isAbsoluteHostPath("/foo", isWindows: true))
+
+        // POSIX rules: strictly leading "/"; Windows/colon/backslash relative strings are false.
+        #expect(isAbsoluteHostPath("/foo", isWindows: false))
+        #expect(!isAbsoluteHostPath("a:b", isWindows: false))
+        #expect(!isAbsoluteHostPath("C:relative", isWindows: false))
+        #expect(!isAbsoluteHostPath("C:\\foo", isWindows: false))
+        #expect(!isAbsoluteHostPath("\\foo", isWindows: false))
     }
 
     @Test func nativeFileSystemPathAndPackageIPAPreserveAppOnError() async throws {
@@ -359,11 +385,16 @@ struct WaveO1WindowsXToolTests {
         }
         #expect(try Data(contentsOf: xcodeMarker) == Data("Xcode-16-preserved".utf8))
 
-        // 2. Successful commit swaps in the new SDK and preserves Xcode.app inside it.
+        // 2. Successful commit with trailing-slash vs non-trailing-slash URLs preserves Xcode.app.
+        let trailingExistingURL = URL(
+            fileURLWithPath: existingDir.nativeFileSystemPath + "/",
+            isDirectory: true
+        )
+        let trailingExistingSDK = try #require(DarwinSDK(bundle: trailingExistingURL))
         let succeedingTmp = try DarwinSDK.prepareTemporaryBundle(environment: env)
         try FileManager.default.createDirectory(at: succeedingTmp.url, withIntermediateDirectories: true)
         try Data("2.0.0\n".utf8).write(to: succeedingTmp.url.appendingPathComponent("darwin-sdk-version.txt"))
-        try succeedingTmp.commitIntoPlace(destination: existingDir, preservingXcodeFrom: existingSDK)
+        try succeedingTmp.commitIntoPlace(destination: existingDir, preservingXcodeFrom: trailingExistingSDK)
         #expect(try Data(contentsOf: xcodeMarker) == Data("Xcode-16-preserved".utf8))
         #expect(DarwinSDK(bundle: existingDir)?.version == "2.0.0")
     }

@@ -630,7 +630,7 @@ impl Gen {
         for &t in order {
             self.target(b, t)?;
         }
-        let me_raw = std::env::current_exe()?.to_string_lossy().into_owned();
+        let me_raw = crate::canonical_current_exe()?.to_string_lossy().into_owned();
         #[cfg(windows)]
         let me = me_raw.replace('\\', "/");
         #[cfg(not(windows))]

@@ -777,9 +777,7 @@ public struct GradleFrameworkProducer: Sendable {
     }
 
     private func resolvePath(_ raw: String, relativeTo base: URL) -> URL {
-        let chars = Array(raw)
-        let isWinAbs = chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
-        if raw.hasPrefix("/") || raw.hasPrefix("\\") || isWinAbs || (raw as NSString).isAbsolutePath {
+        if isAbsoluteHostPath(raw) {
             return URL(fileURLWithPath: raw).standardizedFileURL
         }
         return URL(fileURLWithPath: raw, relativeTo: base).standardizedFileURL

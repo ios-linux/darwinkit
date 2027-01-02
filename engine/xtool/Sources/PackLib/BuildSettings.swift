@@ -107,9 +107,9 @@ public struct BuildSettings: Sendable {
                     "WatchSimulator"
                 } else if triple.contains("-watchos") {
                     "WatchOS"
-                } else if triple.contains("-xros") && triple.contains("simulator") {
+                } else if (triple.contains("-xros") || triple.contains("-visionos")) && triple.contains("simulator") {
                     "XRSimulator"
-                } else if triple.contains("-xros") {
+                } else if triple.contains("-xros") || triple.contains("-visionos") {
                     "XROS"
                 } else {
                     "iPhoneOS"

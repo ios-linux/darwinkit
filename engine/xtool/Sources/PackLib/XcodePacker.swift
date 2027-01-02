@@ -63,7 +63,7 @@ public struct XcodePacker {
                 ])
             }
             if let entitlementsPath = product.entitlementsPath {
-                let path = (entitlementsPath as NSString).isAbsolutePath
+                let path = isAbsoluteHostPath(entitlementsPath)
                     ? entitlementsPath
                     : (fromProjectToRoot as NSString).appendingPathComponent(entitlementsPath)
                 buildSettings["CODE_SIGN_ENTITLEMENTS"] = .string(path)
@@ -247,7 +247,7 @@ public struct XcodePacker {
         return try paths.compactMap { path in
             let url = URL(fileURLWithPath: path, relativeTo: root).standardizedFileURL
             guard visited.insert(url.nativeFileSystemPath).inserted else { return nil }
-            let isAbsolute = (path as NSString).isAbsolutePath
+            let isAbsolute = isAbsoluteHostPath(path)
             let referencePath = isAbsolute ? path : ("../.." as NSString).appendingPathComponent(path)
             var isDirectory: ObjCBool = false
             _ = FileManager.default.fileExists(atPath: url.nativeFileSystemPath, isDirectory: &isDirectory)

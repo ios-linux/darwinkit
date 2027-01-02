@@ -1033,9 +1033,7 @@ public enum XCFrameworkResolver {
     }
 
     static func isAbsoluteHostPath(_ raw: String) -> Bool {
-        let chars = Array(raw)
-        let isWinAbs = chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
-        return raw.hasPrefix("/") || raw.hasPrefix("\\") || isWinAbs || (raw as NSString).isAbsolutePath
+        XUtils.isAbsoluteHostPath(raw)
     }
 
     private static func resolvePath(_ raw: String, relativeTo base: URL) -> URL {

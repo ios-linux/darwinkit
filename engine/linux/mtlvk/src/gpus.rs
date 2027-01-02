@@ -120,8 +120,8 @@ fn strip_win_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Canonicalized `std::env::current_exe()` so WinGet `Links\mtlvk.exe` symlinks resolve to the real
-/// package directory containing `../lavapipe`.
-fn canonical_current_exe() -> Option<std::path::PathBuf> {
+/// package directory containing `../lavapipe` and portable cache directories.
+pub(crate) fn canonical_current_exe() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
     Some(strip_win_verbatim_prefix(&resolved))

@@ -49,7 +49,10 @@ public enum HTTPRequestBaseURL {
     }
 
     package static func resolve(scheme: String?, authority: String?) throws -> URL {
-        guard let scheme, !scheme.isEmpty,
+        guard let scheme,
+              let firstScheme = scheme.first,
+              firstScheme.isASCII && firstScheme.isLetter,
+              scheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+-.".contains($0)) }),
               let authority, !authority.isEmpty,
               !authority.contains(where: { "/?#@\\".contains($0) || $0.isWhitespace }) else {
             throw InvalidRequestURLError(scheme: scheme, authority: authority)

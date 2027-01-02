@@ -28,6 +28,16 @@ public struct DarwinSDK {
             try commitIntoPlace(destination: destination, preservingXcodeFrom: existing)
         }
 
+        private static func canonicalComparablePath(_ url: URL) -> String {
+            let resolved = url.standardizedFileURL.resolvingSymlinksInPath().nativeFileSystemPath
+            let trimmed = resolved.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+            #if os(Windows)
+            return trimmed.replacingOccurrences(of: "\\", with: "/").lowercased()
+            #else
+            return trimmed.isEmpty ? "/" : trimmed
+            #endif
+        }
+
         package consuming func commitIntoPlace(
             destination: URL? = nil,
             preservingXcodeFrom existing: DarwinSDK? = nil
@@ -38,6 +48,16 @@ public struct DarwinSDK {
             let backupURL = targetDestination.deletingLastPathComponent()
                 .appendingPathComponent("darwin.artifactbundle.bak-\(UUID().uuidString)", isDirectory: true)
             let hadExisting = fm.fileExists(atPath: targetDestination.nativeFileSystemPath)
+
+            // Capture canonical path equivalence and Xcode.app presence BEFORE relocating targetDestination.
+            let targetKey = Self.canonicalComparablePath(targetDestination)
+            let existingIsTarget = existing.map {
+                Self.canonicalComparablePath($0.bundle) == targetKey
+            } ?? false
+            let expectedXcode = existing.map {
+                fm.fileExists(atPath: $0.bundle.appendingPathComponent("Xcode.app", isDirectory: true).nativeFileSystemPath)
+            } ?? false
+
             if hadExisting {
                 try fm.moveItem(at: targetDestination, to: backupURL)
             }
@@ -45,7 +65,7 @@ public struct DarwinSDK {
             var movedXcodeToNewBundle = false
             let sourceXcodeURL: URL?
             if let existing {
-                if existing.bundle.standardizedFileURL == targetDestination.standardizedFileURL, hadExisting {
+                if existingIsTarget, hadExisting {
                     sourceXcodeURL = backupURL.appendingPathComponent("Xcode.app", isDirectory: true)
                 } else {
                     sourceXcodeURL = existing.bundle.appendingPathComponent("Xcode.app", isDirectory: true)
@@ -56,7 +76,13 @@ public struct DarwinSDK {
             let newXcodeURL = url.appendingPathComponent("Xcode.app", isDirectory: true)
 
             do {
-                if let srcXcode = sourceXcodeURL, fm.fileExists(atPath: srcXcode.nativeFileSystemPath) {
+                if expectedXcode {
+                    guard let srcXcode = sourceXcodeURL,
+                          fm.fileExists(atPath: srcXcode.nativeFileSystemPath) else {
+                        throw StringError(
+                            "Refusing to complete SDK swap: expected Xcode.app was not found at backup location."
+                        )
+                    }
                     try fm.moveItem(at: srcXcode, to: newXcodeURL)
                     movedXcodeToNewBundle = true
                 }
@@ -104,9 +130,7 @@ public struct DarwinSDK {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) throws -> URL {
         if let configurationDirectory = environment["XDG_CONFIG_HOME"], !configurationDirectory.isEmpty {
-            let chars = Array(configurationDirectory)
-            let isWinAbs = chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
-            guard (configurationDirectory as NSString).isAbsolutePath || isWinAbs || configurationDirectory.hasPrefix("\\") else {
+            guard isAbsoluteHostPath(configurationDirectory) else {
                 throw StringError("XDG_CONFIG_HOME must be an absolute path: '\(configurationDirectory)'")
             }
             return URL(fileURLWithPath: configurationDirectory, isDirectory: true)

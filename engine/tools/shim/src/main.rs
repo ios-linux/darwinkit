@@ -1252,6 +1252,155 @@ fn infer_platform_version(base_dir: &Path, tokens: &[String]) -> Option<(String,
     Some((platform.to_string(), min_ver.to_string(), sdk_ver))
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RelocatableArchivePlan {
+    filelists: Vec<OsString>,
+    extra_inputs: Vec<OsString>,
+    output: Option<OsString>,
+    dep_info: Option<OsString>,
+}
+
+/// Number of value tokens following a multi-argument ld64/ld64.lld flag (excluding
+/// `-filelist`, `-o`, and `-dependency_info`, which are extracted explicitly).
+fn ld64_flag_value_arity(flag: &str) -> usize {
+    match flag {
+        // 4 value tokens (5 tokens total)
+        "-rename_section" => 4,
+        // 3 value tokens (4 tokens total)
+        "-platform_version" | "-sectcreate" | "-segcreate" | "-segprot" | "-sectalign"
+        | "-sectorder" => 3,
+        // 2 value tokens (3 tokens total)
+        "-segaddr" | "-alias" | "-rename_segment" | "-move_to_ro_segment"
+        | "-move_to_rw_segment" => 2,
+        // 1 value token (2 tokens total)
+        "-arch"
+        | "-syslibroot"
+        | "-isysroot"
+        | "-L"
+        | "-F"
+        | "-l"
+        | "-weak-l"
+        | "-reexport-l"
+        | "-upward-l"
+        | "-needed-l"
+        | "-lazy-l"
+        | "-framework"
+        | "-weak_framework"
+        | "-reexport_framework"
+        | "-upward_framework"
+        | "-needed_framework"
+        | "-lazy_framework"
+        | "-weak_library"
+        | "-reexport_library"
+        | "-upward_library"
+        | "-needed_library"
+        | "-lazy_library"
+        | "-force_load"
+        | "-load_hidden"
+        | "-install_name"
+        | "-umbrella"
+        | "-allowable_client"
+        | "-client_name"
+        | "-sub_library"
+        | "-sub_umbrella"
+        | "-exported_symbols_list"
+        | "-unexported_symbols_list"
+        | "-reexported_symbols_list"
+        | "-exported_symbol"
+        | "-unexported_symbol"
+        | "-order_file"
+        | "-object_path_lto"
+        | "-cache_path_lto"
+        | "-lto_library"
+        | "-mllvm"
+        | "-rpath"
+        | "-add_ast_path"
+        | "-sdk_version"
+        | "-ios_version_min"
+        | "-iphoneos_version_min"
+        | "-ios_simulator_version_min"
+        | "-macos_version_min"
+        | "-macosx_version_min"
+        | "-tvos_version_min"
+        | "-tvos_simulator_version_min"
+        | "-watchos_version_min"
+        | "-watchos_simulator_version_min"
+        | "-xros_version_min"
+        | "-xros_simulator_version_min"
+        | "-u"
+        | "-U"
+        | "-e"
+        | "-compatibility_version"
+        | "-current_version"
+        | "-seg1addr"
+        | "-final_output"
+        | "-alias_list"
+        | "-dtrace"
+        | "-map"
+        | "-dot"
+        | "-bundle_loader"
+        | "-pagezero_size"
+        | "-stack_size"
+        | "-max_default_common_align"
+        | "-segment_order"
+        | "-headerpad"
+        | "-segalign"
+        | "-commons"
+        | "-init"
+        | "-why_live"
+        | "-bitcode_symbol_map"
+        | "-interposable_list"
+        | "-exported_symbols_order" => 1,
+        _ => 0,
+    }
+}
+
+fn parse_relocatable_archive_plan(
+    user_args: &[OsString],
+    tokens: &[String],
+) -> RelocatableArchivePlan {
+    let mut plan = RelocatableArchivePlan {
+        filelists: Vec::new(),
+        extra_inputs: Vec::new(),
+        output: find_arg_value(user_args, "-o"),
+        dep_info: find_arg_value(user_args, "-dependency_info"),
+    };
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let tok = tokens[idx].as_str();
+        match tok {
+            "-filelist" if idx + 1 < tokens.len() => {
+                plan.filelists.push(OsString::from(&tokens[idx + 1]));
+                idx += 2;
+            }
+            "-o" if idx + 1 < tokens.len() => {
+                if plan.output.is_none() {
+                    plan.output = Some(OsString::from(&tokens[idx + 1]));
+                }
+                idx += 2;
+            }
+            "-dependency_info" if idx + 1 < tokens.len() => {
+                if plan.dep_info.is_none() {
+                    plan.dep_info = Some(OsString::from(&tokens[idx + 1]));
+                }
+                idx += 2;
+            }
+            _ => {
+                let arity = ld64_flag_value_arity(tok);
+                if arity > 0 {
+                    idx = (idx + 1 + arity).min(tokens.len());
+                } else if !tok.starts_with('-') {
+                    plan.extra_inputs.push(OsString::from(tok));
+                    idx += 1;
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+    }
+    plan
+}
+
 fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> i32 {
     run_ld64_lld_in(base_dir, cfg, user_args, &env::temp_dir())
 }
@@ -1265,53 +1414,12 @@ fn run_ld64_lld_in(
     let tokens = collect_effective_tokens(user_args);
     let relocatable = tokens.iter().any(|a| a == "-r");
     if relocatable {
-        let mut filelists: Vec<OsString> = Vec::new();
-        let mut extra_inputs: Vec<OsString> = Vec::new();
-        let mut output: Option<OsString> = find_arg_value(user_args, "-o");
-        let mut dep_info: Option<OsString> = find_arg_value(user_args, "-dependency_info");
-        let mut idx = 0;
-        while idx < tokens.len() {
-            match tokens[idx].as_str() {
-                "-filelist" if idx + 1 < tokens.len() => {
-                    filelists.push(OsString::from(&tokens[idx + 1]));
-                    idx += 2;
-                }
-                "-o" if idx + 1 < tokens.len() => {
-                    if output.is_none() {
-                        output = Some(OsString::from(&tokens[idx + 1]));
-                    }
-                    idx += 2;
-                }
-                "-dependency_info" if idx + 1 < tokens.len() => {
-                    if dep_info.is_none() {
-                        dep_info = Some(OsString::from(&tokens[idx + 1]));
-                    }
-                    idx += 2;
-                }
-                "-arch" | "-syslibroot" | "-isysroot" | "-L" | "-F" | "-framework"
-                | "-weak_framework" | "-install_name" | "-exported_symbols_list"
-                | "-unexported_symbols_list" | "-order_file" | "-object_path_lto"
-                    if idx + 1 < tokens.len() =>
-                {
-                    idx += 2;
-                }
-                "-platform_version" if idx + 3 < tokens.len() => {
-                    idx += 4;
-                }
-                tok if !tok.starts_with('-') => {
-                    extra_inputs.push(OsString::from(tok));
-                    idx += 1;
-                }
-                _ => {
-                    idx += 1;
-                }
-            }
-        }
+        let plan = parse_relocatable_archive_plan(user_args, &tokens);
         // Only divert Swift/xtool static-archive `-r -filelist <list> -o <out>` merges to
         // libtool/llvm-lib; standard relocatable object links (`ld -r a.o b.o -o out.o`)
         // fall through to ld64.lld (parity with Linux ld_wrapper.py).
-        if !filelists.is_empty() {
-            let Some(output) = output else {
+        if !plan.filelists.is_empty() {
+            let Some(output) = plan.output else {
                 eprintln!("darwinkit-shim (ld64.lld -r -filelist): missing -o");
                 return 2;
             };
@@ -1330,12 +1438,12 @@ fn run_ld64_lld_in(
                 return 127;
             };
             let mut lib_args: Vec<OsString> = vec![OsString::from("-static")];
-            for fl in filelists {
+            for fl in plan.filelists {
                 lib_args.push(OsString::from("-filelist"));
                 lib_args.push(fl);
             }
-            lib_args.extend(extra_inputs);
-            if let Some(d) = dep_info {
+            lib_args.extend(plan.extra_inputs);
+            if let Some(d) = plan.dep_info {
                 lib_args.push(OsString::from("-dependency_info"));
                 lib_args.push(d);
             }
@@ -1825,6 +1933,78 @@ mod tests {
         // Also verify empty quoted arguments survive tokenize_rsp.
         assert_eq!(tokenize_rsp(r#"-D "" -o out"#), vec!["-D", "", "-o", "out"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relocatable_filelist_skips_multi_arg_ld64_flags() {
+        let raw_args = [
+            "-r",
+            "-filelist",
+            "objs.LinkFileList",
+            "-rpath",
+            "@executable_path/Frameworks",
+            "-sdk_version",
+            "18.0",
+            "-ios_simulator_version_min",
+            "17.0",
+            "-add_ast_path",
+            "Foo.swiftmodule",
+            "-mllvm",
+            "-enable-foo",
+            "-cache_path_lto",
+            "/tmp/lto-cache",
+            "-force_load",
+            "libForce.a",
+            "-u",
+            "_kept_sym",
+            "-reexport_framework",
+            "CoreFoo",
+            "-sectcreate",
+            "__TEXT",
+            "__info_plist",
+            "Info.plist",
+            "-segprot",
+            "__TEXT",
+            "rx",
+            "rx",
+            "-sectalign",
+            "__DATA",
+            "__custom",
+            "0x10",
+            "-segaddr",
+            "__FOO",
+            "0x100000000",
+            "-alias",
+            "_orig",
+            "_aliased",
+            "-rename_segment",
+            "__OLD",
+            "__NEW",
+            "-rename_section",
+            "__A",
+            "__b",
+            "__C",
+            "__d",
+            "-move_to_ro_segment",
+            "__RO",
+            "syms.txt",
+            "extra.o",
+            "-dependency_info",
+            "deps.dat",
+            "-o",
+            "out.o",
+        ];
+        let os_args: Vec<OsString> = raw_args.iter().map(OsString::from).collect();
+        let tokens: Vec<String> = raw_args.iter().map(|s| (*s).to_string()).collect();
+        let plan = parse_relocatable_archive_plan(&os_args, &tokens);
+        assert_eq!(plan.filelists, vec![OsString::from("objs.LinkFileList")]);
+        assert_eq!(plan.output, Some(OsString::from("out.o")));
+        assert_eq!(plan.dep_info, Some(OsString::from("deps.dat")));
+        assert_eq!(
+            plan.extra_inputs,
+            vec![OsString::from("extra.o")],
+            "multi-arg ld64 flag values must never be classified as positional object inputs"
+        );
     }
 
     #[test]
