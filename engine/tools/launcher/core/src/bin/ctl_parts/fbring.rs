@@ -67,7 +67,7 @@ pub fn main(a: Vec<String>) -> Result<i32> {
 }
 
 fn follow(r: &mut ring::Ring, secs: Option<f64>) {
-    let end = secs.map(|s| Instant::now() + Duration::from_secs_f64(s.max(0.0)));
+    let end = secs.map(|s| Instant::now() + x86sim_core::safe_duration_secs(s, 0.0, 86_400.0));
     let mut seen = std::collections::BTreeSet::new();
     let mut out = std::io::stdout().lock();
     let mut last = 0;
@@ -86,8 +86,11 @@ fn follow(r: &mut ring::Ring, secs: Option<f64>) {
 }
 
 fn capture(r: &mut ring::Ring, out: &str, secs: f64, scale: usize, crop: Option<[usize; 4]>) -> std::io::Result<u64> {
+    if !secs.is_finite() || secs < 0.0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "secs must be finite and non-negative"));
+    }
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
-    let end = Instant::now() + Duration::from_secs_f64(secs.max(0.0));
+    let end = Instant::now() + x86sim_core::safe_duration_secs(secs, 0.0, 86_400.0);
     let (mut last, mut n) = (r.seq(), 0u64);
     // the current frame first, as the "before" picture
     let mut fr = r.latest();

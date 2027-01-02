@@ -216,12 +216,16 @@ fn state_mark(s: &str) -> &'static str {
 }
 
 fn exec(mut c: std::process::Command) -> anyhow::Result<i32> {
-    Ok(c.status()?.code().unwrap_or(1))
+    let mut child = x86sim_core::proc_guard::spawn_guarded(&mut c)?;
+    Ok(child.wait()?.code().unwrap_or(1))
 }
 
 pub fn main(args: Vec<String>) -> ExitCode {
     let r = x86sim_core::exit::parse::<Cmd>("x86sim dev", &args).and_then(|c| run(c, &args));
-    ExitCode::from(x86sim_core::exit::report(r).clamp(0, 255) as u8)
+    let code = x86sim_core::exit::report(r);
+    // Never clamp a crashed/signaled negative exit code (e.g. -1) to 0 (success).
+    let exit_byte = if code < 0 { 1 } else { code.min(255) as u8 };
+    ExitCode::from(exit_byte)
 }
 
 fn run(cmd: Cmd, raw: &[String]) -> anyhow::Result<i32> {
@@ -257,7 +261,7 @@ fn run(cmd: Cmd, raw: &[String]) -> anyhow::Result<i32> {
                 println!("no setup job yet");
                 return Ok(0);
             };
-            if follow {
+            if follow && j.running && j.pid > 0 {
                 let mut c = std::process::Command::new("tail");
                 c.args(["-n", "+1", "-F", "--pid"]).arg(j.pid.to_string()).arg(&j.log);
                 exec(c)?;
@@ -269,7 +273,10 @@ fn run(cmd: Cmd, raw: &[String]) -> anyhow::Result<i32> {
             if j.running {
                 0
             } else {
-                j.rc.unwrap_or(1)
+                match j.rc {
+                    Some(rc) if rc >= 0 => rc,
+                    _ => 1,
+                }
             }
         }
         Cmd::New { name, parent } => {
@@ -349,8 +356,10 @@ fn run(cmd: Cmd, raw: &[String]) -> anyhow::Result<i32> {
         }
         Cmd::Other(mut a) => {
             let cmd = a.remove(0);
-            // `--` only separates (the old command line took it out)
-            a.retain(|x| x != "--");
+            // Strip only the first `--` separator so forwarded tool arguments keep any literal `--`.
+            if let Some(pos) = a.iter().position(|x| x == "--") {
+                a.remove(pos);
+            }
             match cmd.as_str() {
                 "nosdk" => dev::nosdk::run(a.into_iter().map(Into::into).collect())?,
                 "device" => dev::device::main(&take_dir(&mut a), &a).map(|_| 0)?,
@@ -378,8 +387,30 @@ fn opts(r: Run) -> dev::RunOpts {
 fn setup(o: Setup, raw: &[String]) -> anyhow::Result<i32> {
     let kind = o.step.as_str();
     if o.bg {
-        // the same command line in the background, without --bg and the step
-        let rest: Vec<String> = raw[1..].iter().filter(|a| *a != "--bg" && *a != kind).cloned().collect();
+        // the same command line in the background, without --bg and only the first positional matching the step
+        let mut stripped_step = false;
+        let mut skip_val = false;
+        let mut rest = Vec::new();
+        for a in raw.iter().skip(1) {
+            if skip_val {
+                skip_val = false;
+                rest.push(a.clone());
+                continue;
+            }
+            if a == "--bg" {
+                continue;
+            }
+            if matches!(a.as_str(), "--mode" | "--xip" | "--device" | "--dir") {
+                skip_val = true;
+                rest.push(a.clone());
+                continue;
+            }
+            if !stripped_step && a == kind {
+                stripped_step = true;
+                continue;
+            }
+            rest.push(a.clone());
+        }
         let j = dev::start_job(kind, &rest)?;
         println!("setup {} started (pid {}); follow it: x86sim dev job --follow   log: {}", j.kind, j.pid, j.log.display());
         return Ok(0);

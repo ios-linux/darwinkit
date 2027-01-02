@@ -152,14 +152,18 @@ static void new_peer(xpc_connection_t c)
 			message(c, e);
 			return;
 		}
-		if (e == XPC_ERROR_CONNECTION_INVALID) {   // the peer went away: its token too
-			struct peer* q2 = find(c);
-			if (q2) {
-				free(q2->token);
-				q2->token = NULL;
-				q2->c = NULL;
-				xpc_release(c);
-			}
+		// Clean up peer slot on both CONNECTION_INTERRUPTED and CONNECTION_INVALID, and notify survivors.
+		if (e != XPC_ERROR_CONNECTION_INVALID)
+			xpc_connection_cancel(c);
+		struct peer* q2 = find(c);
+		if (q2) {
+			int had_token = q2->token != NULL;
+			free(q2->token);
+			q2->token = NULL;
+			q2->c = NULL;
+			xpc_release(c);
+			if (had_token)
+				send_distance_updates();
 		}
 	});
 	xpc_connection_activate(c);

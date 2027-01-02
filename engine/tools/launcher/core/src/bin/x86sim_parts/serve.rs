@@ -137,6 +137,7 @@ pub fn main(args: Vec<String>) {
     let mut opts = Options::default();
     let (mut bg, mut open, mut phone, mut sub, mut role, mut link_ttl) = (false, false, None::<String>, None::<String>, Role::View, 3600u64);
     let mut stop_what = None;
+    let mut new_tokens = false;
     let (mut agent, mut label, mut devices) = (false, String::new(), false);
     let mut i = 0;
     let need = |i: usize| -> String {
@@ -152,7 +153,14 @@ pub fn main(args: Vec<String>) {
             "tailscale" | "funnel" | "cloudflared" if sub.as_deref() == Some("stop") => stop_what = Kind::parse(a),
             "--listen" | "-l" => {
                 let mut l = need(i);
-                if !l.contains(':') {
+                if l.starts_with('[') {
+                    if !l.contains("]:") {
+                        l = format!("{l}:{}", share::DEFAULT_PORT);
+                    }
+                } else if l.matches(':').count() > 1 {
+                    // Bare IPv6 address without brackets
+                    l = format!("[{l}]:{}", share::DEFAULT_PORT);
+                } else if !l.contains(':') {
                     l = format!("{l}:{}", share::DEFAULT_PORT);
                 } else if l.starts_with(':') {
                     l = format!("0.0.0.0{l}");
@@ -161,8 +169,16 @@ pub fn main(args: Vec<String>) {
                 i += 1;
             }
             "--port" => {
-                let p = need(i);
-                let host = opts.listen.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or("127.0.0.1".into());
+                let raw = need(i);
+                let p: u16 = raw.parse().ok().filter(|&p| p >= 1).unwrap_or_else(|| {
+                    eprintln!("x86sim serve: invalid --port {raw:?} (expected 1..=65535)");
+                    std::process::exit(2)
+                });
+                let host = if let Some(idx) = opts.listen.rfind("]:") {
+                    opts.listen[..=idx].to_string()
+                } else {
+                    opts.listen.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_else(|| "127.0.0.1".into())
+                };
                 opts.listen = format!("{host}:{p}");
                 i += 1;
             }
@@ -178,20 +194,27 @@ pub fn main(args: Vec<String>) {
                 i += 1;
             }
             "--ts-port" => {
-                opts.ts_port = need(i).parse().ok();
+                let raw = need(i);
+                let p: u16 = raw.parse().ok().filter(|&p| p >= 1).unwrap_or_else(|| {
+                    eprintln!("x86sim serve: invalid --ts-port {raw:?} (expected 443, 8443, or 10000)");
+                    std::process::exit(2)
+                });
+                opts.ts_port = Some(p);
                 i += 1;
             }
             "--ttl" => {
-                let t = share::parse_duration(&need(i));
-                opts.ttl_s = t;
-                link_ttl = t.unwrap_or(3600);
+                let raw = need(i);
+                let t = share::parse_duration(&raw).unwrap_or_else(|| {
+                    eprintln!("x86sim serve: invalid --ttl {raw:?} (expected positive duration like 30m, 2h, 1d)");
+                    std::process::exit(2)
+                });
+                opts.ttl_s = Some(t);
+                link_ttl = t;
                 i += 1;
             }
             "--require-token" => opts.require_token = true,
-            // new main tokens and no links of the last run (they are kept across restarts otherwise)
-            "--new-tokens" => {
-                let _ = std::fs::remove_file(share::tokens_path());
-            }
+            // Defer removing persisted tokens until argument parsing succeeds and the server actually starts.
+            "--new-tokens" => new_tokens = true,
             "--phone" => {
                 phone = Some(need(i));
                 i += 1;
@@ -293,23 +316,47 @@ pub fn main(args: Vec<String>) {
             println!("{} link, expires in {} min", if role == Role::Control { "control" } else { "view-only" }, link_ttl / 60);
         }
         _ if bg || share::status().is_some() => {
+            if new_tokens {
+                if let Err(e) = std::fs::remove_file(share::tokens_path()) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("x86sim serve: cannot clear saved tokens: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             let st = or_exit(share::start(&opts));
             print_urls(&st, phone_id.as_deref(), false);
             if open {
                 open_local(&st, phone_id.as_deref());
             }
         }
-        _ => run(opts, phone_id, open),
+        _ => {
+            if new_tokens {
+                if let Err(e) = std::fs::remove_file(share::tokens_path()) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("x86sim serve: cannot clear saved tokens: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            run(opts, phone_id, open);
+        }
     }
 }
 
 /// The server in this process (foreground; `--bg` and the other tools start it with `run` under setsid)
 fn run(opts: Options, phone: Option<String>, open: bool) {
     // a busy port moves on to the next one (up to 20 further)
-    let (host, port) = opts.listen.rsplit_once(':').map(|(h, p)| (h.to_string(), p.parse::<u16>().unwrap_or(share::DEFAULT_PORT))).unwrap_or(("127.0.0.1".into(), share::DEFAULT_PORT));
+    let (host, port) = opts.listen.rsplit_once(':').map(|(h, p)| {
+        let port = p.parse::<u16>().ok().filter(|&n| n >= 1).unwrap_or_else(|| {
+            eprintln!("x86sim serve: invalid listen port in {:?}", opts.listen);
+            std::process::exit(2)
+        });
+        (h.to_string(), port)
+    }).unwrap_or(("127.0.0.1".into(), share::DEFAULT_PORT));
     let host = host.trim_matches(|c| c == '[' || c == ']').to_string();
     let mut bound = None;
-    for p in port..port.saturating_add(20) {
+    for p in port..=port.saturating_add(19) {
         if let Ok(l) = std::net::TcpListener::bind((host.as_str(), p)) {
             bound = Some((l, p));
             break;

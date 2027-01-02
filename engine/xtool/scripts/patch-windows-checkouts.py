@@ -307,7 +307,10 @@ def _materialize_symlink_entry(
     if not _is_contained_in(target, repo_resolved):
         return False
     parent_resolved = entry.parent.resolve()
-    if target == parent_resolved / entry.name or target == parent_resolved:
+    entry_resolved = parent_resolved / entry.name
+    # Reject self-links and any self-ancestor directory symlink (e.g. a/b/link -> ../..)
+    # so shutil.copytree(target, entry) can never enter an infinite recursive copy loop.
+    if target == entry_resolved or target == parent_resolved or _is_contained_in(parent_resolved, target):
         return False
     if target.is_dir():
         if only_kind == "file":

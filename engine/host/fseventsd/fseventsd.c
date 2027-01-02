@@ -136,9 +136,9 @@ struct linux_inotify_event { int wd; uint32_t mask, cookie, len; char name[]; };
 
 static uint64_t now_us(void)
 {
-	struct timeval tv;
-	gettimeofday(&tv, NULL);
-	return (uint64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
 }
 
 static int under(const char* path, const char* root) // path is root or inside it
@@ -188,10 +188,10 @@ static FILE* histf;
 static int hist_lines;
 
 // per-path accumulated flags (fseventsd's in-memory buffer)
-struct accum { char* path; uint32_t flags; uint64_t t; uint64_t ino; uint32_t docid; };
+struct accum { char* path; uint32_t flags; uint64_t t; uint64_t ino; uint32_t docid; uid_t uid; gid_t gid; mode_t mode; int have_meta; };
 static struct accum* acc;
 static int nacc, capacc;
-static uint64_t acc_epoch;
+static uint64_t acc_sweep_at;
 
 // ---- persistence ----
 static void save_state(void)
@@ -311,9 +311,10 @@ static void load_state(void)
 }
 
 // ---- watches ----
-// wd -> path (watches[]), and path -> wd through a hash table (a device's data has ~20,000 directories)
-#define WHASH 65536
+// wd -> path (watches[]), and path -> wd through a dynamically rehashed open-addressing hash table
+// so tombstone buildup across long runs / CI soak tests never degrades to O(N) scans or silently drops watches.
 static int* whash; // wd + 1 per slot, 0 empty, -1 deleted (open addressing)
+static size_t whash_cap, whash_live, whash_used;
 static unsigned hash_path(const char* p)
 {
 	unsigned h = 2166136261u;
@@ -321,24 +322,54 @@ static unsigned hash_path(const char* p)
 		h = (h ^ (unsigned char)*p++) * 16777619u;
 	return h;
 }
+static void whash_rehash(size_t new_cap)
+{
+	int* nh = calloc(new_cap, sizeof *nh);
+	if (!nh)
+		return;
+	size_t live = 0;
+	for (int w = 0; w < nwatches; w++) {
+		if (!watches[w].path)
+			continue;
+		size_t mask = new_cap - 1;
+		for (size_t i = hash_path(watches[w].path) & mask, n = 0; n < new_cap; i = (i + 1) & mask, n++) {
+			if (!nh[i]) {
+				nh[i] = w + 1;
+				live++;
+				break;
+			}
+		}
+	}
+	free(whash);
+	whash = nh;
+	whash_cap = new_cap;
+	whash_live = live;
+	whash_used = live;
+}
 static int find_watch(const char* path)
 {
-	if (!whash)
+	if (!whash || !whash_cap)
 		return -1;
-	for (unsigned i = hash_path(path) % WHASH, n = 0; n < WHASH; i = (i + 1) % WHASH, n++) {
+	size_t mask = whash_cap - 1;
+	for (size_t i = hash_path(path) & mask, n = 0; n < whash_cap; i = (i + 1) & mask, n++) {
 		int v = whash[i];
 		if (!v)
 			return -1;
-		if (v > 0 && watches[v - 1].path && strcmp(watches[v - 1].path, path) == 0)
+		if (v > 0 && v - 1 < nwatches && watches[v - 1].path && strcmp(watches[v - 1].path, path) == 0)
 			return v - 1;
 	}
 	return -1;
 }
 static void hash_del(int wd)
 {
-	for (unsigned i = hash_path(watches[wd].path) % WHASH, n = 0; n < WHASH && whash[i]; i = (i + 1) % WHASH, n++)
+	if (!whash || !whash_cap)
+		return;
+	size_t mask = whash_cap - 1;
+	for (size_t i = hash_path(watches[wd].path) & mask, n = 0; n < whash_cap && whash[i]; i = (i + 1) & mask, n++)
 		if (whash[i] == wd + 1) {
 			whash[i] = -1;
+			if (whash_live > 0)
+				whash_live--;
 			return;
 		}
 }
@@ -346,7 +377,7 @@ static void hash_del(int wd)
 static void set_watch_path(int wd, char* path)
 {
 	if (!whash)
-		whash = calloc(WHASH, sizeof *whash);
+		whash_rehash(65536);
 	if (watches[wd].path) {
 		hash_del(wd);
 		free(watches[wd].path);
@@ -354,9 +385,19 @@ static void set_watch_path(int wd, char* path)
 	watches[wd].path = path;
 	if (!path)
 		return;
-	for (unsigned i = hash_path(path) % WHASH, n = 0; n < WHASH; i = (i + 1) % WHASH, n++)
+	if ((whash_used + 1) * 2 >= whash_cap) {
+		size_t target = (whash_live + 1) * 4 >= whash_cap ? whash_cap * 2 : whash_cap;
+		whash_rehash(target);
+	}
+	if (!whash || !whash_cap)
+		return;
+	size_t mask = whash_cap - 1;
+	for (size_t i = hash_path(path) & mask, n = 0; n < whash_cap; i = (i + 1) & mask, n++)
 		if (whash[i] <= 0) {
+			if (whash[i] == 0)
+				whash_used++;
 			whash[i] = wd + 1;
+			whash_live++;
 			return;
 		}
 }
@@ -375,12 +416,14 @@ static int outside_device(const char* path)
 	return 0;
 }
 
+static void overflow(void);
+
 // 1: watched now, 0: was watched already, -1: can't
 static int add_watch(const char* path)
 {
 	if (find_watch(path) >= 0)
 		return 0;
-	int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	if (fd < 0)
 		return -1;
 	char fdpath[64];
@@ -390,16 +433,21 @@ static int add_watch(const char* path)
 	close(fd);
 	if (wd < 0) {
 		LOG("inotify_add_watch %s: %ld", path, wd);
+		if (wd == -28 /* -ENOSPC */)
+			overflow();
 		return -1;
 	}
 	if (wd >= nwatches) {
-		int n = wd + 1024;
-		watches = realloc(watches, n * sizeof *watches);
-		memset(watches + nwatches, 0, (n - nwatches) * sizeof *watches);
+		int n = (int)wd + 1024;
+		struct watch* nw = realloc(watches, (size_t)n * sizeof *watches);
+		if (!nw)
+			return -1;
+		watches = nw;
+		memset(watches + nwatches, 0, (size_t)(n - nwatches) * sizeof *watches);
 		nwatches = n;
 	}
-	set_watch_path(wd, strdup(path));
-	watches[wd].wd = wd;
+	set_watch_path((int)wd, strdup(path));
+	watches[wd].wd = (int)wd;
 	DBG("watch %ld %s", wd, path);
 	return 1;
 }
@@ -414,42 +462,73 @@ static void rm_watch(int wd)
 
 static void raw_event(const char* path, uint32_t flags);
 
-// watch dir and everything under it; created: report what is found as created (a new directory's contents made before
-// its watch was in place)
+// watch dir and everything under it iteratively (closing DIR* before descending so deep trees never exhaust RLIMIT_NOFILE);
+// created: report what is found as created (a new directory's contents made before its watch was in place)
 // (a directory watched already has its tree watched, unless it is a stream root being set up: force)
-static void watch_tree_f(const char* dir, int created, int force)
+static void watch_tree_f(const char* root_dir, int created, int force)
 {
-	int w = add_watch(dir);
-	if (w < 0 || (w == 0 && !created && !force))
+	size_t qcap = 64, qhead = 0, qtail = 0;
+	char** q = malloc(qcap * sizeof *q);
+	if (!q)
 		return;
-	if (outside_device(dir) && !(home_dir && under(home_dir, dir)))
-		return;
-	DIR* d = opendir(dir);
-	if (!d)
-		return;
-	struct dirent* e;
-	while ((e = readdir(d))) {
-		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+	q[qtail++] = strdup(root_dir);
+	while (qhead < qtail) {
+		char* dir = q[qhead++];
+		int is_first = (qhead == 1);
+		int w = add_watch(dir);
+		if (w < 0 || (w == 0 && !created && !(is_first && force))) {
+			free(dir);
 			continue;
-		char* p;
-		if (asprintf(&p, "%s%s%s", dir, strcmp(dir, "/") ? "/" : "", e->d_name) < 0)
-			continue;
-		struct stat st;
-		if (lstat(p, &st) == 0) {
-			// (a file found with data was written too, before the watch saw it: fseventsd would say modified)
-			if (created)
-				raw_event(p, S_ISDIR(st.st_mode) ? FS_DIRCREATED | FS_ISDIR : FS_CREATED | (S_ISLNK(st.st_mode) ? FS_ISSYMLINK :
-					FS_ISFILE | (S_ISREG(st.st_mode) && st.st_size > 0 ? FS_MODIFIED : 0)));
-			// on the way to $HOME through a skipped directory: only that way
-			if (S_ISDIR(st.st_mode) && strcmp(p, statedir) && (!outside_device(dir) || (home_dir && under(home_dir, p))))
-				watch_tree_f(p, created, 0);
 		}
-		free(p);
+		if (outside_device(dir) && !(home_dir && under(home_dir, dir))) {
+			free(dir);
+			continue;
+		}
+		DIR* d = opendir(dir);
+		if (d) {
+			struct dirent* e;
+			while ((e = readdir(d))) {
+				if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+					continue;
+				char* p;
+				if (asprintf(&p, "%s%s%s", dir, strcmp(dir, "/") ? "/" : "", e->d_name) < 0)
+					continue;
+				struct stat st;
+				if (lstat(p, &st) == 0) {
+					// (a file found with data was written too, before the watch saw it: fseventsd would say modified)
+					if (created)
+						raw_event(p, S_ISDIR(st.st_mode) ? FS_DIRCREATED | FS_ISDIR : FS_CREATED | (S_ISLNK(st.st_mode) ? FS_ISSYMLINK :
+							FS_ISFILE | (S_ISREG(st.st_mode) && st.st_size > 0 ? FS_MODIFIED : 0)));
+					// on the way to $HOME through a skipped directory: only that way
+					if (S_ISDIR(st.st_mode) && strcmp(p, statedir) && (!outside_device(dir) || (home_dir && under(home_dir, p)))) {
+						if (qtail == qcap) {
+							size_t nc = qcap * 2;
+							char** nq = realloc(q, nc * sizeof *q);
+							if (nq) { q = nq; qcap = nc; }
+						}
+						if (qtail < qcap) {
+							q[qtail++] = p;
+							p = NULL;
+						}
+					}
+				}
+				free(p);
+			}
+			closedir(d);
+		}
+		// $HOME under this directory, through a link (guest /Volumes/SystemRoot): its tree too
+		if (home_dir && under(home_dir, dir) && strcmp(home_dir, dir)) {
+			if (qtail == qcap) {
+				size_t nc = qcap * 2;
+				char** nq = realloc(q, nc * sizeof *q);
+				if (nq) { q = nq; qcap = nc; }
+			}
+			if (qtail < qcap)
+				q[qtail++] = strdup(home_dir);
+		}
+		free(dir);
 	}
-	closedir(d);
-	// $HOME under this directory, through a link (guest /Volumes/SystemRoot): its tree too
-	if (home_dir && under(home_dir, dir) && strcmp(home_dir, dir))
-		watch_tree_f(home_dir, created, 0);
+	free(q);
 }
 static void watch_tree(const char* dir, int created) { watch_tree_f(dir, created, 0); }
 
@@ -642,11 +721,20 @@ static void raw_event(const char* path, uint32_t flags)
 	if (under(path, statedir))
 		return;
 	uint64_t t = now_us();
-	if (t - acc_epoch > ACCUM_WINDOW_US) {
-		for (int i = 0; i < nacc; i++)
-			free(acc[i].path);
-		nacc = 0;
-		acc_epoch = t;
+	// Evict only entries older than ACCUM_WINDOW_US so a recently created file never loses its cached ino/docid at a boundary wipe.
+	if (t >= acc_sweep_at && t - acc_sweep_at > 2000000ULL) {
+		int kept = 0;
+		for (int i = 0; i < nacc; i++) {
+			if (t >= acc[i].t && t - acc[i].t > ACCUM_WINDOW_US) {
+				free(acc[i].path);
+			} else {
+				if (kept != i)
+					acc[kept] = acc[i];
+				kept++;
+			}
+		}
+		nacc = kept;
+		acc_sweep_at = t;
 	}
 	int k;
 	for (k = 0; k < nacc; k++)
@@ -657,8 +745,9 @@ static void raw_event(const char* path, uint32_t flags)
 			capacc = capacc ? 2 * capacc : 64;
 			acc = realloc(acc, capacc * sizeof *acc);
 		}
-		acc[nacc++] = (struct accum){ strdup(path), 0, t, 0, 0 };
+		acc[nacc++] = (struct accum){ strdup(path), 0, t, 0, 0, 0, 0, 0, 0 };
 	}
+	acc[k].t = t;
 	uint32_t typ = flags & (FS_ISFILE | FS_ISDIR | FS_ISSYMLINK);
 	if (typ) // a path that became another kind of item: only that kind
 		acc[k].flags &= ~(FS_ISFILE | FS_ISDIR | FS_ISSYMLINK);
@@ -675,8 +764,15 @@ static void raw_event(const char* path, uint32_t flags)
 		acc[k].ino = ino;
 		acc[k].docid = docid;
 	}
+	struct stat st;
+	if (lstat(path, &st) == 0) {
+		acc[k].uid = st.st_uid;
+		acc[k].gid = st.st_gid;
+		acc[k].mode = st.st_mode;
+		acc[k].have_meta = 1;
+	}
 	uint64_t id = ++cur_id;
-	hist_add(id, acc[k].flags, path, t / 1000000, 1);
+	hist_add(id, acc[k].flags, path, (uint64_t)time(NULL), 1);
 	if (hist_lines > 2 * HISTORY_MAX)
 		hist_compact();
 	DBG("event %llu %08x %s", (unsigned long long)id, acc[k].flags, path);
@@ -759,6 +855,14 @@ static void written_add(uint64_t ino)
 	written[nwritten++] = ino;
 }
 
+static int written_has(uint64_t ino)
+{
+	for (int i = 0; ino && i < nwritten; i++)
+		if (written[i] == ino)
+			return 1;
+	return 0;
+}
+
 static int written_take(uint64_t ino)
 {
 	for (int i = 0; ino && i < nwritten; i++)
@@ -769,12 +873,46 @@ static int written_take(uint64_t ino)
 	return 0;
 }
 
+// Keep pending directory IN_MOVED_FROM across read() boundaries (short TTL) so split rename pairs don't drop subtree watches.
+static char* pending_movedfrom;
+static uint32_t pending_moved_cookie;
+static uint64_t pending_moved_at;
+
+static void expire_pending_movedfrom(uint64_t now)
+{
+	if (pending_movedfrom && now >= pending_moved_at && now - pending_moved_at > 500000ULL) {
+		drop_watches_under(pending_movedfrom);
+		free(pending_movedfrom);
+		pending_movedfrom = NULL;
+		pending_moved_cookie = 0;
+	}
+}
+
+static void reensure_roots_for(const char* path)
+{
+	for (int i = 0; i < nstreams; i++) {
+		struct stream* s = &streams[i];
+		if (!s->used)
+			continue;
+		for (int j = 0; j < s->npaths; j++) {
+			char* r = stream_root(s, j);
+			if (under(r, path) || under(path, r))
+				ensure_root(r);
+		}
+	}
+}
+
 static void handle_inotify(char* buf, long n)
 {
-	char* movedfrom = NULL; // a directory moved away; dropped unless its IN_MOVED_TO follows
-	uint32_t cookie = 0;
+	uint64_t now = now_us();
+	expire_pending_movedfrom(now);
 	for (char* p = buf; p < buf + n;) {
+		size_t rem = (size_t)(buf + n - p);
+		if (rem < sizeof(struct linux_inotify_event))
+			break;
 		struct linux_inotify_event* e = (struct linux_inotify_event*)p;
+		if (e->len > rem - sizeof(*e))
+			break;
 		p += sizeof *e + e->len;
 		if (e->mask & IN_Q_OVERFLOW) {
 			overflow();
@@ -788,18 +926,14 @@ static void handle_inotify(char* buf, long n)
 		}
 		const char* dir = watches[e->wd].path;
 		char* path;
-		if (e->len && e->name[0]) {
-			if (asprintf(&path, "%s%s%s", dir, strcmp(dir, "/") ? "/" : "", e->name) < 0)
+		size_t nlen = e->len ? strnlen(e->name, e->len) : 0;
+		if (nlen > 0) {
+			if (asprintf(&path, "%s%s%.*s", dir, strcmp(dir, "/") ? "/" : "", (int)nlen, e->name) < 0)
 				continue;
 		} else {
 			path = strdup(dir);
 		}
 		int isdir = (e->mask & IN_ISDIR) != 0;
-		if (movedfrom && !((e->mask & IN_MOVED_TO) && e->cookie == cookie)) {
-			drop_watches_under(movedfrom);
-			free(movedfrom);
-			movedfrom = NULL;
-		}
 		if (e->mask & IN_CREATE) {
 			raw_event(path, isdir ? FS_DIRCREATED | FS_ISDIR : FS_CREATED | item_type(path, 0));
 			if (isdir)
@@ -809,16 +943,22 @@ static void handle_inotify(char* buf, long n)
 		} else if (e->mask & IN_MOVED_FROM) {
 			raw_event(path, FS_RENAMED | item_type(path, isdir));
 			if (isdir) {
-				movedfrom = strdup(path);
-				cookie = e->cookie;
+				if (pending_movedfrom) {
+					drop_watches_under(pending_movedfrom);
+					free(pending_movedfrom);
+				}
+				pending_movedfrom = strdup(path);
+				pending_moved_cookie = e->cookie;
+				pending_moved_at = now;
 			}
 		} else if (e->mask & IN_MOVED_TO) {
 			raw_event(path, FS_RENAMED | item_type(path, isdir));
 			if (isdir) {
-				if (movedfrom && e->cookie == cookie) {
-					move_watches(movedfrom, path);
-					free(movedfrom);
-					movedfrom = NULL;
+				if (pending_movedfrom && e->cookie == pending_moved_cookie) {
+					move_watches(pending_movedfrom, path);
+					free(pending_movedfrom);
+					pending_movedfrom = NULL;
+					pending_moved_cookie = 0;
 				}
 				dir_appeared(path, 0);
 			}
@@ -829,24 +969,35 @@ static void handle_inotify(char* buf, long n)
 			if (!isdir && written_take(path_ino(path)))
 				raw_event(path, FS_MODIFIED | item_type(path, 0));
 		} else if (e->mask & IN_ATTRIB) {
-			// inotify doesn't say what changed. utimes sets the modification time to the change time; chmod / chown /
-			// xattrs change only the latter (fseventsd: chmod is "change owner", as Apple's simulator shows)
+			// Avoid emitting spurious mid-materialization FS_CHOWN while a file is actively open for write
+			// (e.g. fpsim2host clearing com.apple.decmpfs / futimens / setting purgeable xattr before close).
 			struct stat st;
-			uint32_t f = FS_CHOWN;
-			if (lstat(path, &st) == 0 && st.st_mtimespec.tv_sec == st.st_ctimespec.tv_sec &&
-				st.st_mtimespec.tv_nsec == st.st_ctimespec.tv_nsec)
-				f = FS_INODEMETA;
+			if (!isdir && lstat(path, &st) == 0 && S_ISREG(st.st_mode) && written_has((uint64_t)st.st_ino)) {
+				free(path);
+				continue;
+			}
+			uint32_t f = FS_XATTR;
+			if (lstat(path, &st) == 0) {
+				if (st.st_mtimespec.tv_sec == st.st_ctimespec.tv_sec &&
+					st.st_mtimespec.tv_nsec == st.st_ctimespec.tv_nsec) {
+					f = FS_INODEMETA;
+				} else {
+					for (int i = 0; i < nacc; i++) {
+						if (strcmp(acc[i].path, path) == 0 && acc[i].have_meta) {
+							if (acc[i].uid != st.st_uid || acc[i].gid != st.st_gid || acc[i].mode != st.st_mode)
+								f = FS_CHOWN;
+							break;
+						}
+					}
+				}
+			}
 			raw_event(path, f | item_type(path, isdir));
 		} else if (e->mask & (IN_DELETE_SELF | IN_MOVE_SELF)) {
-			// its parent reports it; a stream root deleted or moved away: watch for it to come back
-			if (e->mask & IN_DELETE_SELF)
-				rm_watch(e->wd);
+			// its parent reports it; a stream root deleted or moved away: drop stale watch and watch ancestor for it to come back
+			rm_watch(e->wd);
+			reensure_roots_for(path);
 		}
 		free(path);
-	}
-	if (movedfrom) {
-		drop_watches_under(movedfrom);
-		free(movedfrom);
 	}
 }
 
@@ -939,15 +1090,16 @@ static int evcmp_id(const void* a, const void* b)
 	return x < y ? -1 : x > y;
 }
 
-// send events to a stream's client (67000); returns 0 if the client is gone
-static int send_events(struct stream* s, struct ev* ev, int n)
+// send events to a stream's client (67000) WITHOUT holding mu across blocking 2s mach_msg sends;
+// returns 1 on success, 0 if client is gone, -1 on transient timeout/drop (caller marks s->dropped).
+static int send_events_unlocked(mach_port_t client, mach_port_t port, uint32_t sflags, struct ev* ev, int n)
 {
 	for (int base = 0; base < n; base += BATCH_MAX) {
 		int k = n - base < BATCH_MAX ? n - base : BATCH_MAX;
-		uint32_t* offs = malloc(4 * k);
-		uint32_t* flags = malloc(4 * k);
-		uint64_t* ids = malloc(8 * k);
-		size_t extra = ((s->flags & CF_EXTENDED) ? 8 : 0) + ((s->flags & CF_DOCID) ? 4 : 0);
+		uint32_t* offs = malloc(4 * (size_t)k);
+		uint32_t* flags = malloc(4 * (size_t)k);
+		uint64_t* ids = malloc(8 * (size_t)k);
+		size_t extra = ((sflags & CF_EXTENDED) ? 8 : 0) + ((sflags & CF_DOCID) ? 4 : 0);
 		size_t size = 0;
 		for (int i = 0; i < k; i++)
 			size += strlen(ev[base + i].path) + 1 + extra;
@@ -955,35 +1107,35 @@ static int send_events(struct stream* s, struct ev* ev, int n)
 		size_t o = 0;
 		for (int i = 0; i < k; i++) {
 			struct ev* e = &ev[base + i];
-			offs[i] = o;
+			offs[i] = (uint32_t)o;
 			flags[i] = e->flags;
 			ids[i] = e->id;
 			size_t l = strlen(e->path) + 1;
 			memcpy(strs + o, e->path, l);
 			o += l;
-			if (s->flags & CF_EXTENDED) {
+			if (sflags & CF_EXTENDED) {
 				memcpy(strs + o, &e->ino, 8);
 				o += 8;
 			}
-			if (s->flags & CF_DOCID) {
+			if (sflags & CF_DOCID) {
 				memcpy(strs + o, &e->docid, 4);
 				o += 4;
 			}
-			DBG("  -> stream %x: %llu %08x %s", s->port, (unsigned long long)e->id, e->flags, e->path);
+			DBG("  -> stream %x: %llu %08x %s", port, (unsigned long long)e->id, e->flags, e->path);
 		}
 		callback_msg m = { 0 };
 		m.h.msgh_bits = MACH_MSGH_BITS_COMPLEX | MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
 		m.h.msgh_size = sizeof m;
-		m.h.msgh_remote_port = s->client;
+		m.h.msgh_remote_port = client;
 		m.h.msgh_id = 67000;
 		m.body.msgh_descriptor_count = 4;
 		void* addr[4] = { offs, flags, ids, strs };
-		uint32_t sz[4] = { 4 * k, 4 * k, 8 * k, (uint32_t)size };
+		uint32_t sz[4] = { (uint32_t)(4 * k), (uint32_t)(4 * k), (uint32_t)(8 * k), (uint32_t)size };
 		for (int i = 0; i < 4; i++)
 			m.ool[i] = (mach_msg_ool_descriptor_t){ addr[i], FALSE, 0, MACH_MSG_VIRTUAL_COPY, MACH_MSG_OOL_DESCRIPTOR, sz[i] };
 		m.ndr = NDR_record;
-		m.n = m.c0 = m.c1 = m.c2 = k;
-		m.c3 = size;
+		m.n = m.c0 = m.c1 = m.c2 = (uint32_t)k;
+		m.c3 = (uint32_t)size;
 		kern_return_t kr = mach_msg(&m.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof m, 0, MACH_PORT_NULL, 2000, MACH_PORT_NULL);
 		free(offs);
 		free(flags);
@@ -992,12 +1144,33 @@ static int send_events(struct stream* s, struct ev* ev, int n)
 		if (kr == MACH_SEND_INVALID_DEST || kr == MACH_SEND_INVALID_RIGHT)
 			return 0;
 		if (kr) {
-			LOG("send to stream %x: %#x", s->port, kr);
-			s->dropped = 1; // the next batch says so
-			return 1;
+			LOG("send to stream %x: %#x", port, kr);
+			return -1;
 		}
 	}
 	return 1;
+}
+
+static struct stream* stream_for(mach_port_t port);
+
+static int send_events(struct stream* s, struct ev* ev, int n)
+{
+	mach_port_t client = s->client;
+	mach_port_t port = s->port;
+	uint32_t sflags = s->flags;
+	if (!client || mach_port_mod_refs(mach_task_self(), client, MACH_PORT_RIGHT_SEND, 1) != KERN_SUCCESS)
+		return 0;
+	pthread_mutex_unlock(&mu);
+	int rc = send_events_unlocked(client, port, sflags, ev, n);
+	mach_port_deallocate(mach_task_self(), client);
+	pthread_mutex_lock(&mu);
+	if (rc < 0) {
+		struct stream* cur = stream_for(port);
+		if (cur)
+			cur->dropped = 1;
+		return 1;
+	}
+	return rc;
 }
 
 static void stream_free(struct stream* s)
@@ -1029,13 +1202,26 @@ static void deliver(struct stream* s)
 			pend_add(s, cur_id, FS_MUSTSCAN | FS_USERDROPPED, s->paths[j]);
 		s->dropped = 0;
 	}
-	qsort(s->pend, s->npend, sizeof *s->pend, evcmp_id);
-	uint64_t last = s->pend[s->npend - 1].id;
-	int ok = send_events(s, s->pend, s->npend);
-	for (int i = 0; i < s->npend; i++)
-		free(s->pend[i].path);
+	if (!s->npend) {
+		s->deadline = 0;
+		return;
+	}
+	mach_port_t port = s->port;
+	struct ev* batch = s->pend;
+	int nbatch = s->npend;
+	s->pend = NULL;
 	s->npend = 0;
+	s->cappend = 0;
 	s->deadline = 0;
+	qsort(batch, (size_t)nbatch, sizeof *batch, evcmp_id);
+	uint64_t last = batch[nbatch - 1].id;
+	int ok = send_events(s, batch, nbatch);
+	for (int i = 0; i < nbatch; i++)
+		free(batch[i].path);
+	free(batch);
+	s = stream_for(port);
+	if (!s)
+		return;
 	s->last_delivery = now_us();
 	if (!ok) {
 		stream_free(s);
@@ -1048,16 +1234,21 @@ static void deliver(struct stream* s)
 // the history since s->since, then history-done
 static void replay(struct stream* s)
 {
+	if (!s || s->npaths <= 0)
+		return;
+	mach_port_t port = s->port;
 	int file = s->flags & CF_FILEEVENTS, n = 0, cap = 64;
-	struct ev* ev = malloc(cap * sizeof *ev);
+	struct ev* ev = malloc((size_t)cap * sizeof *ev);
 	char buf[2048];
 	uint64_t maxid = 0;
+	uint64_t since = s->since;
+	char* root = strdup(s->paths[0]);
 	if (s->since < hist_floor)
 		// part of what was asked for is no longer kept: rescan, as fseventsd says when its history was purged
 		for (int j = 0; j < s->npaths; j++) {
 			ev[n++] = (struct ev){ hist_floor, FS_MUSTSCAN | FS_USERDROPPED, strdup(s->paths[j]), 0, 0 };
 			if (n == cap)
-				ev = realloc(ev, (cap *= 2) * sizeof *ev);
+				ev = realloc(ev, (size_t)(cap *= 2) * sizeof *ev);
 		}
 	for (int i = 0; i < hcount; i++) {
 		struct hist* h = &hist[(hhead + i) % HISTORY_MAX];
@@ -1072,7 +1263,7 @@ static void replay(struct stream* s)
 				break;
 		if (k == n) {
 			if (n == cap)
-				ev = realloc(ev, (cap *= 2) * sizeof *ev);
+				ev = realloc(ev, (size_t)(cap *= 2) * sizeof *ev);
 			ev[n++] = (struct ev){ 0, 0, strdup(p), 0, 0 };
 			if (file)
 				item_ids(h->path, &ev[n - 1].ino, &ev[n - 1].docid);
@@ -1083,21 +1274,32 @@ static void replay(struct stream* s)
 		if (h->id > maxid)
 			maxid = h->id;
 	}
-	qsort(ev, n, sizeof *ev, evcmp_path);
+	qsort(ev, (size_t)n, sizeof *ev, evcmp_path);
 	int ok = !n || send_events(s, ev, n);
 	for (int i = 0; i < n; i++)
 		free(ev[i].path);
 	free(ev);
-	if (!ok)
+	s = stream_for(port);
+	if (!ok) {
+		free(root);
+		if (s)
+			stream_free(s);
 		return;
-	char* root = s->paths[0];
-	struct ev done = { maxid ? maxid : s->since, FS_HISTORYDONE, root, 0, 0 };
-	send_events(s, &done, 1);
+	}
+	if (s && root) {
+		struct ev done = { maxid ? maxid : since, FS_HISTORYDONE, root, 0, 0 };
+		if (!send_events(s, &done, 1)) {
+			s = stream_for(port);
+			if (s)
+				stream_free(s);
+		}
+	}
+	free(root);
 }
 
 static char** copy_paths(uint32_t* offs, uint32_t n, const char* strs, uint32_t size)
 {
-	char** v = calloc(n + 1, sizeof *v);
+	char** v = calloc((size_t)n + 1, sizeof *v);
 	for (uint32_t i = 0; i < n; i++) {
 		if (!offs || offs[i] >= size) {
 			v[i] = strdup("/");
@@ -1111,7 +1313,7 @@ static char** copy_paths(uint32_t* offs, uint32_t n, const char* strs, uint32_t 
 	return v;
 }
 
-static void reply(mach_msg_header_t* req, mach_msg_header_t* r, mach_msg_size_t size)
+static kern_return_t reply(mach_msg_header_t* req, mach_msg_header_t* r, mach_msg_size_t size)
 {
 	r->msgh_bits |= MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(req->msgh_bits), 0);
 	r->msgh_size = size;
@@ -1119,9 +1321,11 @@ static void reply(mach_msg_header_t* req, mach_msg_header_t* r, mach_msg_size_t 
 	r->msgh_local_port = MACH_PORT_NULL;
 	r->msgh_id = req->msgh_id + 100;
 	kern_return_t kr = mach_msg(r, MACH_SEND_MSG | MACH_SEND_TIMEOUT, size, 0, MACH_PORT_NULL, 2000, MACH_PORT_NULL);
-	if (kr)
+	if (kr == KERN_SUCCESS)
+		req->msgh_remote_port = MACH_PORT_NULL;
+	else
 		LOG("reply %d: %#x", req->msgh_id, kr);
-	req->msgh_remote_port = MACH_PORT_NULL;
+	return kr;
 }
 
 static void reply_ret(mach_msg_header_t* req, kern_return_t ret)
@@ -1143,11 +1347,30 @@ static void handle_register(mach_msg_header_t* h)
 	}
 	mach_msg_port_descriptor_t* pd = newform ? &q->port : &o->port;
 	mach_msg_ool_descriptor_t* ool = newform ? q->ool : o->ool;
+	uint32_t np = newform ? q->npaths : o->npaths;
+	uint32_t max_np = ool[0].size / 4;
+	if (np > max_np)
+		np = max_np;
+	if (np > 4096)
+		np = 4096;
+	if (np == 0) {
+		reply_ret(h, MIG_BAD_ARGUMENTS);
+		return;
+	}
+	uint32_t ne = 0;
+	if (newform) {
+		ne = q->nexcl;
+		uint32_t max_ne = ool[2].size / 4;
+		if (ne > max_ne)
+			ne = max_ne;
+		if (ne > 4096)
+			ne = 4096;
+	}
 	int k;
 	for (k = 0; k < nstreams && streams[k].used; k++)
 		;
 	if (k == nstreams) {
-		streams = realloc(streams, ++nstreams * sizeof *streams);
+		streams = realloc(streams, (size_t)(++nstreams) * sizeof *streams);
 		memset(&streams[k], 0, sizeof *streams);
 	}
 	struct stream* s = &streams[k];
@@ -1155,15 +1378,11 @@ static void handle_register(mach_msg_header_t* h)
 	s->client = pd->name;
 	pd->name = MACH_PORT_NULL;
 	s->dev = newform ? q->dev : o->dev;
-	s->npaths = newform ? q->npaths : o->npaths;
-	if (s->npaths > ool[0].size / 4)
-		s->npaths = ool[0].size / 4;
-	s->paths = copy_paths(ool[0].address, s->npaths, ool[1].address, ool[1].size);
-	if (newform) {
-		s->nexcl = q->nexcl;
-		if (s->nexcl > (int)(ool[2].size / 4))
-			s->nexcl = ool[2].size / 4;
-		s->excl = copy_paths(ool[2].address, s->nexcl, ool[3].address, ool[3].size);
+	s->npaths = (int)np;
+	s->paths = copy_paths(ool[0].address, np, ool[1].address, ool[1].size);
+	if (newform && ne > 0) {
+		s->nexcl = (int)ne;
+		s->excl = copy_paths(ool[2].address, ne, ool[3].address, ool[3].size);
 	}
 	s->latency = newform ? q->latency : o->latency;
 	s->flags = newform ? q->flags : o->flags;
@@ -1189,7 +1408,10 @@ static void handle_register(mach_msg_header_t* h)
 	r.h.msgh_bits = MACH_MSGH_BITS_COMPLEX;
 	r.body.msgh_descriptor_count = 1;
 	r.port = (mach_msg_port_descriptor_t){ .name = s->port, .disposition = MACH_MSG_TYPE_MAKE_SEND, .type = MACH_MSG_PORT_DESCRIPTOR };
-	reply(h, &r.h, sizeof r);
+	if (reply(h, &r.h, sizeof r) != KERN_SUCCESS) {
+		stream_free(s);
+		return;
+	}
 	if (s->since != SINCE_NOW) {
 		drain();
 		replay(s);
@@ -1261,6 +1483,10 @@ static void handle(mach_msg_header_t* h)
 		break;
 	}
 	case 66004: { // last event id before a time
+		if (h->msgh_size < sizeof(dev_req)) {
+			reply_ret(h, MIG_BAD_ARGUMENTS);
+			break;
+		}
 		dev_req* q = (dev_req*)h;
 		u64_rep r = { .ndr = NDR_record };
 		uint64_t t = q->v + 978307200; // CFAbsoluteTime -> Unix time
@@ -1275,6 +1501,10 @@ static void handle(mach_msg_header_t* h)
 		break;
 	}
 	case 66005: { // purge up to an id
+		if (h->msgh_size < sizeof(dev_req)) {
+			reply_ret(h, MIG_BAD_ARGUMENTS);
+			break;
+		}
 		dev_req* q = (dev_req*)h;
 		u32_rep r = { .ndr = NDR_record };
 		while (hcount && hist[hhead].id <= q->v) {
@@ -1336,19 +1566,20 @@ int main(void)
 	uint64_t saved_id = cur_id, saved_at = 0;
 	for (;;) {
 		// the next stream due
-		uint64_t due = 0;
+		uint64_t due = 0, cur_snap = 0;
 		pthread_mutex_lock(&mu);
 		for (int i = 0; i < nstreams; i++)
 			if (streams[i].used && streams[i].deadline && (!due || streams[i].deadline < due))
 				due = streams[i].deadline;
+		cur_snap = cur_id;
 		pthread_mutex_unlock(&mu);
 		uint64_t t = now_us();
 		mach_msg_option_t opt = MACH_RCV_MSG | MACH_RCV_LARGE;
 		mach_msg_timeout_t to = 0;
 		if (due) {
 			opt |= MACH_RCV_TIMEOUT;
-			to = due > t ? (due - t + 999) / 1000 : 0;
-		} else if (cur_id != saved_id) {
+			to = due > t ? (mach_msg_timeout_t)((due - t + 999) / 1000) : 0;
+		} else if (cur_snap != saved_id) {
 			opt |= MACH_RCV_TIMEOUT;
 			to = 1000;
 		}

@@ -24,6 +24,7 @@ pub mod simaudio;
 pub mod simctl;
 pub mod simdevice;
 pub mod simenv;
+pub mod simhw;
 pub mod simtouch;
 pub mod test;
 pub mod xcresult;
@@ -33,7 +34,7 @@ pub mod xip;
 use std::io::Write;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-const TOOLS: &str = "boot, debug, simctl, simdevice, devctl, simtouch, fbring, fb2png, framecheck, fpsmeter, limits, saved, pairs, simenv, jetsam, simaudio, mdnsresponder, mdnsbroker, fmrelay, prefetch, placeapp, mkplacement, mksimdevice, device, applesim, runtime, test, xcresult, xcrt, xip";
+const TOOLS: &str = "boot, debug, simctl, simdevice, devctl, simtouch, fbring, fb2png, framecheck, fpsmeter, limits, saved, pairs, simenv, simhw, jetsam, simaudio, mdnsresponder, mdnsbroker, fmrelay, prefetch, placeapp, mkplacement, mksimdevice, device, applesim, runtime, test, xcresult, xcrt, xip";
 
 pub fn main(mut a: Vec<String>) -> std::process::ExitCode {
     let tool = if a.is_empty() { String::new() } else { a.remove(0) };
@@ -53,6 +54,7 @@ pub fn main(mut a: Vec<String>) -> std::process::ExitCode {
         "saved" => saved::main(a),
         "pairs" => pairs::main(a),
         "simenv" => simenv::main(a),
+        "simhw" => simhw::main(a),
         "jetsam" => jetsam::main(a),
         "simaudio" => simaudio::main(a),
         "mdnsresponder" => mdnsresponder::main(a),

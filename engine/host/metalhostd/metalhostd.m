@@ -45,7 +45,7 @@ extern pid_t x86_xpc_connection_get_pid(xpc_connection_t c) __asm__("_xpc_connec
 extern __thread pid_t g_vkmtl_client_pid;
 static void (*real_set_event_handler)(xpc_connection_t, xpc_handler_t);
 static void guarded_set_event_handler(xpc_connection_t c, xpc_handler_t h) {
-	xpc_handler_t hc = Block_copy(h);  // MRC: kept for the connection's lifetime
+	xpc_handler_t hc = Block_copy(h);  // MRC: wrapper block copies hc; release our local +1 below
 	real_set_event_handler(c, ^(xpc_object_t e) {
 		if (xpc_get_type(e) != XPC_TYPE_DICTIONARY) { hc(e); return; }
 		xpc_connection_t r = xpc_dictionary_get_remote_connection(e);
@@ -64,6 +64,8 @@ static void guarded_set_event_handler(xpc_connection_t c, xpc_handler_t h) {
 			fprintf(stderr, "metalhostd: pid %d init (connectionType %lld, processRef %llu) found no application\n",
 				x86_xpc_connection_get_pid(r), xpc_dictionary_get_int64(e, "connectionType"), xpc_dictionary_get_uint64(e, "processRef"));
 	});
+	// The copied wrapper block now owns hc; release our local copy so per-client handlers do not leak (-fno-objc-arc).
+	if (hc) Block_release(hc);
 }
 
 // x86Sim Platforms 1: tvOS / watchOS have MTLSimImplementation and MetalSerializer in the dyld shared cache, where their

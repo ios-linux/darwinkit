@@ -62,7 +62,8 @@ pub fn run(inst: &Instance, mut args: Vec<String>) -> Result<()> {
             match follow {
                 // like tail -f for S seconds: print what comes
                 Some(s) => {
-                    let end = std::time::Instant::now() + Duration::from_secs_f64(s);
+                    anyhow::ensure!(s.is_finite() && s >= 0.0, "--follow must be a finite non-negative number");
+                    let end = std::time::Instant::now() + x86sim_core::safe_duration_secs(s, 0.0, 86_400.0);
                     if q.since_ts.is_none() {
                         print(net::log(inst, &q, None));
                     }

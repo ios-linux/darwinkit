@@ -68,9 +68,14 @@ const SLOT_ALIGN: u64 = 64 << 10;
 const POOL_TOTAL: u64 = 2 << 20;
 const POOL_REGION: u64 = 32 << 10;
 
-/// The checkout's command line, <root>/cli/x86sim
+/// The active x86sim CLI binary (AppImage-safe via current_exe, falling back to `<root>/cli/x86sim`).
 pub fn x86sim_cli() -> PathBuf {
-    repo_root().join("cli/x86sim")
+    let b = bin();
+    if b.is_file() {
+        b
+    } else {
+        repo_root().join("cli/x86sim")
+    }
 }
 
 pub fn repo_root() -> PathBuf {

@@ -107,7 +107,7 @@ struct Cli {
 const SIMCTL: &[&str] = &["install", "uninstall", "launch", "terminate", "get_app_container", "listapps", "push", "location", "privacy", "addmedia", "addcontact", "log", "io", "pidof", "spawn"];
 const SETTINGS: &[&str] = &["ui", "status_bar", "statusbar", "pbcopy", "pbpaste", "pbsync", "keychain", "locale", "timezone", "fidelity", "erase", "clone"];
 // input through the SimulatorHID stand-in, in device pixels (x86sim ctl simtouch)
-const SIMTOUCH: &[&str] = &["pinch", "pan2", "home", "lock", "crown", "openurl", "app", "dismiss", "raw", "button", "shake", "rotate", "orientation", "biometric", "gamepad", "memwarn", "pointer", "gesture", "appswitcher", "standby", "trackpad"];
+const SIMTOUCH: &[&str] = &["pinch", "pan2", "edgeswipe", "home", "lock", "crown", "openurl", "app", "dismiss", "raw", "button", "shake", "rotate", "orientation", "biometric", "gamepad", "memwarn", "pointer", "gesture", "appswitcher", "standby", "trackpad"];
 // the agent commands, in points (ax)
 const AX: &[&str] = &["snapshot", "snap", "find", "long-press", "scroll", "scroll-to", "wait-for", "press", "fill", "drag", "set-value", "expect", "app-state", "audio-state", "audio-interrupt", "remote-command", "ps", "type", "keyboard", "gpu", "translator", "capture", "compare", "documents", "docs", "net", "record"];
 
@@ -221,6 +221,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
         "start" | "stop" | "restart" => not(&[]),
         "env" => not(&["show", "help"]),
+        "simhw" => not(&["status", "cam", "ble", "storekit", "apns", "auth", "motion", "net"]),
         c if SIMCTL.contains(&c) => n >= 2 || c == "listapps",
         c if SETTINGS.contains(&c) => n >= 2 || ["erase", "keychain", "ui", "fidelity", "timezone", "locale", "pbpaste", "pbsync"].contains(&c),
         _ => false,
@@ -240,8 +241,8 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         rest.insert(0, first.to_string());
         rest
     };
-    let num = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-');
-    let capture_options = a.iter().any(|x| x.starts_with("--marks") || x == "--target" || x == "--scale");
+    let num = |s: &str| is_finite_num(s);
+    let capture_options = a.iter().any(|x| x == "--marks" || x.starts_with("--marks=") || x == "--target" || x == "--scale");
     match c {
         "help" | "-h" | "--help" => {
             print!("{HELP}");
@@ -292,7 +293,7 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "inspect" => Ok(Done::Code(x86sim_core::share::inspect::cli(&a))),
         "profile" => Ok(Done::Code(x86sim_core::profile::cli(&a))),
         "text" => ctl(ctl::simtouch::main, vec!["text".into(), a.join(" ")]),
-        "fps" => ctl(ctl::fpsmeter::main, vec![a.first().cloned().unwrap_or("10".into())]),
+        "fps" => ctl(ctl::fpsmeter::main, a),
         c if AX.contains(&c) => Ok(Done::Exit(ax::main(with(c, a)))),
         c if SIMTOUCH.contains(&c) => ctl(ctl::simtouch::main, with(c, a)),
         "check" | "host-check" => {
@@ -320,8 +321,8 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "debug" => ctl(ctl::debug::main, a),
         c if SIMCTL.contains(&c) => ctl(ctl::simctl::main, with(c, a)),
         "limits" => match a.first().map(String::as_str) {
-            Some("set" | "device" | "check" | "gate" | "release" | "status" | "park" | "unpark" | "keep" | "front" | "cancel") => ctl(ctl::limits::main, a),
-            _ => ctl(ctl::limits::main, with("status", a)),
+            None | Some("--json") => ctl(ctl::limits::main, with("status", a)),
+            Some(_) => ctl(ctl::limits::main, a),
         },
         "start" | "stop" | "restart" => sim(c, &a, picked),
         "pool" => Ok(Done::Exit(pool::main(a))),
@@ -333,6 +334,7 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
             ctl(ctl::devctl::main, with(if c == "statusbar" { "status_bar" } else { c }, a))
         }
         "env" => ctl(ctl::simenv::main, a),
+        "simhw" => ctl(ctl::simhw::main, a),
         "saved" => ctl(ctl::saved::main, a),
         // simctl's <device> first, always (Apple's "Invalid device: X", exit 148, when it names none)
         "appinfo" | "install_app_data" | "icloud_sync" | "getenv" | "upgrade" => {
@@ -359,11 +361,15 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "dev" => Ok(Done::Exit(dev::main(a))),
         "account" => Ok(Done::Exit(account::main(a))),
         "devapp" => Ok(Done::Exit(devapp::main(a))),
-        "repos" | "upstream-sync" => exec({
-            let mut r = Command::new(aot::repo_root().join("cli/libexec/repos.sh"));
-            r.args(if c == "upstream-sync" { with(c, a) } else { a });
-            r
-        }),
+        "repos" | "upstream-sync" => {
+            let script = aot::repo_root().join("cli/libexec/repos.sh");
+            anyhow::ensure!(script.is_file(), "x86sim {c}: only available in a source checkout ({} not found)", script.display());
+            exec({
+                let mut r = Command::new(script);
+                r.args(if c == "upstream-sync" { with(c, a) } else { a });
+                r
+            })
+        }
         _ => {
             eprint!("x86sim: unknown command {c}\n{HELP}");
             Ok(Done::Code(2))
@@ -461,9 +467,14 @@ fn logs(a: Vec<String>) -> Result<Done> {
     })
 }
 
+#[cfg(any(unix, test))]
+fn is_finite_num(s: &str) -> bool {
+    !s.is_empty() && s.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::leading;
+    use super::{is_finite_num, leading, AX, SIMTOUCH};
 
     #[test]
     fn leading_device() {
@@ -475,5 +486,17 @@ mod tests {
         assert!(l("erase", &["qa"]) && !l("pbcopy", &["text"]) && !l("env", &["--dry-run"]) && !l("env", &["show"]));
         assert!(l("record", &["qa", "stop"]) && !l("record", &["start", "a.mp4"]));
         assert!(!l("snapshot", &["qa"]) && !l("logs", &["job"]) && l("logs", &["qa", "job"]));
+    }
+
+    #[test]
+    fn subcommand_tables_and_num_parser() {
+        assert!(SIMTOUCH.contains(&"edgeswipe"));
+        assert!(AX.contains(&"docs"));
+        assert!(is_finite_num("120"));
+        assert!(is_finite_num("-3.5"));
+        assert!(!is_finite_num("-"));
+        assert!(!is_finite_num(".."));
+        assert!(!is_finite_num("NaN"));
+        assert!(!is_finite_num("inf"));
     }
 }

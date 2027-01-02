@@ -6,6 +6,7 @@ pub mod jetsam;
 pub mod mdns;
 pub mod prefetch;
 pub mod simaudio;
+pub mod simhw;
 
 use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

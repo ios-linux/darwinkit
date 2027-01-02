@@ -241,7 +241,7 @@ pub fn pidof(dev: &Dev, bid: &str, wait: f64) -> Result<Option<u32>> {
         let app_at = |i: usize| a.get(i).is_some_and(|x| x.ends_with(&exe) && x.contains(&path));
         app_at(0) || (a[0].ends_with("/arm64host") && app_at(1)) || (a.iter().take(2).any(|x| x.ends_with("xpcproxy_sim")) && a.iter().skip(1).take(2).any(|x| x.contains(&label)))
     };
-    let end = Instant::now() + Duration::from_secs_f64(wait.max(0.0));
+    let end = Instant::now() + crate::safe_duration_secs(wait, 0.0, 86_400.0);
     let min_tries = if wait > 0.0 { 3usize } else { 1usize };
     for tries in 1usize.. {
         let candidates = dev_subtree_pids(dev).unwrap_or_default();
@@ -783,7 +783,7 @@ pub fn run_in_device(dev: &Dev, path: &str, args: &[String], env: &Map<String, V
     let r = check(request(dev, "spawn", json!({"path": path, "args": args, "env": env, "stdout": o}), 60)?, "spawn")?;
     let (outf, exitf) = (dev.data().join(&o), dev.data().join(format!("{o}.exit")));
     let mut pos = 0u64;
-    let end = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
+    let end = Instant::now() + crate::safe_duration_secs(timeout, 0.0, 86_400.0);
     let st = loop {
         let done = exitf.exists();
         if let Ok(mut f) = std::fs::File::open(&outf) {

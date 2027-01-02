@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <time.h>
@@ -774,9 +775,7 @@ static void wheel_screen_pt(double* w, double* h) {
 	}
 	*w = sw; *h = sh;
 }
-static struct screen* cur_screen;
 static void wheel_out_touch(const char* phase, double x, double y) {
-	if (!strcmp(phase, "down")) wheel_screen = cur_screen;
 	send_touch(wheel_screen ? wheel_screen : &screens[0], phase, x, y, 0);
 }
 static void wheel_out_pointer_at(double x, double y) { pointer_send(x, y, pointer_buttons, pointer_buttons, 1); }
@@ -818,22 +817,28 @@ static void handle_line(char* line, Client* cl) {
 	double x = 0, y = 0, x2 = 0, y2 = 0;
 	unsigned usage = 0, page = 7, scr = 0;
 	int skip = 0, n;
-	if (line[0] == '@' && sscanf(line, "@%u %n", &scr, &skip) == 1 && skip > 0) {   // another display's touch
-		struct screen* s = screen_by_id(scr);
-		if (!s) { slog("no touchscreen for display %u", scr); return; }
-		struct screen* was = cur_screen;
-		cur_screen = s;
-		handle_line(line + skip, cl);
-		cur_screen = was;
-		return;
+	// Resolve @<screen_id> prefix iteratively (no stack recursion and no shared global cur_screen race across pause_ms).
+	struct screen* s = &screens[0];
+	while (line[0] == '@' && sscanf(line, "@%u %n", &scr, &skip) == 1 && skip > 0) {
+		struct screen* found = screen_by_id(scr);
+		if (!found) { slog("no touchscreen for display %u", scr); return; }
+		s = found;
+		line += skip;
 	}
-	struct screen* s = cur_screen ? cur_screen : &screens[0];
 	if (platform == P_TV && (!strncmp(line, "touch", 5))) { slog("no touchscreen on this device: %s", line); return; }
 	if (!strncmp(line, "raw ", 4)) {   // a message's bytes from 0x18 (debugging: tests/indigo)
 		size_t len = strlen(line + 4) / 2;
-		if (len < 8) return;
-		uint8_t* m = calloc(1, 0x18 + len + 0xa0);
+		if (len < 8 || len > 4096) return;
+		size_t alloc_sz = 0x18 + len + 0xa0;
+		uint8_t* m = calloc(1, alloc_sz);
+		if (!m) return;
 		for (size_t i = 0; i < len; i++) sscanf(line + 4 + 2 * i, "%2hhx", &m[0x18 + i]);
+		uint32_t msz = ind_size(m);
+		if (msz < 0x18 || msz > alloc_sz) {
+			slog("raw: payload size %u exceeds allocated %zu bytes", msz, alloc_sz);
+			free(m);
+			return;
+		}
 		send_msg(m);
 		return;
 	}
@@ -841,6 +846,8 @@ static void handle_line(char* line, Client* cl) {
 		static int started;
 		if (!started) { started = 1; pthread_t th; pthread_create(&th, NULL, wheel_thread, NULL); pthread_detach(th); }
 		note_input();
+		if (wheel_screen && wheel_screen != s && wh.mode == WM_FINGER) wheel_lift();
+		wheel_screen = s;
 		if (wheel_command(line)) pthread_cond_signal(&wheel_cv);
 		return;
 	}
@@ -1023,6 +1030,23 @@ static void handle_line(char* line, Client* cl) {
 	if (*line) slog("unknown command: %s", line);
 }
 
+static int write_all_poll(int fd, const void* data, size_t len) {
+	const uint8_t* p = (const uint8_t*)data;
+	while (len > 0) {
+		ssize_t w = write(fd, p, len);
+		if (w > 0) { p += (size_t)w; len -= (size_t)w; continue; }
+		if (w < 0 && errno == EINTR) continue;
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+			int pr = poll(&pfd, 1, 200);
+			if (pr > 0 && (pfd.revents & POLLOUT)) continue;
+			if (pr < 0 && errno == EINTR) continue;
+		}
+		return -1;
+	}
+	return 0;
+}
+
 static int handle_client_bytes(int fd, char* buf, size_t* n_io) {
 	size_t n = *n_io;
 	ssize_t r = read(fd, buf + n, 4095 - n);
@@ -1032,11 +1056,11 @@ static int handle_client_bytes(int fd, char* buf, size_t* n_io) {
 	}
 	if (r == 0) return 0;
 	n += (size_t)r;
-	buf[n] = 0;
 	Client cl = { fd };
 	char* start = buf;
+	char* end = buf + n;
 	char* nl;
-	while ((nl = strchr(start, '\n'))) {
+	while ((nl = memchr(start, '\n', (size_t)(end - start)))) {
 		*nl = 0;
 		if (nl > start && nl[-1] == '\r') nl[-1] = 0;
 		if (!strcmp(start, "ping")) {
@@ -1045,7 +1069,7 @@ static int handle_client_bytes(int fd, char* buf, size_t* n_io) {
 			pthread_mutex_unlock(&port_mu);
 			char reply[32];
 			int len = snprintf(reply, sizeof reply, "pong hid=%d\n", hid);
-			if (write(fd, reply, (size_t)len) != len) slog("ping: reply not written: errno %d", errno);
+			if (len > 0 && write_all_poll(fd, reply, (size_t)len) != 0) slog("ping: reply not written: errno %d", errno);
 			start = nl + 1;
 			continue;
 		}
@@ -1054,8 +1078,8 @@ static int handle_client_bytes(int fd, char* buf, size_t* n_io) {
 		pthread_mutex_unlock(&cmd_mu);
 		start = nl + 1;
 	}
-	n = strlen(start);
-	memmove(buf, start, n);
+	n = (size_t)(end - start);
+	if (n > 0) memmove(buf, start, n);
 	if (n >= 4095) n = 0;
 	*n_io = n;
 	return 1;
@@ -1103,11 +1127,13 @@ static int listen_socket(void) {
 	}
 	if (!linked) snprintf(bound, sizeof(bound), "%s", path);
 	int s = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (s < 0) { slog("cannot create socket: errno %d", errno); return -1; }
 	a.sun_family = AF_UNIX;
 	strlcpy(a.sun_path, bound, sizeof(a.sun_path));
 	unlink(bound);
 	if (bind(s, (struct sockaddr*)&a, sizeof(a)) != 0 || listen(s, 8) != 0) {
 		slog("cannot listen on %s: errno %d", bound, errno);
+		close(s);
 		return -1;
 	}
 	if (linked) {
@@ -1120,6 +1146,7 @@ static int listen_socket(void) {
 }
 
 int main(void) {
+	signal(SIGPIPE, SIG_IGN);
 	data_dir = getenv("SIMULATOR_SHARED_RESOURCES_DIRECTORY");
 	char lp[1100];
 	snprintf(lp, sizeof lp, "%s/var/log/x86sim-indigohid.log", data_dir ? data_dir : "/tmp");
@@ -1194,8 +1221,8 @@ int main(void) {
 			continue;
 		}
 		for (int i = 0; i < nclients; ) {
-			if (pfds[i + 1].revents & (POLLIN | POLLHUP | POLLERR)) {
-				if (!handle_client_bytes(clients[i].fd, clients[i].buf, &clients[i].n)) {
+			if (pfds[i + 1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
+				if ((pfds[i + 1].revents & POLLNVAL) || !handle_client_bytes(clients[i].fd, clients[i].buf, &clients[i].n)) {
 					close(clients[i].fd);
 					if (i < nclients - 1) {
 						clients[i] = clients[nclients - 1];
@@ -1212,6 +1239,8 @@ int main(void) {
 			struct sockaddr_un peer; socklen_t plen = sizeof(peer);
 			int c = accept(s, (struct sockaddr*)&peer, &plen);
 			if (c >= 0) {
+				int one = 1;
+				setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 				if (nclients < MAX_CLIENTS) {
 					int fl = fcntl(c, F_GETFL, 0);
 					if (fl >= 0) fcntl(c, F_SETFL, fl | O_NONBLOCK);
@@ -1220,8 +1249,8 @@ int main(void) {
 					nclients++;
 				} else {
 					pthread_t ct;
-					pthread_create(&ct, NULL, client_thread, (void*)(intptr_t)c);
-					pthread_detach(ct);
+					if (pthread_create(&ct, NULL, client_thread, (void*)(intptr_t)c) == 0) pthread_detach(ct);
+					else close(c);
 				}
 			}
 		}

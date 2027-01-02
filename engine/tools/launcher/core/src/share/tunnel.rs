@@ -170,12 +170,13 @@ impl Tunnel {
                 let sub = if kind == Kind::Funnel { "funnel" } else { "serve" };
                 // `tailscale serve` waits forever when Serve / Funnel is not enabled for the tailnet yet (it prints the
                 // admin page to enable it at and polls): read its output with a deadline and hand that link on
-                let child = Command::new(&ts)
+                let mut ts_cmd = Command::new(&ts);
+                ts_cmd
                     .args([sub, "--bg", "--yes", &format!("--https={port}"), &format!("http://127.0.0.1:{local_port}")])
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn();
+                    .stderr(Stdio::piped());
+                let child = crate::proc_guard::spawn_guarded(&mut ts_cmd);
                 match child {
                     Ok(mut c) => {
                         let text = Arc::new(Mutex::new(String::new()));
@@ -238,7 +239,7 @@ impl Tunnel {
                     }
                 }
                 cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-                match cmd.spawn() {
+                match crate::proc_guard::spawn_guarded(&mut cmd) {
                     Ok(mut c) => {
                         info.lock().unwrap().pid = Some(c.id());
                         let err = c.stderr.take().unwrap();

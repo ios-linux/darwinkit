@@ -25,6 +25,8 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <sys/mman.h>
@@ -47,6 +49,7 @@ static int rebind_image(const struct mach_header_64* mh, intptr_t slide, void* f
 	long page = sysconf(_SC_PAGESIZE);
 	for (uint32_t i = 0; i < mh->ncmds; i++) {
 		const struct load_command* lc = (const void*)p;
+		if (lc->cmdsize < sizeof(*lc)) break;
 		if (lc->cmd == LC_SEGMENT_64) {
 			const struct segment_command_64* sg = (const void*)lc;
 			const struct section_64* s = (const void*)(sg + 1);
@@ -60,10 +63,16 @@ static int rebind_image(const struct mach_header_64* mh, intptr_t slide, void* f
 				for (size_t k = 0; k < count; k++) {
 					if (v[k] != from) continue;
 					uintptr_t a = (uintptr_t)&v[k] & ~(uintptr_t)(page - 1);
-					// __DATA_CONST is read-only once dyld bound it: writable for the store, read-only again after
-					BOOL ro = mprotect((void*)a, page, PROT_READ | PROT_WRITE) == 0;
+					// __DATA_CONST is read-only once dyld bound it: writable for the store, read-only again after.
+					// Never write to a page we failed to make writable (avoids immediate SIGSEGV).
+					BOOL writable = mprotect((void*)a, page, PROT_READ | PROT_WRITE) == 0;
+					if (!writable) {
+						writable = mach_vm_protect(mach_task_self(), (mach_vm_address_t)a, (mach_vm_size_t)page,
+							FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) == KERN_SUCCESS;
+					}
+					if (!writable) continue;
 					v[k] = to;
-					if (ro && !strncmp(sg->segname, "__DATA_CONST", 16)) mprotect((void*)a, page, PROT_READ);
+					if (!strncmp(sg->segname, "__DATA_CONST", 16)) mprotect((void*)a, page, PROT_READ);
 					n++;
 				}
 			}

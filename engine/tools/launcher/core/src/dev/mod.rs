@@ -471,7 +471,7 @@ pub struct RunResult {
 }
 
 fn x86sim_cli(args: &[&std::ffi::OsStr]) -> Result<String> {
-    let out = crate::cancel::output(Command::new(repo_root().join("cli/x86sim")).args(args).current_dir(repo_root()).stdin(Stdio::null())).context("running cli/x86sim")?;
+    let out = crate::cancel::output(Command::new(crate::aot::x86sim_cli()).args(args).current_dir(repo_root()).stdin(Stdio::null())).context("running x86sim")?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();

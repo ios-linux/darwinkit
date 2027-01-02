@@ -82,13 +82,17 @@ static VService hinge_svc = { "hinge", 0x7863000000000005ull }, avp_svc = { "avp
 
 // a hinge report: the angle, its velocity and phase (IOHIDEventPhase), and CLAngleNotifier's fold progress: a vendor
 // child {0xff0c, 0x80} of 21 bytes (u64 gesture-began and message-sent continuous times, float progress, u8 flags)
+static uint64_t hinge_gesture_began;
 static void hinge_report(double deg, double vel, uint16_t phase) {
 	IOHIDEventRef e = IOHIDEventCreateHingeAngleEvent(kCFAllocatorDefault, mach_absolute_time(), 0, deg, deg, vel);
 	if (!e) return;
 	IOHIDEventSetIntegerValue(e, kFieldHingeState, deg <= 5 ? 1 : 2);
 	IOHIDEventSetPhase(e, phase);
+	uint64_t now_ct = mach_continuous_time();
+	if (phase == 1 /* Began */ || hinge_gesture_began == 0) hinge_gesture_began = now_ct;
 	struct __attribute__((packed)) { uint64_t began, sent; float progress; uint8_t flags; } d = {
-		mach_continuous_time(), mach_continuous_time(), (float)(deg / 180.0), 0 };
+		hinge_gesture_began, now_ct, (float)(deg / 180.0), 0 };
+	if (phase == 4 /* Ended */ || phase == 8 /* Cancelled */) hinge_gesture_began = 0;
 	IOHIDEventRef c = IOHIDEventCreateVendorDefinedEvent(kCFAllocatorDefault, mach_absolute_time(), 0xff0c, 0x80, 0,
 		(const uint8_t*)&d, sizeof(d), 0);
 	if (c) { IOHIDEventAppendEvent(e, c, 0); CFRelease(c); }
@@ -104,8 +108,8 @@ static void avp_send(NSDictionary* d) {
 static void avp_pose(int orientation) {
 	IOHIDEventRef b = IOHIDEventCreateButtonEvent(kCFAllocatorDefault, mach_absolute_time(), 0, 0, 0, 0);
 	if (b) { IOHIDEventSetIntegerValue(b, (3 << 16) | 2, 0); dispatch_to(&avp_svc, b); }
-	NSString* n = orientation == 3 ? @"landscape-left" : orientation == 4 ? @"landscape-right" : orientation == 5 ? @"faceup"
-		: orientation == 6 ? @"facedown" : @"portrait";
+	NSString* n = orientation == 2 ? @"portrait-upside-down" : orientation == 3 ? @"landscape-left" : orientation == 4 ? @"landscape-right"
+		: orientation == 5 ? @"faceup" : orientation == 6 ? @"facedown" : @"portrait";
 	avp_send(@{ @"source": @"orientation-picker-control", @"type": @"enum", @"value": n });
 }
 
@@ -124,8 +128,13 @@ static void avp_pose(int orientation) {
 	const char* p = getenv("X86SIM_APPLE_SIMHID");
 	NSBundle* b = p ? [NSBundle bundleWithPath:@(p)] : nil;
 	Class c = [b principalClass];
-	apple = c ? [[c alloc] initUsingHIDService:system error:error] : nil;
-	if (!apple) NSLog(@"x86Sim hinge: Apple's SimulatorHID did not load from %s", p ? p : "(X86SIM_APPLE_SIMHID unset)");
+	NSError* appleErr = nil;
+	apple = c ? [[c alloc] initUsingHIDService:system error:&appleErr] : nil;
+	if (!apple) {
+		NSLog(@"x86Sim hinge: Apple's SimulatorHID did not load from %s (%@)", p ? p : "(X86SIM_APPLE_SIMHID unset)", appleErr);
+		// Keep error clear since we still provide the hinge + AVP virtual services.
+		if (error) *error = nil;
+	}
 	hinge_svc.props = make_props(@"x86Sim hinge", 0xff0c, 0x21);
 	avp_svc.props = make_props(@"x86Sim AVP", 0xff61, 0x5b);
 	add_service(system, &hinge_svc);

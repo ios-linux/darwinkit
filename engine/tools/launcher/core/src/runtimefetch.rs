@@ -350,14 +350,16 @@ fn image_links(dmg: &Path) -> Result<Vec<(String, String)>> {
 }
 
 /// A link's target as it must be: an absolute one points into the runtime, relative to the link inside RuntimeRoot.
-/// Rejects double-slash escapes (`//etc/passwd`), `..` escaping `RuntimeRoot`/root, `..` after a normal segment
-/// (chained-symlink escape), NUL bytes, `.` / `//` depth inflation in `path`, and absolute targets outside `RuntimeRoot`.
+/// Rejects leading double-slash escapes (`//etc/passwd`, UNC `//server/share`), `..` escaping `RuntimeRoot`/root,
+/// `..` after a normal segment (chained-symlink escape), NUL bytes, `.` / `//` depth inflation in `path`, and
+/// absolute targets outside `RuntimeRoot`. Internal redundant slashes in valid relative targets (e.g. Apple's signed
+/// iOS 27.2 `../PrivateFrameworks/SFSymbols.framework//CoreGlyphsPrivate.bundle`) are normalized cleanly.
 fn link_target(path: &str, target: &str) -> Result<PathBuf> {
     use std::path::Component;
     anyhow::ensure!(!path.is_empty() && !path.contains('\0'), "unsafe symlink path {path:?}");
     anyhow::ensure!(!path.contains("//"), "refusing double-slash in symlink path {path:?}");
     anyhow::ensure!(!target.is_empty() && !target.contains('\0'), "unsafe symlink target {target:?} for {path:?}");
-    anyhow::ensure!(!target.starts_with("//") && !target.contains("//"), "refusing double-slash symlink target {target:?} for {path:?}");
+    anyhow::ensure!(!target.starts_with("//"), "refusing leading double-slash symlink target {target:?} for {path:?}");
 
     if target.starts_with('/') {
         let Some(i) = path.find("/RuntimeRoot/") else {
@@ -420,12 +422,14 @@ fn link_target(path: &str, target: &str) -> Result<PathBuf> {
         }
     }
     let mut seen_normal = false;
+    let mut out = PathBuf::new();
     for c in Path::new(target).components() {
         match c {
             Component::CurDir => {}
             Component::Normal(n) => {
                 seen_normal = true;
                 stack.push(n.to_string_lossy().into_owned());
+                out.push(n);
             }
             Component::ParentDir => {
                 if seen_normal {
@@ -434,11 +438,15 @@ fn link_target(path: &str, target: &str) -> Result<PathBuf> {
                 if stack.pop().is_none() {
                     bail!("refusing escaping relative symlink {path:?} -> {target:?}");
                 }
+                out.push("..");
             }
             _ => bail!("unsafe relative symlink target {target:?} for {path:?}"),
         }
     }
-    Ok(PathBuf::from(target))
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    Ok(out)
 }
 
 fn link_ok(out: &Path, path: &str, target: &str) -> bool {
@@ -828,5 +836,23 @@ mod tests {
         assert_eq!(parse_env_u64(Some("0"), 30), 30);
         assert_eq!(parse_env_u64(Some(" 45 "), 30), 45);
         assert_eq!(parse_env_u64(Some("abc"), 30), 30);
+    }
+
+    #[test]
+    fn link_target_normalizes_internal_double_slash_and_rejects_leading_double_slash() {
+        // Real signed Apple iOS 27.2 (24B8117) DMG symlink containing a benign internal "//".
+        let apple_path = "Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/CoreServices/CoreGlyphsPrivate.bundle";
+        let apple_target = "../PrivateFrameworks/SFSymbols.framework//CoreGlyphsPrivate.bundle";
+        assert_eq!(
+            link_target(apple_path, apple_target).unwrap(),
+            PathBuf::from("../PrivateFrameworks/SFSymbols.framework/CoreGlyphsPrivate.bundle")
+        );
+
+        // Leading double-slash (//etc/passwd and UNC //server/share) MUST stay rejected.
+        assert!(link_target(apple_path, "//etc/passwd").is_err());
+        assert!(link_target(apple_path, "//server/share").is_err());
+        // Chained '..' after normal component and escaping '..' MUST stay rejected.
+        assert!(link_target(apple_path, "PrivateFrameworks//../../etc/passwd").is_err());
+        assert!(link_target(apple_path, "../../../../etc/passwd").is_err());
     }
 }

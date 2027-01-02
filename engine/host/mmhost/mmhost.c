@@ -48,12 +48,6 @@ static int relay_connect(void)
 	return fd;
 }
 
-static void closed(bridge* b)
-{
-	// the bridge itself stays (its reader thread may still look at it); the connection goes
-	xpc_release(b->c);
-}
-
 static void new_peer(xpc_connection_t c)
 {
 	int fd = relay_connect();
@@ -65,11 +59,17 @@ static void new_peer(xpc_connection_t c)
 		return;
 	}
 	bridge* b = calloc(1, sizeof *b);
+	if (!b) {
+		close(fd);
+		xpc_connection_cancel(c);
+		return;
+	}
 	b->c = xpc_retain(c);
 	b->w.rfd = b->w.wfd = fd;
 	b->q = dispatch_queue_create("mmhost.peer", DISPATCH_QUEUE_SERIAL);
 	b->who = "mmhost";
-	b->on_close = closed;
+	// bridge_unref() handles full release of c, rfd, pend, mutex, queue, and b once both XPC and reader exit.
+	b->on_close = NULL;
 	fprintf(stderr, "mmhost: pid %d: connection relayed\n", pid);
 	bridge_start(b);
 }

@@ -136,7 +136,7 @@ impl Source {
     /// `wait home|app <secs>`: polls every 2 s until the check passes, the device's input too for `home` (for the rest
     /// of the time, at least 30 s: it comes up with backboardd, before home). The verdict and the line to print.
     pub fn wait(&self, kind: &str, secs: f64, reference: Option<&Value>) -> (bool, String) {
-        let end = Instant::now() + Duration::from_secs_f64(secs.max(0.0));
+        let end = Instant::now() + crate::safe_duration_secs(secs, 0.0, 86_400.0);
         loop {
             let (ok, info) = self.check(kind, reference);
             if ok && kind == "home" {

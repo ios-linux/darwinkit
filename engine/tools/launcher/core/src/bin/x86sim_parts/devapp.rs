@@ -9,12 +9,16 @@ use x86sim_core::devapp;
 
 pub fn main(a: Vec<String>) -> ExitCode {
     let json = a.iter().any(|x| x == "--json");
-    let work = a.iter().position(|x| x == "--work").and_then(|i| a.get(i + 1)).map(std::path::PathBuf::from);
-    let (Some(cmd), Some(input)) = (a.first(), a.iter().skip(1).find(|x| !x.starts_with("--") && Some(*x) != work.as_ref().map(|w| w.to_string_lossy().into_owned()).as_ref())) else {
+    let work_opt = a.iter().position(|x| x == "--work").and_then(|i| a.get(i + 1)).map(std::path::PathBuf::from);
+    let (Some(cmd), Some(input)) = (
+        a.first().filter(|c| matches!(c.as_str(), "convert" | "inspect")),
+        a.iter().skip(1).find(|x| !x.starts_with("--") && Some(*x) != work_opt.as_ref().map(|w| w.to_string_lossy().into_owned()).as_ref()),
+    ) else {
         eprintln!("usage: x86sim devapp convert|inspect INPUT(.ipa|.app|.xcarchive|.zip|.tar.gz|URL) [--work DIR] [--json]");
         return ExitCode::from(2);
     };
-    let work = work.unwrap_or_else(|| devapp::work_dir().join(format!("{}-{}", if cmd == "inspect" { "inspect" } else { "convert" }, std::process::id())));
+    let owned_work = work_opt.is_none();
+    let work = work_opt.unwrap_or_else(|| devapp::work_dir().join(format!("{}-{}", if cmd == "inspect" { "inspect" } else { "convert" }, std::process::id())));
     let r = devapp::fetch(input).and_then(|f| if cmd == "inspect" { devapp::inspect(&f, &work) } else { devapp::prepare(&f, &work) });
     match r {
         Ok(p) => {
@@ -37,13 +41,16 @@ pub fn main(a: Vec<String>) -> ExitCode {
                 }
                 println!("{}", p.app.display());
             }
-            if cmd == "inspect" && work.exists() {
+            // Never delete a caller-supplied `--work DIR`.
+            if owned_work && cmd == "inspect" && work.exists() {
                 let _ = std::fs::remove_dir_all(&work);
             }
         }
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&work);
-            eprintln!("x86sim install: {e:#}");
+            if owned_work && work.exists() {
+                let _ = std::fs::remove_dir_all(&work);
+            }
+            eprintln!("x86sim devapp: {e:#}");
             return ExitCode::FAILURE;
         }
     }

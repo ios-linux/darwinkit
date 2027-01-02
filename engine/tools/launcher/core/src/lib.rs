@@ -10,6 +10,20 @@ pub fn hex(b: &[u8]) -> String {
     })
 }
 
+/// Converts a floating-point seconds value into a `Duration` without ever panicking on `NaN`,
+/// `±inf`, negative values, or overflow (`Duration::from_secs_f64` panics on all of those).
+pub fn safe_duration_secs(secs: f64, default_s: f64, max_s: f64) -> std::time::Duration {
+    let cap = if max_s.is_finite() && max_s >= 0.0 { max_s } else { 86_400.0 };
+    let val = if secs.is_finite() {
+        secs
+    } else if default_s.is_finite() {
+        default_s
+    } else {
+        0.0
+    };
+    std::time::Duration::from_secs_f64(val.clamp(0.0, cap))
+}
+
 /// Strips Windows extended-length verbatim prefixes from a path string:
 /// - `\\?\UNC\server\share` / `\\?\unc\...` -> `\\server\share`
 /// - `//?/UNC/server/share` / `//?/unc/...` -> `//server/share`
@@ -96,6 +110,7 @@ pub fn darwinkit_version() -> String {
 }
 
 pub mod platform;
+pub mod proc_guard;
 pub mod sim_backend;
 pub mod aar;
 pub mod applesim;

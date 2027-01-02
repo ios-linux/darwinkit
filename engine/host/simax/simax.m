@@ -298,6 +298,7 @@ typedef struct {
 	NSMutableArray* out;
 	NSMutableArray* webviews;   // WKWebViews on screen, walked by JS afterwards
 	NSMutableSet* seen;
+	NSMutableArray* keep;       // optional strong retention during find_oid so ephemeral proxies stay valid
 	CGRect screen;
 	CGRect clip;                 // the window's part of the screen (screen coordinates): beyond it is off screen
 	CGPoint off;                 // the window's origin on the display (window_origin)
@@ -404,6 +405,13 @@ static NSArray* children_of(id o, BOOL* from_subviews, BOOL* partial, const char
 // accessibility proxies such as Compose CMPAccessibilityElement remain valid for focus/insert_bound).
 static NSMutableDictionary<NSString*, id>* snapshot_objects;
 
+// Truncate an NSString without splitting UTF-16 surrogate pairs or grapheme clusters (e.g. emoji at index 400).
+static NSString* trunc_str(NSString* s, NSUInteger maxLen) {
+	if (!s || s.length <= maxLen) return s;
+	NSRange r = [s rangeOfComposedCharacterSequenceAtIndex:maxLen];
+	return [s substringToIndex:r.location];
+}
+
 static void emit(Walk* w, id e, int depth, NSString* container) {
 	CGRect f = CGRectZero;
 	@try { f = [e accessibilityFrame]; } @catch (id ex) { mark_partial(w, "frame_ex"); return; }
@@ -444,8 +452,8 @@ static void emit(Walk* w, id e, int depth, NSString* container) {
 	d[@"oid"] = hex(e);
 	if (w->pixels) [snapshot_objects setObject:e forKey:d[@"oid"]];
 	d[@"role"] = role;
-	if (label) d[@"label"] = label.length > 400 ? [label substringToIndex:400] : label;
-	if (value) d[@"value"] = value.length > 400 ? [value substringToIndex:400] : value;
+	if (label) d[@"label"] = trunc_str(label, 400);
+	if (value) d[@"value"] = trunc_str(value, 400);
 	if (ident) d[@"id"] = ident;
 	if (hint) d[@"hint"] = hint;
 	d[@"frame"] = @[ @(round(f.origin.x * 10) / 10), @(round(f.origin.y * 10) / 10), @(round(f.size.width * 10) / 10),
@@ -545,6 +553,7 @@ static void walk_in(Walk* w, id o, int depth, NSString* container) {
 	if (depth > 80 || --w->budget < 0) { mark_partial(w, depth > 80 ? "depth" : "budget"); return; }
 	if ([w->seen containsObject:[NSValue valueWithPointer:(__bridge void*)o]]) return;
 	[w->seen addObject:[NSValue valueWithPointer:(__bridge void*)o]];
+	if (w->keep) [w->keep addObject:o];
 	if ([o isKindOfClass:[UIView class]]) {
 		UIView* v = o;
 		// a view drawing its own pixels counts even when it hides its (missing) accessibility from VoiceOver
@@ -624,7 +633,7 @@ static void walk_in(Walk* w, id o, int depth, NSString* container) {
 			if (l || ident || ![o isKindOfClass:[UIView class]] || [o isKindOfClass:[UIScrollView class]] || [o isKindOfClass:[UIWindow class]] ||
 			    (![cls isEqualToString:@"UIView"] && ![cls hasPrefix:@"_UI"] && ![cls hasSuffix:@"ContainerView"] && ![cls hasSuffix:@"WrapperView"])) {
 				step = cls;
-				if (l) step = [step stringByAppendingFormat:@" \"%@\"", l.length > 40 ? [l substringToIndex:40] : l];
+				if (l) step = [step stringByAppendingFormat:@" \"%@\"", trunc_str(l, 40)];
 				if (ident) step = [step stringByAppendingFormat:@" #%@", ident];
 			}
 		}
@@ -680,7 +689,7 @@ static NSString* const kDomWalker = @
 	"  const parts = []; for (let n = it.nextNode(); n; n = it.nextNode()) parts.push(n.data);"
 	"  return parts.join('').trim(); };"
 	"const name = el => { const l = el.getAttribute('aria-label'); if (l) return l;"
-	"  const lb = el.getAttribute('aria-labelledby'); if (lb) { const n = document.getElementById(lb); if (n) return safeText(n); }"
+	"  const lb = el.getAttribute('aria-labelledby'); if (lb) { const txt = lb.trim().split(/\\s+/).map(id => { const n = document.getElementById(id); return n ? safeText(n) : ''; }).filter(Boolean).join(' '); if (txt) return txt; }"
 	"  if (el.labels && el.labels.length) return safeText(el.labels[0]);"
 	"  if (el.tagName === 'IMG') return el.alt; if (el.tagName === 'INPUT' && ['button','submit','reset'].includes(el.type)) return el.value;"
 	"  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return el.placeholder || el.name || '';"
@@ -1050,6 +1059,7 @@ static CGPoint window_origin(UIWindow* w) {
 			// the window's own screen (a two-screen phone's inner one), else the main screen
 			id scr = w.windowScene ? [w.windowScene valueForKey:@"screen"] : nil;
 			if (!scr) scr = ((id(*)(id, SEL))objc_msgSend)(NSClassFromString(@"UIScreen"), NSSelectorFromString(@"mainScreen"));
+			if (!scr) return CGPointZero;
 			CGRect d = ((CGRect(*)(id, SEL))objc_msgSend)(scr, NSSelectorFromString(@"nativeBounds"));
 			double scale = ((CGFloat(*)(id, SEL))objc_msgSend)(scr, NSSelectorFromString(@"scale"));
 			if (scale <= 0) scale = screen_scale();
@@ -1452,6 +1462,7 @@ static void hidden_scan(Walk* w, NSArray* wins, NSMutableArray* out) {
 	for (int i = 0; i < (int)wins.count; i++) {
 		UIWindow* win = wins[i];
 		if ([NSStringFromClass([win class]) containsString:@"Keyboard"]) continue;
+		w->screen = window_screen(win);
 		w->off = window_origin(win);
 		w->rot = window_rot(win, w->screen.size, &w->portrait);
 		CGRect clip = CGRectIntersection(w->screen, place(w, to_screen(win, win.bounds)));
@@ -1653,7 +1664,7 @@ static void tree(NSDictionary* req, void (^reply)(NSDictionary*)) {
 								simax_input_privacy(boundTarget, [boundTarget accessibilityTraits]) == 2) {
 								// Virtual proxy (e.g. Compose CMPAccessibilityElement) verified plain by its live bound UIKeyInput responder.
 								NSString* v = str([boundTarget accessibilityValue]);
-								if (v) row[@"value"] = v.length > 400 ? [v substringToIndex:400] : v;
+								if (v) row[@"value"] = trunc_str(v, 400);
 							}
 						}
 					}
@@ -1676,7 +1687,9 @@ static void tree(NSDictionary* req, void (^reply)(NSDictionary*)) {
 	// request's time; what a busy WebContent process did not answer by then is left out and said (web_pending)
 	NSMutableArray* out = w.out;
 	__block int left = (int)w.webviews.count, pending = 0;
-	double t = req[@"timeout"] ? [req[@"timeout"] doubleValue] : 5.0;
+	id tv = req[@"timeout"];
+	double t = [tv isKindOfClass:[NSNumber class]] ? [tv doubleValue] : 5.0;
+	if (!isfinite(t)) t = 5.0;
 	double deadline = MIN(3.0, MAX(0.3, t * 0.8 - 0.2));
 	for (NSDictionary* wv in w.webviews)
 		walk_web(wv, w.all, deadline, ^(NSArray* items, int pend) {
@@ -1692,11 +1705,13 @@ static void tree(NSDictionary* req, void (^reply)(NSDictionary*)) {
 }
 
 static id find_oid(NSString* oid) {
+	if (![oid isKindOfClass:[NSString class]] || !oid.length) return nil;
 	// an element the last tree reported: walk again to find it by address (never dereference a stale pointer)
 	Walk w = { 0 };
 	w.out = [NSMutableArray array];
 	w.webviews = [NSMutableArray array];
 	w.seen = [NSMutableSet set];
+	w.keep = [NSMutableArray array];
 	w.nth = [NSMutableDictionary dictionary];
 	w.screen = screen_bounds();
 	w.all = YES;
@@ -1709,12 +1724,23 @@ static id find_oid(NSString* oid) {
 		w.clip = w.screen;
 		walk(&w, wins[i], 0, nil);
 	}
-	for (NSValue* v in w.seen)
-		if ([hex((__bridge id)v.pointerValue) isEqualToString:oid]) return (__bridge id)v.pointerValue;
+	for (id obj in w.keep)
+		if ([hex(obj) isEqualToString:oid]) return obj;
 	return nil;
 }
 
 // for simax_actions.m
+CGRect simax_view_screen_frame(UIView* v) {
+	if (!v) return CGRectZero;
+	CGRect r = to_screen(v, v.bounds);
+	UIWindow* win = [v isKindOfClass:[UIWindow class]] ? (UIWindow*)v : v.window;
+	if (!win) return r;
+	Walk w = { 0 };
+	w.screen = window_screen(win);
+	w.off = window_origin(win);
+	w.rot = window_rot(win, w.screen.size, &w.portrait);
+	return place(&w, r);
+}
 id simax_find_oid(NSString* oid) { return find_oid(oid); }
 UIResponder* simax_first_responder(void) { return first_responder(); }
 NSString* simax_hex(id o) { return hex(o); }
@@ -1950,7 +1976,7 @@ static void insert_bound(NSDictionary* req, void (^reply)(NSDictionary*)) {
 			NSString* js = @"const e=document.activeElement, s=window.__simax; const plain=()=>{"
 				"if (!document.hasFocus() || document.activeElement!==e || !e || !s || !s.ids.has(e) || key!=='dom:'+s.tag+'.'+s.ids.get(e)) return false;"
 				"if (e.closest('[aria-readonly=true],[aria-disabled=true],[role=securefield]') || "
-				"['new-password','current-password'].some(t=>(e.autocomplete||'').split(' ').includes(t)) || "
+				"['new-password','current-password'].some(t=>(e.autocomplete||'').toLowerCase().split(/\\s+/).includes(t)) || "
 				"e.disabled || e.readOnly || e.matches(':disabled') || "
 				"getComputedStyle(e).webkitTextSecurity!=='none') return false;"
 				"const input=e instanceof HTMLInputElement, area=e instanceof HTMLTextAreaElement;"
@@ -1969,7 +1995,7 @@ static void insert_bound(NSDictionary* req, void (^reply)(NSDictionary*)) {
 				"e.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true,inputType:'insertText',data:text}));"
 				"return plain()?'plain':'protected';";
 			[(WKWebView*)target callAsyncJavaScript:js arguments:@{ @"key":key, @"text":text,
-				@"clear":req[@"clear"], @"check":req[@"check"] ?: @NO } inFrame:frame == NSNull.null ? nil : frame
+				@"clear":@([req[@"clear"] boolValue]), @"check":@([req[@"check"] boolValue]) } inFrame:frame == NSNull.null ? nil : frame
 				inContentWorld:WKContentWorld.defaultClientWorld completionHandler:^(id result, NSError* err) {
 					if (err || !([result isEqual:@"plain"] || [result isEqual:@"protected"])) { reply(rejected()); return; }
 					NSMutableDictionary* response = [ack mutableCopy];
@@ -2073,8 +2099,13 @@ static SimaxHIDEventRef hid_touch_event(CGPoint p, BOOL down) {
 	uint64_t t = mach_absolute_time();
 	// a hand (transducer 3) with one finger: range + touch while down, then lifted
 	SimaxHIDEventRef h = hand(kCFAllocatorDefault, t, 3, 0, 0, 2 /* touch */, 0, 0, 0, 0, 0, 0, false, down, 0);
+	if (!h) return NULL;
 	setint(h, 0xB0019 /* DigitizerIsDisplayIntegrated */, 1);
 	SimaxHIDEventRef f = finger(kCFAllocatorDefault, t, 1, 2, 3 /* range | touch */, p.x, p.y, 0, 0, 0, 5, 5, 1, 1, 1, down, down, 0);
+	if (!f) {
+		CFRelease(h);
+		return NULL;
+	}
 	append(h, f, 0);
 	CFRelease(f);
 	return h;
@@ -2085,15 +2116,19 @@ static BOOL send_touch(UITouch* touch, UITouchPhase phase, CGPoint p) {
 	SEL te = NSSelectorFromString(@"_touchesEvent");
 	if (![app respondsToSelector:te]) return NO;
 	UIEvent* ev = ((id(*)(id, SEL))objc_msgSend)(app, te);
+	SEL clearSel = NSSelectorFromString(@"_clearTouches");
+	SEL setHidSel = NSSelectorFromString(@"_setHIDEvent:");
+	SEL addTouchSel = NSSelectorFromString(@"_addTouch:forDelayedDelivery:");
+	if (!ev || ![ev respondsToSelector:clearSel] || ![ev respondsToSelector:setHidSel] || ![ev respondsToSelector:addTouchSel]) return NO;
 	SimaxHIDEventRef hid = hid_touch_event(p, phase != UITouchPhaseEnded);
 	if (!hid) return NO;
 	((void (*)(id, SEL, NSInteger))objc_msgSend)(touch, NSSelectorFromString(@"setPhase:"), phase);
 	((void (*)(id, SEL, NSTimeInterval))objc_msgSend)(touch, NSSelectorFromString(@"setTimestamp:"), NSProcessInfo.processInfo.systemUptime);
 	if ([touch respondsToSelector:NSSelectorFromString(@"_setHidEvent:")])
 		((void (*)(id, SEL, void*))objc_msgSend)(touch, NSSelectorFromString(@"_setHidEvent:"), hid);
-	((void (*)(id, SEL))objc_msgSend)(ev, NSSelectorFromString(@"_clearTouches"));
-	((void (*)(id, SEL, void*))objc_msgSend)(ev, NSSelectorFromString(@"_setHIDEvent:"), hid);
-	((void (*)(id, SEL, id, BOOL))objc_msgSend)(ev, NSSelectorFromString(@"_addTouch:forDelayedDelivery:"), touch, NO);
+	((void (*)(id, SEL))objc_msgSend)(ev, clearSel);
+	((void (*)(id, SEL, void*))objc_msgSend)(ev, setHidSel, hid);
+	((void (*)(id, SEL, id, BOOL))objc_msgSend)(ev, addTouchSel, touch, NO);
 	[app sendEvent:ev];
 	CFRelease(hid);
 	return YES;
@@ -2171,8 +2206,9 @@ static UIWindow* app_window(void) {
 }
 
 static NSDictionary* perform_action(NSDictionary* req) {
-	NSString* name = req[@"name"] ?: @"activate";
-	NSString* oid = req[@"oid"];
+	NSString* name = [req[@"name"] isKindOfClass:[NSString class]] ? req[@"name"] : @"activate";
+	id rawOid = req[@"oid"];
+	NSString* oid = [rawOid isKindOfClass:[NSString class]] ? rawOid : nil;
 	id e = nil;
 	if (oid.length) {
 		NSRange hash = [oid rangeOfString:@"#"];
@@ -2353,8 +2389,10 @@ static void handle(NSDictionary* req, void (^reply)(NSDictionary*)) {
 	if ([op isEqualToString:@"scrollby"]) {
 		// scroll the largest visible scroll view by a part of its height / width (visionOS: no touches reach a window
 		// from the host; the content moves as a scroll gesture would move it, without momentum)
-		NSString* dir = req[@"dir"] ?: @"down";
-		double amount = req[@"amount"] ? [req[@"amount"] doubleValue] : 0.5;
+		NSString* dir = [req[@"dir"] isKindOfClass:[NSString class]] ? req[@"dir"] : @"down";
+		id av = req[@"amount"];
+		double amount = [av isKindOfClass:[NSNumber class]] ? [av doubleValue] : 0.5;
+		if (!isfinite(amount)) { reply(@{ @"error": @"invalid amount" }); return; }
 		UIScrollView* best = nil;
 		double area = 0;
 		NSMutableArray* stack = [NSMutableArray arrayWithArray:visible_windows()];
@@ -2385,7 +2423,9 @@ static void handle(NSDictionary* req, void (^reply)(NSDictionary*)) {
 		return;
 	}
 	if ([op isEqualToString:@"scroll"] || [op isEqualToString:@"activate"]) {
-		NSString* oid = req[@"oid"];
+		id rawOid = req[@"oid"];
+		NSString* oid = [rawOid isKindOfClass:[NSString class]] ? rawOid : nil;
+		if (!oid.length) { reply(@{ @"error": @"missing oid" }); return; }
 		NSRange hash = [oid rangeOfString:@"#"];
 		id e = find_oid(hash.location == NSNotFound ? oid : [oid substringToIndex:hash.location]);
 		if (!e) { reply(@{ @"error": @"element gone" }); return; }
@@ -2523,6 +2563,7 @@ static void* listen_thread(void* arg) {
 		// connection crashed apps when it exited (arm64jit's pthread_exit thunk, Preferences under the translator)
 		struct timeval tv = { 30, 0 };
 		setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 		// x86Sim: a client that times out a slow cold-launch snapshot closes its end; return EPIPE instead of killing the guest app with SIGPIPE
 		int nosigpipe = 1;
 		setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
@@ -2534,8 +2575,10 @@ static void* listen_thread(void* arg) {
 // <socket>.fg exists while the process is on screen (an application in the foreground, or inactive under an alert;
 // SpringBoard always): the host only talks to those, so a suspended app (whose threads never answer) costs nothing
 static char g_fg[260];
+static _Atomic bool g_terminating = false;
 static void set_fg(bool on) {
 	static int cur = -1;
+	if (on && atomic_load(&g_terminating)) return;
 	// (the host removes the marker of a process FrontBoard suspended: made again when it comes back on screen)
 	if (cur == (int)on && (!on || access(g_fg, F_OK) == 0)) return;
 	cur = on;
@@ -2552,6 +2595,7 @@ static void set_fg(bool on) {
 }
 
 static void cleanup(void) {
+	atomic_store(&g_terminating, true);
 	unlink(g_path);
 	unlink(g_fg);
 }

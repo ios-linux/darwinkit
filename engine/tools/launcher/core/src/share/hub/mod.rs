@@ -1034,10 +1034,10 @@ fn device_post(srv: &Arc<Server>, inst: &instance::Instance, act: &str, req: &mu
             Err(e) => return err(400, e),
         },
         // install an .app / .ipa / .xcarchive: a path on this machine, or the file the page uploaded (server.rs
-        // stream_upload put it in the scratch dir)
+        // stream_upload put it in the scratch dir behind an RAII TempFileGuard that cleans up on any exit path)
         _ => {
             let p = match req.upload.as_ref() {
-                Some(u) => u.clone(),
+                Some(u) => u.path().to_path_buf(),
                 None => PathBuf::from(b["path"].as_str().unwrap_or("")),
             };
             if !crate::devapp::accepts(&p) {
@@ -1047,12 +1047,8 @@ fn device_post(srv: &Arc<Server>, inst: &instance::Instance, act: &str, req: &mu
                 json!({"message": format!("Installed {}{} on {}", if r.bundle_id.is_empty() { p.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { r.bundle_id.clone() },
                     r.converted.as_ref().map(|c| format!(" (a device build: {} converted)", c.kind)).unwrap_or_default(), inst.name)})
             });
-            if req.upload.is_some() {
-                let _ = std::fs::remove_file(&p);
-                if let Some(d) = p.parent() {
-                    let _ = std::fs::remove_dir(d);
-                }
-            }
+            // Drop the guard explicitly now that install finished; early returns above also drop req.upload via RAII.
+            req.upload = None;
             r
         }
     };

@@ -98,6 +98,56 @@ pub struct Server {
     pub stop: AtomicBool,
 }
 
+/// RAII guard for a streamed temporary upload file (and its parent `<scratch>/upload-<rand>` directory).
+/// Any rejected, 404, or errored request automatically removes the up-to-8 GiB upload on drop unless explicitly disarmed.
+pub struct TempFileGuard {
+    path: Option<std::path::PathBuf>,
+    remove_parent: bool,
+}
+
+impl TempFileGuard {
+    pub fn new(path: std::path::PathBuf, remove_parent: bool) -> Self {
+        Self { path: Some(path), remove_parent }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        self.path.as_deref().expect("TempFileGuard already consumed")
+    }
+
+    pub fn into_path(mut self) -> std::path::PathBuf {
+        self.path.take().expect("TempFileGuard already consumed")
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = std::fs::remove_file(&p);
+            if self.remove_parent {
+                if let Some(d) = p.parent() {
+                    let _ = std::fs::remove_dir_all(d);
+                }
+            }
+        }
+    }
+}
+
+/// Removes orphaned `<scratch>/upload-*` directories left behind by a previous crashed server.
+fn cleanup_stale_uploads(max_age: Duration) {
+    let Ok(rd) = std::fs::read_dir(crate::aot::scratch()) else { return };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("upload-") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let stale = meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > max_age);
+        if stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 pub struct Req {
     pub method: String,
     pub path: String,
@@ -109,8 +159,8 @@ pub struct Req {
     pub local: SocketAddr,
     /// a body too big to hold (an app to install, `stream_upload`): its whole length; `body` has what came with the head
     pub big: usize,
-    /// where `stream_upload` put that body
-    pub upload: Option<std::path::PathBuf>,
+    /// where `stream_upload` put that body (RAII-cleaned on drop unless consumed)
+    pub upload: Option<TempFileGuard>,
 }
 
 #[derive(Clone, Debug)]
@@ -357,33 +407,27 @@ fn sanitize_disposition_filename(name: &str) -> String {
 }
 
 /// The rest of a big body into `<scratch>/upload-<random>/<name>` (the name from `?name=`, a plain file name): the
-/// path, or why not. 10 minutes at most.
-fn stream_upload(s: &mut TcpStream, req: &mut Req) -> anyhow::Result<std::path::PathBuf> {
+/// RAII-guarded path, or why not. 10 minutes at most.
+fn stream_upload(s: &mut TcpStream, req: &mut Req) -> anyhow::Result<TempFileGuard> {
     let name = req.query.get("name").map(|n| n.rsplit('/').next().unwrap_or("").to_string()).unwrap_or_default();
     anyhow::ensure!(!name.is_empty() && !name.starts_with('.') && !name.contains('\0'), "name: the file's name");
     let dir = crate::aot::scratch().join(format!("upload-{}", &random_token()[..12]));
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(&name);
-    let res = (|| -> anyhow::Result<()> {
-        let mut f = std::fs::File::create(&path)?;
-        f.write_all(&req.body)?;
-        let mut left = req.big.saturating_sub(req.body.len());
-        let end = Instant::now() + Duration::from_secs(600);
-        let mut buf = vec![0u8; 1 << 20];
-        while left > 0 {
-            let n = Deadline { s, end }.read(&mut buf[..left.min(1 << 20)])?;
-            anyhow::ensure!(n > 0, "the upload ended early");
-            f.write_all(&buf[..n])?;
-            left -= n;
-        }
-        Ok(())
-    })();
-    if let Err(e) = res {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(e);
+    let guard = TempFileGuard::new(path.clone(), true);
+    let mut f = std::fs::File::create(&path)?;
+    f.write_all(&req.body)?;
+    let mut left = req.big.saturating_sub(req.body.len());
+    let end = Instant::now() + Duration::from_secs(600);
+    let mut buf = vec![0u8; 1 << 20];
+    while left > 0 {
+        let n = Deadline { s, end }.read(&mut buf[..left.min(1 << 20)])?;
+        anyhow::ensure!(n > 0, "the upload ended early");
+        f.write_all(&buf[..n])?;
+        left -= n;
     }
     req.body.clear();
-    Ok(path)
+    Ok(guard)
 }
 
 fn answer(s: &mut TcpStream, r: super::device::Answer) {
@@ -540,6 +584,9 @@ impl Server {
             kept.iter().find(|r| r.label == label && r.expires.is_none()).cloned().unwrap_or(TokenRec { token: random_token(), role, phone: None, expires: exp, label: label.into() })
         };
         let now = now_s();
+        if port != 0 {
+            cleanup_stale_uploads(Duration::from_secs(3600));
+        }
         let mut tokens = vec![main("control", Role::Control), main("view", Role::View)];
         tokens.extend(kept.iter().filter(|r| r.label.starts_with("link:") && r.expires.is_none_or(|e| e > now)).cloned());
         Arc::new(Server {
@@ -667,21 +714,32 @@ impl Server {
         if matches!(kind, Kind::Tailscale | Kind::Funnel) {
             self.adopt_tailscale();
         }
-        {
+        let to_stop = {
             let mut ts = self.tunnels.lock().unwrap();
             // tailscale serve and funnel share the port mapping: one of them at a time
             let same = |k: &Kind| *k == kind || (matches!(kind, Kind::Tailscale | Kind::Funnel) && matches!(k, Kind::Tailscale | Kind::Funnel));
-            ts.retain_mut(|t| {
-                let i = t.info.lock().unwrap().clone();
-                if same(&i.kind) && (i.state == "failed" || i.kind != kind) {
-                    t.stop();
-                    return false;
+            let mut stop_list = Vec::new();
+            let mut i = 0;
+            while i < ts.len() {
+                let info = ts[i].info.lock().unwrap().clone();
+                if same(&info.kind) && (info.state == "failed" || info.kind != kind) {
+                    stop_list.push(ts.remove(i));
+                } else {
+                    i += 1;
                 }
-                true
-            });
-            if let Some(t) = ts.iter().find(|t| t.info.lock().unwrap().kind == kind) {
-                return serde_json::to_value(t.info.lock().unwrap().clone()).unwrap_or_default();
             }
+            if let Some(t) = ts.iter().find(|t| t.info.lock().unwrap().kind == kind) {
+                let val = serde_json::to_value(t.info.lock().unwrap().clone()).unwrap_or_default();
+                drop(ts);
+                for mut dead in stop_list {
+                    dead.stop();
+                }
+                return val;
+            }
+            stop_list
+        };
+        for mut dead in to_stop {
+            dead.stop();
         }
         let named = if kind == Kind::Cloudflared { self.opts.cf_named.clone() } else { None };
         let t = Tunnel::start(kind, self.port, self.opts.ts_port, named);
@@ -708,14 +766,22 @@ impl Server {
     }
 
     pub fn remove_tunnel(&self, kind: &Kind) {
-        self.tunnels.lock().unwrap().retain_mut(|t| {
-            if t.info.lock().unwrap().kind == *kind {
-                t.stop();
-                false
-            } else {
-                true
+        let to_stop = {
+            let mut ts = self.tunnels.lock().unwrap();
+            let mut stop_list = Vec::new();
+            let mut i = 0;
+            while i < ts.len() {
+                if ts[i].info.lock().unwrap().kind == *kind {
+                    stop_list.push(ts.remove(i));
+                } else {
+                    i += 1;
+                }
             }
-        });
+            stop_list
+        };
+        for mut t in to_stop {
+            t.stop();
+        }
         // every other port tailscaled maps to this server for that kind too (two made by hand, say)
         if matches!(kind, Kind::Tailscale | Kind::Funnel) {
             for (k, port, _) in tunnel::ts_existing(self.port) {
@@ -749,9 +815,11 @@ impl Server {
 
     /// Every phone for the page: the hub's summary plus what the page needs to draw controls
     fn phones(&self) -> Value {
-        let mut c = self.phones_cache.lock().unwrap();
-        if c.0.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
-            return c.1.clone();
+        {
+            let c = self.phones_cache.lock().unwrap();
+            if c.0.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+                return c.1.clone();
+            }
         }
         let insts = instance::list();
         let pairs = crate::pairs::list();
@@ -831,6 +899,7 @@ impl Server {
                 serde_json::to_value(p).unwrap_or_default()
             })
             .collect();
+        let mut c = self.phones_cache.lock().unwrap();
         *c = (Some(Instant::now()), Value::Array(v));
         c.1.clone()
     }
@@ -2292,5 +2361,37 @@ mod tests {
         assert_eq!(pct_decode("a%20b+c%2F"), "a b c/");
         assert_eq!(host_only("[::1]:7380"), "[::1]");
         assert!(is_loopback_name("localhost:1"));
+    }
+
+    #[test]
+    fn temp_file_guard_removes_upload_on_drop_and_disarms_on_into_path() {
+        let base = std::env::temp_dir().join(format!("x86sim-upload-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // Dropping without disarming deletes both the uploaded file and its parent staging dir.
+        let dir1 = base.join("upload-drop");
+        std::fs::create_dir_all(&dir1).unwrap();
+        let file1 = dir1.join("App.ipa");
+        std::fs::write(&file1, b"payload").unwrap();
+        {
+            let g = TempFileGuard::new(file1.clone(), true);
+            assert_eq!(g.path(), file1.as_path());
+        }
+        assert!(!file1.exists(), "TempFileGuard must delete uploaded file on drop");
+        assert!(!dir1.exists(), "TempFileGuard must delete staging upload dir on drop");
+
+        // Disarming via into_path leaves the file intact for ownership transfer.
+        let dir2 = base.join("upload-keep");
+        std::fs::create_dir_all(&dir2).unwrap();
+        let file2 = dir2.join("App.ipa");
+        std::fs::write(&file2, b"keep").unwrap();
+        let kept = {
+            let g = TempFileGuard::new(file2.clone(), true);
+            g.into_path()
+        };
+        assert_eq!(kept, file2);
+        assert!(file2.exists(), "disarmed TempFileGuard must keep file");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

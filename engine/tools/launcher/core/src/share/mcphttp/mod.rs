@@ -286,7 +286,7 @@ fn spawn(srv: &Arc<Server>, g: &Grant, base: String) -> Result<Arc<Session>, Str
     if matches!(scope, Scope::Devices { .. }) {
         cmd.env("X86SIM_MCP_DEVICES_ONLY", "1");
     }
-    let mut child = cmd.spawn().map_err(|e| format!("starting {}: {e}", exe.display()))?;
+    let mut child = crate::proc_guard::spawn_guarded(&mut cmd).map_err(|e| format!("starting {}: {e}", exe.display()))?;
     let stdin = child.stdin.take();
     let out = child.stdout.take().ok_or("x86sim-mcp: no stdout")?;
     let x = Arc::new(Session {

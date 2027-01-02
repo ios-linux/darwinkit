@@ -286,8 +286,8 @@ pub fn serve(inst: &Instance, secs: f64, fps: f64, owner: Option<u32>, max_life:
     let mut ring = Ring::new(&ax::screen_ring(inst));
     let mut seq = 0u64;
     let mut last_kept = 0.0f64;
-    let gap = 1.0 / fps;
-    let t_end = Instant::now() + Duration::from_secs_f64(max_life.max(10.0));
+    let gap = 1.0 / if fps.is_finite() && fps > 0.0 { fps } else { 1.0 };
+    let t_end = Instant::now() + crate::safe_duration_secs(max_life.max(10.0), 3600.0, 86_400.0);
     while !k.stop.load(Ordering::Relaxed) {
         if Instant::now() > t_end {
             eprintln!("frame keeper: max life reached");
@@ -312,7 +312,7 @@ pub fn serve(inst: &Instance, secs: f64, fps: f64, owner: Option<u32>, max_life:
         let t = now();
         if t - last_kept < gap {
             // too soon: sleep the rest of the gap, then keep the newest frame (no seq update: the next wait returns)
-            std::thread::sleep(Duration::from_secs_f64(gap - (t - last_kept)));
+            std::thread::sleep(crate::safe_duration_secs(gap - (t - last_kept), 0.0, gap));
         }
         let Ok((rgb, w, h, fseq)) = ax::upright_frame(inst, 0, div) else { continue };
         seq = fseq.max(s);
@@ -552,15 +552,15 @@ pub fn bundle(inst: &Instance, dir: &Path, o: &BundleOpts) -> Result<Capture> {
         put(
             "app_log",
             (|| {
-                let c = Command::new(repo_root().join("cli/x86sim"))
-                    .arg("logs")
+                let mut cmd = Command::new(crate::aot::x86sim_cli());
+                cmd.arg("logs")
                     .arg(&inst.dir)
                     .args(["--app", bid, "--lines", &o.log_lines.unwrap_or(300).to_string()])
                     .current_dir(repo_root())
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()?;
+                    .stderr(Stdio::piped());
+                let c = crate::proc_guard::spawn_guarded(&mut cmd)?;
                 let out = wait_bounded(c, Duration::from_secs(30)).ok_or_else(|| anyhow!("x86sim logs took over 30 s"))?;
                 let mut t = String::from_utf8_lossy(&out.stdout).into_owned();
                 t += &String::from_utf8_lossy(&out.stderr);

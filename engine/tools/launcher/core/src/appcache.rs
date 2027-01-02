@@ -40,11 +40,11 @@ const PC_MASK: u64 = (1 << 56) - 1;
 pub const ARCHIVE: &str = "archive";
 
 fn progress_printer() -> impl FnMut(&Progress) {
-    let mut last = std::time::Instant::now() - Duration::from_secs(10);
+    let mut last: Option<std::time::Instant> = None;
     let mut last_state = String::new();
     move |pr: &Progress| {
-        if last.elapsed().as_secs() >= 5 || pr.state != last_state {
-            last = std::time::Instant::now();
+        if last.is_none_or(|t| t.elapsed().as_secs() >= 5) || pr.state != last_state {
+            last = Some(std::time::Instant::now());
             last_state = pr.state.clone();
             println!("[{}] {} {}/{} chunks ({} skipped)", pr.state, pr.message, pr.chunks_done, pr.chunks_total, pr.chunks_skipped);
         }
@@ -244,9 +244,10 @@ fn older(m: &std::fs::Metadata, age: Duration) -> bool {
 
 fn rm(path: &Path, c: &mut Collected) {
     if let Ok(m) = std::fs::symlink_metadata(path) {
+        let size = if m.is_dir() { dir_size(path).max(disk(&m)) } else { disk(&m) };
         let r = if m.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
         if r.is_ok() {
-            c.freed += if m.is_dir() { dir_size(path).max(disk(&m)) } else { disk(&m) };
+            c.freed += size;
             c.files += 1;
         }
     }
@@ -401,18 +402,51 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
         };
         for ((exe, ext), files) in &fold {
             let arch = p.jc.join(format!("{uuid}-{ARCHIVE}.{exe}.{ext}"));
-            let mut descs: Vec<u64> = crate::hot::read_descs(&arch).unwrap_or_default();
             let mut newest = std::fs::metadata(&arch).and_then(|m| m.modified()).ok();
-            for f in files {
-                let Some(v) = crate::hot::read_descs(f) else { continue };
-                descs.extend(v);
-                let t = std::fs::metadata(f).and_then(|m| m.modified()).ok();
-                newest = newest.max(t);
+            if ext == "live" {
+                // Preserve darwinkit#33 v2 `.live` format (h[48..56] = 2, per-entry `flags` at offset +8)
+                // across `aot maintain` so AOT-cached blocks (flags == 0) never leak into live-only sets.
+                let mut any_v2 = false;
+                let mut merged: BTreeMap<u64, u32> = BTreeMap::new();
+                if let Some((is_v2, entries)) = crate::hot::read_descs_with_flags(&arch) {
+                    any_v2 |= is_v2;
+                    for (d, fl) in entries {
+                        if keep(d) {
+                            *merged.entry(d).or_insert(0) |= fl;
+                        }
+                    }
+                }
+                for f in files {
+                    let Some((is_v2, entries)) = crate::hot::read_descs_with_flags(f) else { continue };
+                    any_v2 |= is_v2;
+                    for (d, fl) in entries {
+                        if keep(d) {
+                            *merged.entry(d).or_insert(0) |= fl;
+                        }
+                    }
+                    let t = std::fs::metadata(f).and_then(|m| m.modified()).ok();
+                    newest = newest.max(t);
+                }
+                if any_v2 {
+                    let entries: Vec<(u64, u32)> = merged.into_iter().collect();
+                    write_archive_v2(&arch, &uuid, &entries, newest)?;
+                } else {
+                    let descs: Vec<u64> = merged.into_keys().collect();
+                    write_archive(&arch, &uuid, &descs, newest)?;
+                }
+            } else {
+                let mut descs: Vec<u64> = crate::hot::read_descs(&arch).unwrap_or_default();
+                for f in files {
+                    let Some(v) = crate::hot::read_descs(f) else { continue };
+                    descs.extend(v);
+                    let t = std::fs::metadata(f).and_then(|m| m.modified()).ok();
+                    newest = newest.max(t);
+                }
+                descs.retain(|&d| keep(d));
+                descs.sort_unstable();
+                descs.dedup();
+                write_archive(&arch, &uuid, &descs, newest)?;
             }
-            descs.retain(|&d| keep(d));
-            descs.sort_unstable();
-            descs.dedup();
-            write_archive(&arch, &uuid, &descs, newest)?;
             for f in files {
                 rm(f, &mut c);
                 c.folded += 1;
@@ -424,26 +458,41 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
             rm(&path, &mut c);
         }
     }
+    let freed_before_stale = c.freed;
     if thorough {
         stale_dirs(p, &mut c);
     }
+    let stale_freed = c.freed.saturating_sub(freed_before_stale);
     c.kept = dir_size(&p.jc);
-    // what the directory shrank by (the per-file sums count shared extents and the new archives twice)
-    c.freed = size0.saturating_sub(c.kept);
+    // what the directory shrank by (the per-file sums count shared extents and the new archives twice),
+    // plus any sibling stale cache directories deleted outside `p.jc`
+    c.freed = size0.saturating_sub(c.kept).saturating_add(stale_freed);
     Ok(c)
 }
 
 /// A descriptor-only training file in the layout hot::read_descs reads (A64JC06 header: uuid at 8, count at 40;
 /// 24-byte entries from 160, the descriptor first). Build 0: libarm64jit never takes it for one of its caches.
 fn write_archive(path: &Path, uuid: &str, descs: &[u64], mtime: Option<SystemTime>) -> Result<()> {
-    let mut b = vec![0u8; 160 + descs.len() * 24];
+    let entries: Vec<(u64, u32)> = descs.iter().map(|&d| (d, 0)).collect();
+    write_archive_raw(path, uuid, 0, &entries, mtime)
+}
+
+/// A v2 `.live` descriptor archive preserving per-entry `flags` (`h[48..56] = 2`, `rec[8..12] = flags`, darwinkit#33).
+fn write_archive_v2(path: &Path, uuid: &str, entries: &[(u64, u32)], mtime: Option<SystemTime>) -> Result<()> {
+    write_archive_raw(path, uuid, 2, entries, mtime)
+}
+
+fn write_archive_raw(path: &Path, uuid: &str, version: u64, entries: &[(u64, u32)], mtime: Option<SystemTime>) -> Result<()> {
+    let mut b = vec![0u8; 160 + entries.len() * 24];
     b[..8].copy_from_slice(b"A64JC06\0");
     for i in 0..16 {
         b[8 + i] = u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap_or(0);
     }
-    b[40..48].copy_from_slice(&(descs.len() as u64).to_le_bytes());
-    for (i, d) in descs.iter().enumerate() {
+    b[40..48].copy_from_slice(&(entries.len() as u64).to_le_bytes());
+    b[48..56].copy_from_slice(&version.to_le_bytes());
+    for (i, &(d, flags)) in entries.iter().enumerate() {
         b[160 + i * 24..168 + i * 24].copy_from_slice(&d.to_le_bytes());
+        b[168 + i * 24..172 + i * 24].copy_from_slice(&flags.to_le_bytes());
     }
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     std::fs::write(&tmp, &b)?;
@@ -485,6 +534,9 @@ fn stale_dirs(p: &Paths, c: &mut Collected) {
         }
         let newest = [d.clone(), d.join("aot")].iter().filter_map(|x| std::fs::read_dir(x).ok()).flatten().flatten().filter_map(|e| e.metadata().ok()?.modified().ok()).max();
         if newest.and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age > STALE_DIR_AGE) {
+            // Never delete a sibling cache dir while another process holds its lock.
+            let sibling_lock = aot::jc_lock_path(&Paths::new(&d));
+            let Ok(Some(_guard)) = Lock::try_acquire(&sibling_lock) else { continue };
             let before = c.freed;
             rm(&d, c);
             if c.freed > before {
@@ -514,6 +566,23 @@ mod tests {
         let f = d.join("c54ad6fa9ff23edb9c8a53a82682d342-archive.sdkcov.live");
         write_archive(&f, "c54ad6fa9ff23edb9c8a53a82682d342", &[1, 5, 9], None).unwrap();
         assert_eq!(crate::hot::read_descs(&f), Some(vec![1, 5, 9]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn v2_live_archive_preserves_live_flag_filtering() {
+        let d = std::env::temp_dir().join(format!("x86sim-appcache-v2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("c54ad6fa9ff23edb9c8a53a82682d342-archive.Qualification.live");
+        // Mix of AOT-cached entries (flags=0) and live-translated entries (flags=1).
+        write_archive_v2(&f, "c54ad6fa9ff23edb9c8a53a82682d342", &[(10, 0), (20, 1), (30, 0), (40, 1)], None).unwrap();
+        // Full descriptor read sees all executed entries.
+        assert_eq!(crate::hot::read_descs(&f), Some(vec![10, 20, 30, 40]));
+        // Live-only read (darwinkit#33) keeps strictly flags & 1 != 0.
+        assert_eq!(crate::hot::read_live_descs(&f), Some(vec![20, 40]));
+        // Flag-preserving reader sees v2 header and exact per-entry flags.
+        assert_eq!(crate::hot::read_descs_with_flags(&f), Some((true, vec![(10, 0), (20, 1), (30, 0), (40, 1)])));
         let _ = std::fs::remove_dir_all(&d);
     }
 

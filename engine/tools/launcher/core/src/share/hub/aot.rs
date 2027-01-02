@@ -244,6 +244,15 @@ impl Aot {
 
     pub fn start_build(&mut self, full: bool) {
         self.save_cfg();
+        // Reap any previously running child before replacing it so we never leak a live AOT builder or zombie.
+        if let Some(mut old) = self.child.take() {
+            if matches!(old.try_wait(), Ok(None)) {
+                unsafe { libc::kill(old.id() as i32, libc::SIGTERM) };
+                std::thread::spawn(move || {
+                    let _ = old.wait();
+                });
+            }
+        }
         // background work: niced, so devices and the desktop stay responsive while it runs
         let mut cmd = Command::new("nice");
         cmd.args(["-n", "10"]).arg(aot::bin()).arg("aot").arg("--jc").arg(&self.jc);
@@ -264,7 +273,7 @@ impl Aot {
                 cmd.stdout(Stdio::null()).stderr(Stdio::null());
             }
         }
-        match cmd.spawn() {
+        match crate::proc_guard::spawn_guarded(&mut cmd) {
             Ok(c) => {
                 self.child = Some(c);
                 self.message.clear();
@@ -358,4 +367,13 @@ fn pid_is_aot(pid: u32) -> bool {
 
 fn alive(pid: u32) -> bool {
     pid != 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+impl Drop for Aot {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
 }

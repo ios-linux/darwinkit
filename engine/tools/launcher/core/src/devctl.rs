@@ -798,7 +798,7 @@ impl Ctx<'_, '_> {
         let mut host = host_get()?;
         self.note("x86sim pbsync: syncing the device's pasteboard with the host clipboard (Ctrl-C to stop)");
         loop {
-            crate::simctl::sleep_unless(Duration::from_secs_f64(every.max(0.05)), self.io.stop);
+            crate::simctl::sleep_unless(crate::safe_duration_secs(every.max(0.05), 0.5, 3600.0), self.io.stop);
             if (self.io.stop)() {
                 return Ok(());
             }

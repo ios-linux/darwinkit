@@ -6,7 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Debug)]
 pub struct Line {
@@ -68,7 +68,7 @@ impl Tail {
                 ),
             }
         }
-        let since = self.since.map(|s| UNIX_EPOCH + Duration::from_secs_f64((s - 5.0).max(0.0)));
+        let since = self.since.filter(|s| s.is_finite()).map(|s| UNIX_EPOCH + crate::safe_duration_secs(s - 5.0, 0.0, 1e12));
         let mut added = 0;
         for (group, fixed_tag, p) in paths {
             let Ok(md) = std::fs::metadata(&p) else { continue };

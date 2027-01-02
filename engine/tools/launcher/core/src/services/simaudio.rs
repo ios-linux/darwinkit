@@ -357,7 +357,7 @@ impl Service {
         } else {
             c.stdin(Stdio::null()).stdout(Stdio::piped());
         }
-        let mut p = match c.spawn() {
+        let mut p = match crate::proc_guard::spawn_guarded(&mut c) {
             Ok(p) => p,
             Err(e) => {
                 warn!("conn {n}: {}: {e}", cmd[0]);
@@ -557,6 +557,14 @@ fn abs_dir(path: &Path) -> PathBuf {
 
 /// `x86sim ctl simaudio SOCKET`: serves until killed
 pub fn run(path: &Path) -> std::io::Result<()> {
+    // Handle SIGTERM/SIGINT cleanly so child pw-cat/pacat/parec processes receive PDEATHSIG / clean teardown.
+    extern "C" fn on_term(_: libc::c_int) {
+        // SAFETY: _exit is async-signal-safe; all child audio helpers have PR_SET_PDEATHSIG(SIGTERM) set via proc_guard.
+        unsafe { libc::_exit(0) };
+    }
+    for sig in [libc::SIGTERM, libc::SIGINT] {
+        unsafe { libc::signal(sig, on_term as *const () as libc::sighandler_t) };
+    }
     let volume = std::env::var("X86SIM_AUDIO_VOLUME").unwrap_or_else(|_| "0.5".into());
     let playback = std::env::var("X86SIM_AUDIO_PLAYBACK").map(|v| v != "0").unwrap_or(true);
     let mic = std::env::var("X86SIM_AUDIO_MIC").map(|v| v != "0").unwrap_or(true) && playback;

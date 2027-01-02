@@ -20,15 +20,32 @@
 #include <pthread.h>
 #include <stdarg.h>
 
-typedef struct { unsigned char* p; size_t n, cap; } wbuf;
+typedef struct { unsigned char* p; size_t n, cap; int bad; } wbuf;
 
 static void wb_put(wbuf* b, const void* d, size_t n)
 {
+	if (b->bad)
+		return;
+	if (n > SIZE_MAX - b->n) {
+		b->bad = 1;
+		return;
+	}
 	if (b->n + n > b->cap) {
-		size_t c = b->cap ? b->cap * 2 : 256;
-		while (c < b->n + n)
+		size_t need = b->n + n;
+		size_t c = b->cap ? b->cap : 256;
+		while (c < need) {
+			if (c > SIZE_MAX / 2) {
+				c = need;
+				break;
+			}
 			c *= 2;
-		b->p = realloc(b->p, c);
+		}
+		unsigned char* np = realloc(b->p, c);
+		if (!np) {
+			b->bad = 1;
+			return;
+		}
+		b->p = np;
 		b->cap = c;
 	}
 	memcpy(b->p + b->n, d, n);
@@ -110,7 +127,8 @@ static xpc_object_t wire_dec(rbuf* r, int depth)
 			uint32_t kl = rb_u32(r);
 			if (!rb_need(r, kl))
 				break;
-			char* k = malloc(kl + 1);
+			char* k = malloc((size_t) kl + 1);
+			if (!k) { r->bad = 1; break; }
 			memcpy(k, r->p, kl); k[kl] = 0; r->p += kl;
 			xpc_object_t v = wire_dec(r, depth + 1);
 			if (v) { xpc_dictionary_set_value(d, k, v); xpc_release(v); }
@@ -131,7 +149,8 @@ static xpc_object_t wire_dec(rbuf* r, int depth)
 		uint32_t n = rb_u32(r);
 		if (!rb_need(r, n))
 			return NULL;
-		char* s = malloc(n + 1);
+		char* s = malloc((size_t) n + 1);
+		if (!s) { r->bad = 1; return NULL; }
 		memcpy(s, r->p, n); s[n] = 0; r->p += n;
 		xpc_object_t o = xpc_string_create(s);
 		free(s);
@@ -189,6 +208,10 @@ static int wire_send(wire* w, char kind, uint64_t id, xpc_object_t o)
 		wire_enc(&b, o);
 	else
 		wb_u8(&b, 'n');
+	if (b.bad || b.n < 4 || b.n - 4 > (1u << 30)) {
+		free(b.p);
+		return -1;
+	}
 	uint32_t len = (uint32_t) (b.n - 4);
 	b.p[0] = len; b.p[1] = len >> 8; b.p[2] = len >> 16; b.p[3] = len >> 24;
 	pthread_mutex_lock(&w->mu);
@@ -262,7 +285,7 @@ typedef struct bridge {
 	struct { uint64_t id; xpc_object_t m; }* pend;   // requests waiting for the other end: their reply objects
 	size_t npend, cappend;
 	uint64_t next;
-	int closed, trace;
+	int closed, trace, refs, xpc_invalid;
 	const char* who;
 	void (*on_close)(struct bridge*);
 } bridge;
@@ -278,6 +301,29 @@ static void bridge_log(bridge* b, const char* fmt, ...)
 	fprintf(stderr, "%s: %s\n", b->who, m);
 }
 
+static void bridge_unref(bridge* b)   // on b->q
+{
+	if (--b->refs > 0)
+		return;
+	if (b->w.rfd > 2)
+		close(b->w.rfd);
+	if (b->w.wfd > 2 && b->w.wfd != b->w.rfd)
+		close(b->w.wfd);
+	b->w.rfd = b->w.wfd = -1;
+	free(b->pend);
+	b->pend = NULL;
+	pthread_mutex_destroy(&b->w.mu);
+	xpc_connection_t c = b->c;
+	b->c = NULL;
+	dispatch_queue_t q = b->q;
+	b->q = NULL;
+	if (c)
+		xpc_release(c);
+	free(b);
+	if (q)
+		dispatch_release(q);
+}
+
 static void bridge_close(bridge* b, const char* why)   // on b->q
 {
 	if (b->closed)
@@ -289,8 +335,10 @@ static void bridge_close(bridge* b, const char* why)   // on b->q
 	b->npend = 0;
 	xpc_connection_cancel(b->c);
 	shutdown(b->w.rfd, SHUT_RDWR);
-	if (b->w.wfd != b->w.rfd)
+	if (b->w.wfd != b->w.rfd && b->w.wfd > 2) {
 		close(b->w.wfd);
+		b->w.wfd = -1;
+	}
 	if (b->on_close)
 		b->on_close(b);
 }
@@ -310,13 +358,17 @@ static void bridge_trace(bridge* b, const char* dir, char kind, uint64_t id, xpc
 // a message from the connection (on b->q)
 static void bridge_from_xpc(bridge* b, xpc_object_t m)
 {
-	if (b->closed)
-		return;
 	if (xpc_get_type(m) != XPC_TYPE_DICTIONARY) {
 		bridge_close(b, m == XPC_ERROR_CONNECTION_INTERRUPTED ? "connection interrupted" :
 			m == XPC_ERROR_CONNECTION_INVALID ? "connection invalid" : "connection error");
+		if (m == XPC_ERROR_CONNECTION_INVALID && !b->xpc_invalid) {
+			b->xpc_invalid = 1;
+			bridge_unref(b);
+		}
 		return;
 	}
+	if (b->closed)
+		return;
 	char kind = 'M';
 	uint64_t id = 0;
 	// the reply object is made now and kept until the other end answers (one made and released unsent tells the
@@ -326,8 +378,15 @@ static void bridge_from_xpc(bridge* b, xpc_object_t m)
 		kind = 'R';
 		id = ++b->next;
 		if (b->npend == b->cappend) {
-			b->cappend = b->cappend ? b->cappend * 2 : 16;
-			b->pend = realloc(b->pend, b->cappend * sizeof *b->pend);
+			size_t ncap = b->cappend ? b->cappend * 2 : 16;
+			void* np = realloc(b->pend, ncap * sizeof *b->pend);
+			if (!np) {
+				xpc_release(r);
+				bridge_close(b, "out of memory");
+				return;
+			}
+			b->pend = np;
+			b->cappend = ncap;
 		}
 		b->pend[b->npend].id = id;
 		b->pend[b->npend].m = r;
@@ -345,15 +404,25 @@ static void bridge_from_wire(bridge* b, char kind, uint64_t id, xpc_object_t o)
 		return;
 	bridge_trace(b, "<-", kind, id, o);
 	if (kind == 'M') {
+		if (!o || xpc_get_type(o) != XPC_TYPE_DICTIONARY) {
+			bridge_close(b, "malformed non-dictionary message");
+			return;
+		}
 		xpc_connection_send_message(b->c, o);
 	} else if (kind == 'R') {
+		if (!o || xpc_get_type(o) != XPC_TYPE_DICTIONARY) {
+			bridge_close(b, "malformed non-dictionary request");
+			return;
+		}
+		b->refs++;
 		xpc_connection_send_message_with_reply(b->c, o, b->q, ^(xpc_object_t rep) {
-			if (b->closed)
-				return;
-			int ok = xpc_get_type(rep) == XPC_TYPE_DICTIONARY;
-			bridge_trace(b, "->", ok ? 'P' : 'E', id, rep);
-			if (wire_send(&b->w, ok ? 'P' : 'E', id, ok ? rep : NULL) < 0)
-				bridge_close(b, "wire closed");
+			if (!b->closed) {
+				int ok = xpc_get_type(rep) == XPC_TYPE_DICTIONARY;
+				bridge_trace(b, "->", ok ? 'P' : 'E', id, rep);
+				if (wire_send(&b->w, ok ? 'P' : 'E', id, ok ? rep : NULL) < 0)
+					bridge_close(b, "wire closed");
+			}
+			bridge_unref(b);
 		});
 	} else if (kind == 'P' || kind == 'E') {
 		size_t i;
@@ -366,6 +435,11 @@ static void bridge_from_wire(bridge* b, char kind, uint64_t id, xpc_object_t o)
 		xpc_object_t r = b->pend[i].m;
 		b->pend[i] = b->pend[--b->npend];
 		if (kind == 'P') {
+			if (!o || xpc_get_type(o) != XPC_TYPE_DICTIONARY) {
+				xpc_release(r);
+				bridge_close(b, "malformed non-dictionary reply");
+				return;
+			}
 			wire_copy_into(r, o);
 			xpc_connection_send_message(b->c, r);
 			xpc_release(r);
@@ -386,7 +460,10 @@ static void* bridge_reader(void* arg)
 		uint64_t id;
 		xpc_object_t o = NULL;
 		if (wire_recv(b->w.rfd, &kind, &id, &o) < 0) {
-			dispatch_async(b->q, ^{ bridge_close(b, "end of wire"); });
+			dispatch_async(b->q, ^{
+				bridge_close(b, "end of wire");
+				bridge_unref(b);
+			});
 			return NULL;
 		}
 		dispatch_async(b->q, ^{
@@ -402,12 +479,20 @@ static void bridge_start(bridge* b)
 {
 	const char* t = getenv("X86SIM_FMRELAY_TRACE");
 	b->trace = t ? atoi(t) : 0;
+	// 1 ref for XPC connection lifecycle (released on XPC_ERROR_CONNECTION_INVALID) + 1 ref for bridge_reader
+	b->refs = 2;
 	pthread_mutex_init(&b->w.mu, NULL);
 	xpc_connection_set_target_queue(b->c, b->q);
 	xpc_connection_set_event_handler(b->c, ^(xpc_object_t e) { bridge_from_xpc(b, e); });
 	xpc_connection_activate(b->c);
 	pthread_t th;
-	pthread_create(&th, NULL, bridge_reader, b);
+	if (pthread_create(&th, NULL, bridge_reader, b) != 0) {
+		dispatch_async(b->q, ^{
+			bridge_close(b, "reader thread creation failed");
+			bridge_unref(b);
+		});
+		return;
+	}
 	pthread_detach(th);
 }
 #endif

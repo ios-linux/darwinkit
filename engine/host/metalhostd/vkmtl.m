@@ -381,10 +381,14 @@ static void* vk_reader(void* arg) {
 	// (exit on the main queue: an _exit() from this thread while others were inside darlingserver calls made
 	// darlingserver abort in Thread::setPendingCall and took the whole simulator down)
 	if (!g_direct_mode && !getenv("X86SIM_VKMTL_KEEP_ON_LOSS")) dispatch_async(dispatch_get_main_queue(), ^{ exit(2); });
+	pthread_mutex_lock(&g_send_lock);
+	int dead_fd = rb.fd;
 	pthread_mutex_lock(&g_plock);
 	g_sock = -1;
 	for (pending* p = g_pending; p; p = p->next) pthread_cond_signal(&p->cond);
 	pthread_mutex_unlock(&g_plock);
+	if (dead_fd >= 0) close(dead_fd);
+	pthread_mutex_unlock(&g_send_lock);
 	vk_wake_all_inflight();
 	return NULL;
 }
@@ -1118,12 +1122,29 @@ static _Atomic uint32_t* vk_pending(void);
 @public
 	NSMutableArray* _listeners; // [value, block, listener]
 	mach_port_t _port;          // Platforms 2: what newSharedEventHandle hands out (see vk_event_for_port)
+	_Atomic uint64_t _lastSignaled; // monotonic lower-bound cache to avoid redundant VKMTL_EVENT_GET RPCs
 }
 - (void)checkListeners;
 @end
 
 static NSHashTable* g_events; // weak VKMTLSharedEvent with listeners
 static pthread_mutex_t g_events_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_event_wait_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_event_wait_cond = PTHREAD_COND_INITIALIZER;
+static _Atomic uint64_t g_event_epoch;
+
+static void vk_event_notify_waiters(void) {
+	pthread_mutex_lock(&g_event_wait_lock);
+	atomic_fetch_add_explicit(&g_event_epoch, 1, memory_order_release);
+	pthread_cond_broadcast(&g_event_wait_cond);
+	pthread_mutex_unlock(&g_event_wait_lock);
+}
+
+static uint64_t vk_mono_ns(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 
 // Platforms 2 (visionOS): events and textures shared between processes (the compositor, wakeboardd, and its clients:
 // backboardd's RealityKit renderer asked for both and its compositor layer failed, -1000, so nothing was presented).
@@ -1282,21 +1303,74 @@ static void* vk_event_port_loop(void* arg) {
 	VKLOG("event %llu: shared handle with port %#x", _vkid, _port);
 	return (MTLSharedEventHandle*)h;
 }
+- (void)vkRecordSignaled:(uint64_t)v {
+	uint64_t cur = atomic_load_explicit(&_lastSignaled, memory_order_relaxed);
+	while (v > cur && !atomic_compare_exchange_weak_explicit(&_lastSignaled, &cur, v,
+		memory_order_release, memory_order_relaxed)) {
+	}
+}
 - (uint64_t)signaledValue {
 	uint32_t rs = 0;
 	uint64_t* r = vk_call(VKMTL_EVENT_GET, &_vkid, 8, &rs);
 	uint64_t v = (r && rs >= 8) ? *r : 0;
 	free(r);
+	[self vkRecordSignaled:v];
 	return v;
 }
 - (void)setSignaledValue:(uint64_t)v {
 	uint64_t p[2] = { _vkid, v };
 	vk_send(VKMTL_EVENT_SET, p, sizeof(p));
+	[self vkRecordSignaled:v];
+	vk_event_notify_waiters();
 	[self checkListeners];
 }
 - (BOOL)waitUntilSignaledValue:(uint64_t)v timeoutMS:(uint64_t)ms {
-	for (uint64_t t = 0; t <= ms; t++) { if (self.signaledValue >= v) return YES; usleep(1000); }
-	return NO;
+	if (atomic_load_explicit(&_lastSignaled, memory_order_acquire) >= v) return YES;
+	if (g_sock < 0) return NO;
+	if (self.signaledValue >= v) return YES;
+	if (ms == 0) return NO;
+
+	uint64_t now = vk_mono_ns();
+	uint64_t span_ns = (ms > UINT64_MAX / 1000000ull) ? (UINT64_MAX - now) : (ms * 1000000ull);
+	uint64_t deadline = (span_ns > UINT64_MAX - now) ? UINT64_MAX : (now + span_ns);
+	uint64_t backoff_ms = 2;
+
+	// Event-driven condvar wait woken immediately by GPU CB completions (vk_check_all_listeners),
+	// local setSignaledValue:, or connection loss, with bounded exponential backoff (2..50 ms)
+	// for cross-process remote signals — eliminating the 1 ms VKMTL_EVENT_GET RPC spin.
+	for (;;) {
+		now = vk_mono_ns();
+		if (now >= deadline || g_sock < 0) break;
+		uint64_t rem_ns = deadline - now;
+		uint64_t slice_ns = backoff_ms * 1000000ull;
+		if (slice_ns > rem_ns) slice_ns = rem_ns;
+
+		uint64_t seen = atomic_load_explicit(&g_event_epoch, memory_order_acquire);
+		struct timespec rt;
+		clock_gettime(CLOCK_REALTIME, &rt);
+		uint64_t wake_ns = (uint64_t)rt.tv_nsec + slice_ns;
+		rt.tv_sec += (time_t)(wake_ns / 1000000000ull);
+		rt.tv_nsec = (long)(wake_ns % 1000000000ull);
+
+		pthread_mutex_lock(&g_event_wait_lock);
+		while (atomic_load_explicit(&g_event_epoch, memory_order_acquire) == seen && g_sock >= 0) {
+			if (pthread_cond_timedwait(&g_event_wait_cond, &g_event_wait_lock, &rt) == ETIMEDOUT) break;
+		}
+		pthread_mutex_unlock(&g_event_wait_lock);
+
+		if (atomic_load_explicit(&_lastSignaled, memory_order_acquire) >= v) return YES;
+		if (g_sock < 0) return NO;
+		if (self.signaledValue >= v) return YES;
+
+		if (atomic_load_explicit(&g_event_epoch, memory_order_acquire) != seen) {
+			backoff_ms = 2;
+		} else if (backoff_ms < 50) {
+			backoff_ms = backoff_ms * 2;
+			if (backoff_ms > 50) backoff_ms = 50;
+		}
+	}
+	if (atomic_load_explicit(&_lastSignaled, memory_order_acquire) >= v) return YES;
+	return g_sock >= 0 && self.signaledValue >= v;
 }
 - (void)notifyListener:(MTLSharedEventListener*)listener atValue:(uint64_t)value block:(MTLSharedEventNotificationBlock)block {
 	@synchronized (self) {
@@ -1336,6 +1410,7 @@ static void* vk_event_port_loop(void* arg) {
 @end
 
 static void vk_check_all_listeners(void) {
+	vk_event_notify_waiters();
 	if (atomic_load_explicit(&g_active_listeners, memory_order_acquire) == 0) return;
 	pthread_mutex_lock(&g_events_lock);
 	NSArray* all = [g_events allObjects];
@@ -3002,6 +3077,7 @@ static void vk_buf_data(uint64_t cb_id, uint64_t buf_id, uint64_t off, uint64_t 
 @end
 
 static void vk_wake_all_inflight(void) {
+	vk_event_notify_waiters();
 	@autoreleasepool {
 		// Unblock any thread waiting inside vk_prepare_copied_sync immediately once g_sock == -1.
 		pthread_mutex_lock(&g_copied_lock);

@@ -262,22 +262,27 @@ fn launch(dev: &Dev, mut l: sc::Launch, console: bool, pty: bool, secs: Option<f
     sc::validate_console_bundle_id(&l.bundle)?;
     if pty {
         // the app's stdout and stderr: a Linux pty's slave, opened by path through the container's view of the root
-        let (mut m, mut s) = (-1, -1);
-        // SAFETY: plain libc calls on the descriptors openpty gives
-        let name = unsafe {
-            anyhow::ensure!(libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) == 0, "x86sim launch: openpty: {}", std::io::Error::last_os_error());
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let (mut m_raw, mut s_raw) = (-1, -1);
+        // SAFETY: plain libc calls on the descriptors openpty gives; wrapped in OwnedFd so they never leak on error.
+        let (master, slave, name) = unsafe {
+            anyhow::ensure!(libc::openpty(&mut m_raw, &mut s_raw, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) == 0, "x86sim launch: openpty: {}", std::io::Error::last_os_error());
+            let master = OwnedFd::from_raw_fd(m_raw);
+            let slave = OwnedFd::from_raw_fd(s_raw);
             let mut t: libc::termios = std::mem::zeroed();
-            libc::tcgetattr(s, &mut t);
+            libc::tcgetattr(slave.as_raw_fd(), &mut t);
             libc::cfmakeraw(&mut t);
-            libc::tcsetattr(s, libc::TCSAFLUSH, &t);
-            std::ffi::CStr::from_ptr(libc::ttyname(s)).to_string_lossy().into_owned()
+            libc::tcsetattr(slave.as_raw_fd(), libc::TCSAFLUSH, &t);
+            let ptr = libc::ttyname(slave.as_raw_fd());
+            anyhow::ensure!(!ptr.is_null(), "x86sim launch: ttyname failed: {}", std::io::Error::last_os_error());
+            let name = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            (master, slave, name)
         };
         let p = format!("{}{name}", sc::DVIEW);
         (l.stdout, l.stderr) = (Some(p.clone()), Some(p));
         let pid = announce(&l, sc::launch(dev, &l)?);
-        // SAFETY: the app holds its own slave now
-        unsafe { libc::close(s) };
-        follow(dev, pid, secs, || relay_pty(m));
+        drop(slave);
+        follow(dev, pid, secs, || relay_pty(master.as_raw_fd()));
         return Ok(());
     }
     let mut console_dir: Option<std::os::fd::OwnedFd> = None;
@@ -318,7 +323,7 @@ fn announce(l: &sc::Launch, pid: i64) -> i64 {
 /// (checked every 2 s; then 0.5 s more for the rest)
 fn follow(dev: &Dev, pid: i64, secs: Option<f64>, mut step: impl FnMut() -> bool) {
     catch(&[libc::SIGINT]);
-    let mut until = secs.filter(|s| *s != 0.0).map(|s| Instant::now() + Duration::from_secs_f64(s.max(0.0)));
+    let mut until = secs.filter(|s| s.is_finite() && *s > 0.0).map(|s| Instant::now() + x86sim_core::safe_duration_secs(s, 0.0, 86_400.0));
     let mut checked = Instant::now();
     while !stopped() && until.is_none_or(|u| Instant::now() < u) && step() {
         if pid > 0 && checked.elapsed() > Duration::from_secs(2) {

@@ -102,8 +102,10 @@ fn run(a: &[String]) -> Result<i32> {
         "home" | "lock" => hd.press_for(verb, 100),
         "button" => {
             let name = a.get(1).context("button: which one")?;
+            let ms = opt(2, 100.0)?;
+            anyhow::ensure!(ms.is_finite() && ms >= 0.0, "button duration must be finite and non-negative");
             hd.button(name, true);
-            std::thread::sleep(Duration::from_secs_f64((opt(2, 100.0)? / 1000.0).max(0.0)));
+            std::thread::sleep(x86sim_core::safe_duration_secs(ms / 1000.0, 0.1, 60.0));
             hd.button(name, false);
         }
         "orientation" => {

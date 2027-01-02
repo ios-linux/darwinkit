@@ -156,7 +156,7 @@ fn judge_with_fresh(
 
 /// At home: home, once its input is up (or the phone has none by design); else stalled (unless an intentional stop began)
 fn home_input(inst: &Instance) -> Verdict {
-    match crate::health::wait_input(inst, Duration::from_secs_f64(env_s("A64_INPUT_WAIT", 60.0))) {
+    match crate::health::wait_input(inst, crate::safe_duration_secs(env_s("A64_INPUT_WAIT", 60.0), 60.0, 3600.0)) {
         _ if stopping_marker(&inst.dir).exists() => Verdict::Off,
         st if st.ready() || matches!(st, crate::health::InputState::None(_)) => Verdict::Home,
         st => Verdict::Stalled(format!("home screen up, input never came up ({})", st.describe())),

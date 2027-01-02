@@ -186,8 +186,13 @@ pub fn fetch_log(build: &str) -> PathBuf {
 /// Downloads a runtime (x86sim runtime fetch BUILD) in the background; progress in fetch_log
 pub fn fetch(build: &str) -> Result<u32> {
     let log = std::fs::File::create(fetch_log(build))?;
-    let c = Command::new("setsid").arg(repo_root().join("cli/x86sim")).args(["runtime", "fetch", build]).current_dir(repo_root()).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?;
-    Ok(c.id())
+    let mut c = Command::new("setsid").arg(crate::aot::x86sim_cli()).args(["runtime", "fetch", build]).current_dir(repo_root()).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?;
+    let pid = c.id();
+    // Reap detached setsid child in the background so long-lived callers (x86sim serve) never accumulate zombies.
+    std::thread::spawn(move || {
+        let _ = c.wait();
+    });
+    Ok(pid)
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

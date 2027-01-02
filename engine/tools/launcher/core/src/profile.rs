@@ -95,7 +95,7 @@ pub fn resolve(inst: &Instance, app: &str) -> Result<Target> {
         p
     } else {
         let out =
-            Command::new(repo_root().join("cli/x86sim")).arg("--phone").arg(&inst.dir).args(["pidof", app]).current_dir(repo_root()).stdin(Stdio::null()).output().context("running x86sim pidof")?;
+            Command::new(crate::aot::x86sim_cli()).arg("--phone").arg(&inst.dir).args(["pidof", app]).current_dir(repo_root()).stdin(Stdio::null()).output().context("running x86sim pidof")?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
         s.parse().map_err(|_| anyhow!("{app} is not running on {} (x86sim launch {app})", inst.name))?
     };
@@ -812,8 +812,9 @@ pub fn take(inst: &Instance, app: Option<&str>, secs: f64, format: Format) -> Re
         None => crate::ax::snapshot(inst, crate::ax::SnapOpts::default())?.front.first().cloned().filter(|f| !f.is_empty()).ok_or_else(|| anyhow!("no app in front"))?,
     };
     let t = resolve(inst, &app)?;
+    let secs = if secs.is_finite() { secs.clamp(0.5, 120.0) } else { 5.0 };
     let s = start(&t, 1000, secs.ceil() as u32 + 60)?;
-    std::thread::sleep(Duration::from_secs_f64(secs.clamp(0.5, 120.0)));
+    std::thread::sleep(crate::safe_duration_secs(secs, 5.0, 120.0));
     let raw = stop(&s)?;
     let (path, _, _) = report(&raw, Some(&inst.runtime_root), format, None, 25)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "profile.json".into());
@@ -904,9 +905,11 @@ fn cli_inner(args: &[String]) -> Result<()> {
         .ok_or_else(|| anyhow!("which device? ({})", crate::instance::list().iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(", ")))?;
         (resolve(&inst, &app)?, Some(runtime.unwrap_or(inst.runtime_root.clone())))
     };
+    anyhow::ensure!(secs.is_finite() && secs > 0.0, "--secs must be a finite positive number");
+    let secs = secs.clamp(0.1, 3600.0);
     let s = start(&target, period, (secs.ceil() as u32).saturating_add(60))?;
     eprintln!("x86sim profile: sampling {} (pid {}) for {secs} s", target.label, target.gpid);
-    std::thread::sleep(Duration::from_secs_f64(secs));
+    std::thread::sleep(crate::safe_duration_secs(secs, 10.0, 3600.0));
     let raw = stop(&s)?;
     let (path, summary, _) = report(&raw, rt.as_deref(), format, out.as_deref(), top)?;
     print!("{summary}");

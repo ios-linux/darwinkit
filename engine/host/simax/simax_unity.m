@@ -133,7 +133,7 @@ static UMethod* u_method(Klass* k, const char* name, int argc, const char* p0) {
 			if (p0 && argc > 0) {
 				char* tn = U.type_get_name(U.method_get_param(m, 0));
 				BOOL same = tn && !strcmp(tn, p0);
-				if (tn && U.free_fn) U.free_fn(tn);
+				if (tn) { if (U.free_fn) U.free_fn(tn); else free(tn); }
 				if (!same) continue;
 			}
 			found = m;
@@ -270,12 +270,12 @@ static NSArray* u_scene_walk(NSArray* classes) {
 		void* ai[] = { &i };
 		Obj* boxed = u_static(sm, "GetSceneAt", 1, NULL, ai);
 		if (!boxed) continue;
-		int32_t handle = *(int32_t*)U.object_unbox(boxed);
-		// a struct's instance method: IL2CPP takes the value's address (Mono's convention) where some versions take
-		// the boxed object; the handle (Scene's one field) sits at both offsets, so either reads it
-		int64_t self[4] = { handle, 0, handle, 0 };
-		Obj* gos = u_invoke(roots, self, NULL, NULL);
-		if (!gos) continue;
+		// Scene is a value type (struct): never pass an unboxed stack pointer through object_get_virtual_method,
+		// which dereferences ((Il2CppObject*)self)->klass and segfaults! Invoke runtime_invoke directly on the
+		// unboxed Scene value pointer.
+		Obj* exc = NULL;
+		Obj* gos = U.runtime_invoke(roots, U.object_unbox(boxed), NULL, &exc);
+		if (exc || !gos) continue;
 		uint32_t n = U.array_length(gos);
 		Obj** e = (Obj**)((char*)gos + kArrayData);
 		for (uint32_t j = 0; j < n; j++) u_walk_go(e[j], classes, out, 0);
@@ -447,8 +447,10 @@ static void ugui(Geo* g, NSArray* comps, NSMutableArray* out) {
 		if (![role isEqualToString:@"text"] && !u_b(u_call(c, "IsInteractable", 0, NULL, NULL, NULL), YES)) d[@"enabled"] = @NO;
 		if (([role isEqual:@"textfield"] || [role isEqual:@"securefield"]) && u_b(u_get(c, "isFocused"), NO)) d[@"focused"] = @YES;
 		if ([role isEqualToString:@"adjustable"]) {
-			d[@"min"] = @(u_f32(u_get(c, "minValue"), 0));
-			d[@"max"] = @(u_f32(u_get(c, "maxValue"), 1));
+			float mn = u_f32(u_get(c, "minValue"), 0);
+			float mx = u_f32(u_get(c, "maxValue"), 1);
+			d[@"min"] = @(isfinite(mn) ? mn : 0.0f);
+			d[@"max"] = @(isfinite(mx) ? mx : 1.0f);
 		}
 	}
 }
@@ -677,7 +679,8 @@ NSDictionary* simax_unity_type(NSDictionary* req) {
 			if (ev) u_call(ev, "Invoke", 1, NULL, a, NULL);
 			if (req[@"expected_oid"]) return @{ @"inserted": @YES, @"expected_oid": hexp(f),
 				@"protected": ((!plain_component(f) || !u_b(u_get(f, "isFocused"), NO)) ? @YES : @NO) };
-			BOOL pwd = (u_i32(u_get(f, "contentType"), 0) == 7);  // ContentType.Password
+			// Fail closed on Password/Pin/custom password/stripped traits (never echo secret text).
+			BOOL pwd = !plain_component(f);
 			NSMutableDictionary* r = [NSMutableDictionary dictionaryWithDictionary:@{
 				@"typed": @(t.length),
 				@"field": [NSString stringWithFormat:@"%s.%s", fields[i][0], fields[i][1]],
@@ -721,7 +724,8 @@ NSDictionary* simax_unity_type(NSDictionary* req) {
 			if (!ok) return @{ @"error": @"the UI Toolkit text field did not take the text" };
 			if (req[@"expected_oid"]) return @{ @"inserted": @YES, @"expected_oid": hexp(fe),
 				@"protected": ((focused_text_field(panel) != fe || u_b(u_get(fe, "isPasswordField"), YES)) ? @YES : @NO) };
-			BOOL pwd = u_b(u_get(fe, "isPasswordField"), NO);
+			// Fail closed: default YES if isPasswordField cannot be queried.
+			BOOL pwd = u_b(u_get(fe, "isPasswordField"), YES);
 			NSMutableDictionary* r = [NSMutableDictionary dictionaryWithDictionary:@{
 				@"typed": @(t.length),
 				@"field": @"UnityEngine.UIElements.TextField",

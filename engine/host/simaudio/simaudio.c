@@ -142,17 +142,22 @@ struct dev {
 	double rate; UInt32 frames;
 	struct ioproc procs[MAXPROCS];
 	pthread_t thread; int threadrun;
+	pthread_t reader_thread; int reader_run;
 	int sock;                     // Linux connection
 	int active_lock_fd;           // flock'd marker for RunningBoard active-audio gating (output only)
 	uint64_t t0; double sample0;  // host time at sample time sample0 (anchor of the clock)
+	double cur_sample;            // continuous sample cursor across dynamic frame-size changes
 	float* ring; size_t ringcap, ringr, ringw;   // input: frames read from Linux
+	uint8_t* out_pend; size_t out_pend_cap, out_pend_off, out_pend_len; // partial O_NONBLOCK output frame tail
+	int in_io;                    // non-zero while iothread is invoking IOProcs
+	pthread_cond_t io_cond;       // signalled when an IO cycle finishes (guards DestroyIOProcID)
 	pthread_mutex_t lock;
 	float volume; int mute;
 	float appvol; int appmute;    // the process's own volume / mute ('appv' / 'appm', AudioSession sets it from sim_volume)
 };
 static struct dev devs[2] = {
-	{ kOutDev, kOutStream, 0, 2, 48000, 512, .sock = -1, .active_lock_fd = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .volume = 1, .appvol = 1 },
-	{ kInDev, kInStream, 1, 1, 48000, 512, .sock = -1, .active_lock_fd = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .volume = 1, .appvol = 1 },
+	{ kOutDev, kOutStream, 0, 2, 48000, 512, .sock = -1, .active_lock_fd = -1, .io_cond = PTHREAD_COND_INITIALIZER, .lock = PTHREAD_MUTEX_INITIALIZER, .volume = 1, .appvol = 1 },
+	{ kInDev, kInStream, 1, 1, 48000, 512, .sock = -1, .active_lock_fd = -1, .io_cond = PTHREAD_COND_INITIALIZER, .lock = PTHREAD_MUTEX_INITIALIZER, .volume = 1, .appvol = 1 },
 };
 static struct dev* devof(AudioObjectID o) {
 	if (o == kOutDev || o == kOutStream || o == kOutAgg || o == kIOAgg) return &devs[0];
@@ -220,6 +225,21 @@ static void notify(AudioObjectID obj, UInt32 sel, UInt32 scope) {
 }
 
 // ---- Linux connection ----
+static int write_all_eintr(int fd, const void* data, size_t len) {
+	const uint8_t* p = (const uint8_t*)data;
+	while (len > 0) {
+		ssize_t w = write(fd, p, len);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			return -1;
+		}
+		if (w == 0) return -1;
+		p += (size_t)w;
+		len -= (size_t)w;
+	}
+	return 0;
+}
+
 static int connect_linux(struct dev* d) {
 	const char* path = getenv("X86SIM_AUDIO_SOCKET");
 	if (!path || !*path) return -1;
@@ -236,58 +256,130 @@ static int connect_linux(struct dev* d) {
 	if (connect(s, (struct sockaddr*)&a, sizeof(a)) != 0) { LOG("connect %s: %s", path, strerror(errno)); close(s); return -1; }
 	uint32_t hdr[4] = { 0, (uint32_t)d->input, (uint32_t)d->rate, d->channels };
 	memcpy(hdr, "x86A", 4);
-	if (write(s, hdr, sizeof(hdr)) != sizeof(hdr)) { close(s); return -1; }
-	if (!d->input) { int fl = fcntl(s, F_GETFL); fcntl(s, F_SETFL, fl | O_NONBLOCK); }
+	if (write_all_eintr(s, hdr, sizeof(hdr)) != 0) { close(s); return -1; }
+	if (!d->input) {
+		int fl = fcntl(s, F_GETFL);
+		if (fl >= 0) fcntl(s, F_SETFL, fl | O_NONBLOCK);
+	}
 	LOG("%s stream to Linux: %.0f Hz, %u ch", d->input ? "input" : "output", d->rate, d->channels);
 	return s;
 }
 
 static void* input_reader(void* arg) {
-	struct dev* d = arg; int s = d->sock;
-	float buf[1024];
+	struct dev* d = arg;
+	pthread_mutex_lock(&d->lock);
+	int s = d->sock;
+	size_t frame_bytes = (size_t)(d->channels ? d->channels : 1u) * sizeof(float);
+	if (frame_bytes > 64u) frame_bytes = sizeof(float);
+	pthread_mutex_unlock(&d->lock);
+	uint8_t raw[4096 + 64];
+	size_t carry = 0;
 	for (;;) {
-		ssize_t n = read(s, buf, sizeof(buf));
+		ssize_t n;
+		do {
+			n = read(s, raw + carry, sizeof(raw) - carry);
+		} while (n < 0 && errno == EINTR);
 		if (n <= 0) break;
-		size_t nf = (size_t)n / sizeof(float);
-		pthread_mutex_lock(&d->lock);
-		for (size_t i = 0; i < nf; i++) {
-			d->ring[d->ringw % d->ringcap] = buf[i]; d->ringw++;
-			if (d->ringw - d->ringr > d->ringcap) d->ringr = d->ringw - d->ringcap;
+		size_t total = carry + (size_t)n;
+		size_t aligned = (total / frame_bytes) * frame_bytes;
+		size_t nf = aligned / sizeof(float);
+		if (nf > 0) {
+			pthread_mutex_lock(&d->lock);
+			if (d->ring && d->ringcap > 0) {
+				for (size_t i = 0; i < nf; i++) {
+					float sample;
+					memcpy(&sample, raw + i * sizeof(float), sizeof(float));
+					d->ring[d->ringw % d->ringcap] = sample;
+					d->ringw++;
+					if (d->ringw - d->ringr > d->ringcap) d->ringr = d->ringw - d->ringcap;
+				}
+			}
+			pthread_mutex_unlock(&d->lock);
 		}
-		pthread_mutex_unlock(&d->lock);
+		carry = total - aligned;
+		if (carry > 0) memmove(raw, raw + aligned, carry);
 	}
 	return NULL;
 }
 
 // ---- IO thread ----
-static int anyrunning(struct dev* d) { for (int i = 0; i < MAXPROCS; i++) if (d->procs[i].running) return 1; return 0; }
-static int anyduplex(struct dev* d) { for (int i = 0; i < MAXPROCS; i++) if (d->procs[i].running && d->procs[i].duplex) return 1; return 0; }
+static int anyrunning_locked(struct dev* d) { for (int i = 0; i < MAXPROCS; i++) if (d->procs[i].running) return 1; return 0; }
+static int anyduplex_locked(struct dev* d) { for (int i = 0; i < MAXPROCS; i++) if (d->procs[i].running && d->procs[i].duplex) return 1; return 0; }
+static int anyrunning(struct dev* d) { pthread_mutex_lock(&d->lock); int r = anyrunning_locked(d); pthread_mutex_unlock(&d->lock); return r; }
+static int anyduplex(struct dev* d) { pthread_mutex_lock(&d->lock); int r = anyduplex_locked(d); pthread_mutex_unlock(&d->lock); return r; }
 // x86Sim: the duplex aggregate (kIOAgg: AURemoteIO with input and output, AVAudioRecorder / AVAudioEngine's input node /
 // AudioQueue input in .playAndRecord) runs its IOProcs on the output's IO thread with the microphone's frames as input:
 // the input device's Linux stream and ring run without its own IO thread while a duplex IOProc runs
 static int dupcap;
+
+static void input_stream_start(struct dev* in) {
+	pthread_mutex_lock(&in->lock);
+	if (!in->ring) {
+		in->ringcap = 48000 * 2;
+		in->ring = calloc(in->ringcap, sizeof(float));
+	}
+	if (in->reader_run) {
+		pthread_mutex_unlock(&in->lock);
+		return;
+	}
+	in->ringr = in->ringw = 0;
+	int s = connect_linux(in);
+	if (s >= 0) {
+		in->sock = s;
+		if (pthread_create(&in->reader_thread, NULL, input_reader, in) == 0) {
+			in->reader_run = 1;
+		} else {
+			close(s);
+			in->sock = -1;
+		}
+	}
+	pthread_mutex_unlock(&in->lock);
+}
+
+static void input_stream_stop_if_unused(struct dev* in) {
+	pthread_mutex_lock(&in->lock);
+	if (in->threadrun || dupcap || !in->reader_run) {
+		pthread_mutex_unlock(&in->lock);
+		return;
+	}
+	int s = in->sock;
+	pthread_t rt = in->reader_thread;
+	in->reader_run = 0;
+	in->sock = -1;
+	if (s >= 0) shutdown(s, SHUT_RDWR);
+	pthread_mutex_unlock(&in->lock);
+	pthread_join(rt, NULL);
+	if (s >= 0) close(s);
+}
+
 static void capture_start(void) {
 	struct dev* in = &devs[1];
-	if (dupcap || in->threadrun) { dupcap = 1; return; }
-	if (!in->ring) { in->ringcap = 48000 * 2; in->ring = calloc(in->ringcap, 4); }
-	in->ringr = in->ringw = 0;
-	in->sock = connect_linux(in);
-	if (in->sock >= 0) { pthread_t t; pthread_create(&t, NULL, input_reader, in); pthread_detach(t); }
+	pthread_mutex_lock(&in->lock);
 	dupcap = 1;
+	pthread_mutex_unlock(&in->lock);
+	input_stream_start(in);
 }
 static void capture_stop(void) {
 	struct dev* in = &devs[1];
-	if (!dupcap) return;
+	pthread_mutex_lock(&in->lock);
+	if (!dupcap) { pthread_mutex_unlock(&in->lock); return; }
 	dupcap = 0;
-	if (!in->threadrun && in->sock >= 0) { shutdown(in->sock, SHUT_RDWR); close(in->sock); in->sock = -1; }
+	pthread_mutex_unlock(&in->lock);
+	input_stream_stop_if_unused(in);
 }
 // up to n samples of the microphone's ring into buf (the rest silence)
 static void ring_read(struct dev* in, float* buf, size_t n) {
 	memset(buf, 0, n * 4);
 	pthread_mutex_lock(&in->lock);
+	if (!in->ring || in->ringcap == 0) { pthread_mutex_unlock(&in->lock); return; }
 	size_t avail = in->ringw - in->ringr;
-	// keep the latency bounded: skip what piled up beyond two buffers
-	if (avail > n * 3) in->ringr = in->ringw - n * 2, avail = n * 2;
+	// keep the latency bounded: skip what piled up beyond two buffers (aligned to channels)
+	size_t ch = in->channels ? in->channels : 1u;
+	if (avail > n * 3) {
+		size_t keep = ((n * 2) / ch) * ch;
+		in->ringr = in->ringw - keep;
+		avail = keep;
+	}
 	for (size_t i = 0; i < n && i < avail; i++) buf[i] = in->ring[(in->ringr + i) % in->ringcap] * (in->mute ? 0 : in->volume);
 	in->ringr += n < avail ? n : avail;
 	pthread_mutex_unlock(&in->lock);
@@ -296,13 +388,91 @@ static void ring_read(struct dev* in, float* buf, size_t n) {
 static void stamp(struct dev* d, double sample, AudioTimeStamp* t) {
 	memset(t, 0, sizeof(*t));
 	t->mSampleTime = sample;
-	t->mHostTime = d->t0 + (uint64_t)((sample - d->sample0) / d->rate * ticks_per_sec);
+	double delta = sample - d->sample0;
+	if (delta < 0.0) delta = 0.0;
+	t->mHostTime = d->t0 + (uint64_t)(delta / d->rate * ticks_per_sec);
 	t->mRateScalar = 1.0;
 	t->mFlags = TS_SAMPLE | TS_HOST | TS_RATE;
 }
 
 static void audio_lock_acquire(struct dev* d);
 static void audio_lock_release(struct dev* d);
+
+// Writes a full float32 PCM frame buffer to a non-blocking Unix stream socket without
+// ever tearing a frame boundary. If a previous cycle left a partial frame tail, flushes
+// the tail first and drops the new whole frame on EAGAIN rather than interleaving bytes.
+static void output_write_framed(struct dev* d, const float* mix, size_t bytes) {
+	if (d->sock < 0) {
+		d->out_pend_off = 0;
+		d->out_pend_len = 0;
+		d->sock = connect_linux(d);
+	}
+	if (d->sock < 0) return;
+
+	if (d->out_pend_len > 0) {
+		while (d->out_pend_off < d->out_pend_len) {
+			ssize_t w;
+			do {
+				w = write(d->sock, d->out_pend + d->out_pend_off, d->out_pend_len - d->out_pend_off);
+			} while (w < 0 && errno == EINTR);
+			if (w > 0) {
+				d->out_pend_off += (size_t)w;
+			} else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+				// Still congested on the prior partial frame; drop this whole frame cleanly.
+				return;
+			} else {
+				close(d->sock);
+				d->sock = -1;
+				d->out_pend_off = 0;
+				d->out_pend_len = 0;
+				return;
+			}
+		}
+		d->out_pend_off = 0;
+		d->out_pend_len = 0;
+	}
+
+	const uint8_t* src = (const uint8_t*)mix;
+	size_t sent = 0;
+	while (sent < bytes) {
+		ssize_t w;
+		do {
+			w = write(d->sock, src + sent, bytes - sent);
+		} while (w < 0 && errno == EINTR);
+		if (w > 0) {
+			sent += (size_t)w;
+		} else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (sent == 0) {
+				// Whole frame dropped before any byte was written -> stream stays frame-aligned.
+				return;
+			}
+			// Partial frame written -> buffer exact remaining bytes to complete on next tick.
+			size_t rem = bytes - sent;
+			if (rem > d->out_pend_cap) {
+				uint8_t* nb = realloc(d->out_pend, rem);
+				if (!nb) {
+					close(d->sock);
+					d->sock = -1;
+					d->out_pend_off = 0;
+					d->out_pend_len = 0;
+					return;
+				}
+				d->out_pend = nb;
+				d->out_pend_cap = rem;
+			}
+			memcpy(d->out_pend, src + sent, rem);
+			d->out_pend_off = 0;
+			d->out_pend_len = rem;
+			return;
+		} else {
+			close(d->sock);
+			d->sock = -1;
+			d->out_pend_off = 0;
+			d->out_pend_len = 0;
+			return;
+		}
+	}
+}
 
 static void* iothread(void* arg) {
 	struct dev* d = arg;
@@ -311,18 +481,43 @@ static void* iothread(void* arg) {
 	struct sched_param sp = { .sched_priority = 47 }; pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
 	UInt32 ch = d->channels;
 	float *mix = NULL, *buf = NULL, *in = NULL, *din = NULL; size_t cap = 0, dcap = 0;
-	uint64_t n = 0;
 	uint64_t silent_frames = 0;
-	while (d->threadrun) {
-		UInt32 frames = d->frames; double rate = d->rate;
+	pthread_mutex_lock(&d->lock);
+	d->cur_sample = d->sample0;
+	pthread_mutex_unlock(&d->lock);
+	while (1) {
+		pthread_mutex_lock(&d->lock);
+		int run = d->threadrun;
+		UInt32 frames = d->frames;
+		double rate = d->rate;
+		double sample = d->cur_sample;
+		pthread_mutex_unlock(&d->lock);
+		if (!run) break;
 		size_t need = (size_t)frames * ch;
-		if (need > cap) { cap = need; mix = realloc(mix, cap * 4); buf = realloc(buf, cap * 4); in = realloc(in, cap * 4); }
-		double sample = d->sample0 + (double)n * frames;
+		if (need > cap) {
+			cap = need;
+			mix = realloc(mix, cap * 4);
+			buf = realloc(buf, cap * 4);
+			in = realloc(in, cap * 4);
+		}
 		AudioTimeStamp now, intime, outtime;
 		stamp(d, sample, &now);
 		uint64_t wake = now.mHostTime + (uint64_t)(frames / rate * ticks_per_sec);
 		mach_wait_until(wake);
-		if (!d->threadrun) break;
+		pthread_mutex_lock(&d->lock);
+		run = d->threadrun;
+		if (!run) { pthread_mutex_unlock(&d->lock); break; }
+		struct ioproc snap[MAXPROCS];
+		int nsnap = 0;
+		for (int i = 0; i < MAXPROCS; i++) {
+			if (!d->procs[i].running) continue;
+			snap[nsnap] = d->procs[i];
+			if (snap[nsnap].block) snap[nsnap].block = Block_copy(snap[nsnap].block);
+			nsnap++;
+		}
+		d->in_io = 1;
+		pthread_mutex_unlock(&d->lock);
+
 		stamp(d, sample + frames, &now);
 		stamp(d, sample, &intime);
 		stamp(d, sample + 2.0 * frames, &outtime);
@@ -332,14 +527,15 @@ static void* iothread(void* arg) {
 		// the duplex aggregate's input: the microphone's frames for this cycle (its own channel count)
 		UInt32 dch = devs[1].channels; size_t dneed = (size_t)frames * dch;
 		AudioBufferList dinl = { 1, { { dch, (UInt32)(dneed * 4), NULL } } };
-		if (!d->input && anyduplex(d) && devs[1].ring) {
+		int have_duplex = 0;
+		for (int i = 0; i < nsnap; i++) if (snap[i].duplex) { have_duplex = 1; break; }
+		if (!d->input && have_duplex && devs[1].ring) {
 			if (dneed > dcap) { dcap = dneed; din = realloc(din, dcap * 4); }
 			ring_read(&devs[1], din, dneed);
 			dinl.mBuffers[0].mData = din;
 		}
-		for (int i = 0; i < MAXPROCS; i++) {
-			struct ioproc* p = &d->procs[i];
-			if (!p->running) continue;
+		for (int i = 0; i < nsnap; i++) {
+			struct ioproc* p = &snap[i];
 			AudioBufferList outl = { 1, { { ch, (UInt32)(need * 4), buf } } };
 			memset(buf, 0, need * 4);
 			const AudioBufferList* ip = d->input ? &inl : p->duplex && dinl.mBuffers[0].mData ? &dinl : NULL;
@@ -349,8 +545,14 @@ static void* iothread(void* arg) {
 			if (!op) op = (AudioBufferList*)&empty;
 			if (p->proc) p->proc(p->duplex ? kIOAgg : d->id, &now, ip, &intime, op, &outtime, p->data);
 			else if (p->block) p->block(&now, ip, &intime, op, &outtime);
+			if (p->block) Block_release(p->block);
 			if (!d->input) for (size_t k = 0; k < need; k++) mix[k] += buf[k];
 		}
+		pthread_mutex_lock(&d->lock);
+		d->in_io = 0;
+		pthread_cond_broadcast(&d->io_cond);
+		pthread_mutex_unlock(&d->lock);
+
 		if (!d->input) {
 			// CoreAudio's in-process AQMEIO_HAL keeps the output IOProc pumping all-zero PCM
 			// across AVAudioEngine.stop()/reset()/AVAudioSession.setActive(false). Release the
@@ -372,19 +574,20 @@ static void* iothread(void* arg) {
 					audio_lock_release(d);
 				}
 			}
-			if (d->sock < 0) d->sock = connect_linux(d);
-			if (d->sock >= 0) {
-				float g = d->mute || d->appmute ? 0 : d->volume * d->appvol;
-				if (g != 1) for (size_t k = 0; k < need; k++) mix[k] *= g;
-				ssize_t w = write(d->sock, mix, need * 4);
-				if (w < 0 && errno != EAGAIN) { close(d->sock); d->sock = -1; }
-			}
+			float g = d->mute || d->appmute ? 0 : d->volume * d->appvol;
+			if (g != 1) for (size_t k = 0; k < need; k++) mix[k] *= g;
+			output_write_framed(d, mix, need * 4);
 		}
-		n++;
+		double next_sample = sample + (double)frames;
 		// fell far behind (the process was stopped, e.g. in a debugger): restart the clock
-		if (mach_absolute_time() > wake + (uint64_t)(0.5 * ticks_per_sec)) {
-			d->sample0 = sample + frames; d->t0 = mach_absolute_time(); n = 0;
+		uint64_t after = mach_absolute_time();
+		pthread_mutex_lock(&d->lock);
+		d->cur_sample = next_sample;
+		if (after > wake + (uint64_t)(0.5 * ticks_per_sec)) {
+			d->sample0 = next_sample;
+			d->t0 = after;
 		}
+		pthread_mutex_unlock(&d->lock);
 	}
 	free(mix); free(buf); free(in); free(din);
 	return NULL;
@@ -431,29 +634,46 @@ static void audio_lock_release(struct dev* d) {
 }
 
 static void dev_start(struct dev* d) {
-	if (d->threadrun) return;
+	pthread_mutex_lock(&d->lock);
+	if (d->threadrun) { pthread_mutex_unlock(&d->lock); return; }
 	timebase();
 	d->t0 = mach_absolute_time();
+	d->threadrun = 1;
+	pthread_mutex_unlock(&d->lock);
 	if (d->input) {
-		if (!d->ring) { d->ringcap = 48000 * 2; d->ring = calloc(d->ringcap, 4); }
-		d->ringr = d->ringw = 0;
-		d->sock = connect_linux(d);
-		if (d->sock >= 0) { pthread_t t; pthread_create(&t, NULL, input_reader, d); pthread_detach(t); }
+		input_stream_start(d);
 	} else {
 		audio_lock_acquire(d);
 	}
-	d->threadrun = 1;
-	pthread_create(&d->thread, NULL, iothread, d);
+	if (pthread_create(&d->thread, NULL, iothread, d) != 0) {
+		pthread_mutex_lock(&d->lock);
+		d->threadrun = 0;
+		pthread_mutex_unlock(&d->lock);
+		if (d->input) input_stream_stop_if_unused(d);
+		else audio_lock_release(d);
+		return;
+	}
 	notify(d->id, FCC("goin"), FCC("glob"));
 }
 
 static void dev_stop(struct dev* d) {
-	if (!d->threadrun) return;
+	pthread_mutex_lock(&d->lock);
+	if (!d->threadrun) { pthread_mutex_unlock(&d->lock); return; }
 	d->threadrun = 0;
-	if (!pthread_equal(pthread_self(), d->thread)) pthread_join(d->thread, NULL); else pthread_detach(d->thread);
-	d->sample0 += 0;  // the sample clock continues from the anchor on the next start
-	if (d->sock >= 0) { shutdown(d->sock, SHUT_RDWR); close(d->sock); d->sock = -1; }
-	audio_lock_release(d);
+	pthread_t th = d->thread;
+	pthread_mutex_unlock(&d->lock);
+	if (!pthread_equal(pthread_self(), th)) pthread_join(th, NULL); else pthread_detach(th);
+	if (d->input) {
+		input_stream_stop_if_unused(d);
+	} else {
+		pthread_mutex_lock(&d->lock);
+		d->sample0 = d->cur_sample;
+		if (d->sock >= 0) { shutdown(d->sock, SHUT_RDWR); close(d->sock); d->sock = -1; }
+		d->out_pend_off = 0;
+		d->out_pend_len = 0;
+		pthread_mutex_unlock(&d->lock);
+		audio_lock_release(d);
+	}
 	notify(d->id, FCC("goin"), FCC("glob"));
 }
 
@@ -765,7 +985,16 @@ static OSStatus my_SetPropertyData(AudioObjectID o, const AudioObjectPropertyAdd
 	case FCC("fsiz"): {
 		UInt32 f = sz >= 4 ? *(const UInt32*)data : 0;
 		if (f < 64 || f > 4096) return FCC("!val");
-		if (f != d->frames) { d->frames = f; notify(d->id, FCC("fsiz"), FCC("glob")); }
+		pthread_mutex_lock(&d->lock);
+		int changed = (f != d->frames);
+		if (changed) {
+			d->frames = f;
+			// Re-anchor sample0/t0 to cur_sample so frame-size changes (e.g. 60 Hz <-> 120 Hz) stay phase-continuous.
+			d->sample0 = d->cur_sample;
+			d->t0 = mach_absolute_time();
+		}
+		pthread_mutex_unlock(&d->lock);
+		if (changed) notify(d->id, FCC("fsiz"), FCC("glob"));
 		return 0;
 	}
 	case FCC("volm"): case FCC("vmvc"): d->volume = sz >= 4 ? *(const float*)data : 1; return 0;
@@ -880,13 +1109,24 @@ static OSStatus my_CreateIOProcIDWithBlock(AudioDeviceIOProcID* out, AudioObject
 static OSStatus my_DestroyIOProcID(AudioObjectID o, AudioDeviceIOProcID id) {
 	HAL();
 	if (!ours(o)) return ERR_DEV;
-	struct dev* d = devof(o); struct ioproc* p = findproc(d, id);
-	if (!p) return ERR_ILLEGAL;
-	if (p->running) { p->running = 0; if (!anyduplex(d)) capture_stop(); if (!anyrunning(d)) dev_stop(d); }
+	struct dev* d = devof(o);
 	pthread_mutex_lock(&d->lock);
-	if (p->block) Block_release(p->block);
+	struct ioproc* p = findproc(d, id);
+	if (!p) { pthread_mutex_unlock(&d->lock); return ERR_ILLEGAL; }
+	int was_running = p->running;
+	p->running = 0;
+	int need_stop_dup = was_running && !anyduplex_locked(d);
+	int need_stop_dev = was_running && !anyrunning_locked(d);
+	// Wait for any in-flight IO cycle to finish before releasing block/user data (skip if called from iothread).
+	while (d->in_io && !(d->threadrun && pthread_equal(pthread_self(), d->thread))) {
+		pthread_cond_wait(&d->io_cond, &d->lock);
+	}
+	AudioDeviceIOBlock blk = p->block;
 	memset(p, 0, sizeof(*p));
 	pthread_mutex_unlock(&d->lock);
+	if (blk) Block_release(blk);
+	if (need_stop_dup) capture_stop();
+	if (need_stop_dev) dev_stop(d);
 	return 0;
 }
 static OSStatus my_Start(AudioObjectID o, AudioDeviceIOProcID id) {
@@ -894,7 +1134,16 @@ static OSStatus my_Start(AudioObjectID o, AudioDeviceIOProcID id) {
 	if (!ours(o)) return ERR_DEV;
 	struct dev* d = devof(o);
 	LOG("device %x: start %p", o, (void*)id);
-	if (id) { struct ioproc* p = findproc(d, id); if (!p) return ERR_ILLEGAL; p->running = 1; if (p->duplex) capture_start(); }
+	int start_dup = 0;
+	if (id) {
+		pthread_mutex_lock(&d->lock);
+		struct ioproc* p = findproc(d, id);
+		if (!p) { pthread_mutex_unlock(&d->lock); return ERR_ILLEGAL; }
+		p->running = 1;
+		start_dup = p->duplex;
+		pthread_mutex_unlock(&d->lock);
+	}
+	if (start_dup) capture_start();
 	dev_start(d);
 	return 0;
 }
@@ -910,9 +1159,13 @@ static OSStatus my_Stop(AudioObjectID o, AudioDeviceIOProcID id) {
 	if (!ours(o)) return ERR_DEV;
 	struct dev* d = devof(o);
 	LOG("device %x: stop %p", o, (void*)id);
+	pthread_mutex_lock(&d->lock);
 	if (id) { struct ioproc* p = findproc(d, id); if (p) p->running = 0; }
-	if (!anyduplex(d)) capture_stop();
-	if (!id || !anyrunning(d)) dev_stop(d);
+	int stop_dup = !anyduplex_locked(d);
+	int stop_dev = !id || !anyrunning_locked(d);
+	pthread_mutex_unlock(&d->lock);
+	if (stop_dup) capture_stop();
+	if (stop_dev) dev_stop(d);
 	return 0;
 }
 static double cursample(struct dev* d) {

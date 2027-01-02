@@ -196,6 +196,26 @@ impl Claim {
     pub fn valid(&self, now: f64) -> bool {
         (self.ttl == 0.0 || now - self.t <= self.ttl) && proc_start(self.pid) == Some(self.start)
     }
+
+    /// Releases the boot concurrency claim for `device` as soon as the simulator reaches Home,
+    /// freeing the startup slot immediately instead of waiting for `CLAIM_TTL_S` / post-boot sleep.
+    /// Returns `Ok(true)` if a matching claim was removed, or `Ok(false)` if none existed.
+    pub fn release_at_home(device: &Path, owner: Option<i64>) -> Result<bool> {
+        let real = realpath(device).display().to_string();
+        Self::release_at_home_in(&state_dir(), &real, owner)
+    }
+
+    /// Like [`Claim::release_at_home`], operating on an explicit limits state directory (for tests).
+    pub fn release_at_home_in(dir: &Path, device: &str, owner: Option<i64>) -> Result<bool> {
+        let _l = Lock::take(dir)?;
+        let mut claims = read_claims(dir);
+        if claims.get(device).is_some_and(|c| owner.is_none_or(|o| o == c.pid)) {
+            claims.remove(device);
+            write_claims(dir, &claims)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 type Claims = BTreeMap<String, Claim>;
@@ -427,19 +447,14 @@ pub fn gate_wait(devices: &[String], owner: i64, ttl: f64, wait_s: f64, who: &Wh
             say(&format!("x86sim: waiting to boot {name}: {}", g.why.join("; ")));
         }
         last = Some(g.why);
-        std::thread::sleep(std::time::Duration::from_secs_f64(left.clamp(0.1, 2.0)));
+        std::thread::sleep(crate::safe_duration_secs(left.max(0.1), 0.5, 2.0));
     }
 }
 
-/// Drops the claim of `device` (a boot that gave up before its container started); only `owner`'s when given
+/// Drops the claim of `device` (a boot that gave up before its container started, or reached Home);
+/// only `owner`'s when given.
 pub fn release(device: &str, owner: Option<i64>) -> Result<()> {
-    let d = state_dir();
-    let _l = Lock::take(&d)?;
-    let mut claims = read_claims(&d);
-    if claims.get(device).is_some_and(|c| owner.is_none_or(|o| o == c.pid)) {
-        claims.remove(device);
-        write_claims(&d, &claims)?;
-    }
+    let _ = Claim::release_at_home_in(&state_dir(), device, owner)?;
     Ok(())
 }
 
@@ -815,6 +830,36 @@ mod tests {
         // a claims file as older tools wrote it: ttl an integer or missing
         let old: Claims = serde_json::from_str(r#"{"/v/a": {"pid": 1, "start": 2, "t": 3.5, "ttl": 0}, "/v/b": {"pid": 1, "start": 2, "t": 3}}"#).unwrap();
         assert_eq!(old.len(), 2);
+    }
+
+    #[test]
+    fn claim_release_at_home_frees_slot_immediately_and_checks_owner() {
+        let dir = std::env::temp_dir().join(format!("x86sim-limits-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let me = std::process::id() as i64;
+        let start = proc_start(me).unwrap();
+        let mut claims = Claims::new();
+        claims.insert("/var/dev-a".into(), Claim { pid: me, start, t: now(), ttl: 120.0 });
+        claims.insert("/var/dev-b".into(), Claim { pid: me + 9999, start, t: now(), ttl: 120.0 });
+        write_claims(&dir, &claims).unwrap();
+
+        // Wrong owner must not release another boot's claim.
+        assert!(!Claim::release_at_home_in(&dir, "/var/dev-b", Some(me)).unwrap());
+        assert!(read_claims(&dir).contains_key("/var/dev-b"));
+
+        // Matching owner releases immediately on Home.
+        assert!(Claim::release_at_home_in(&dir, "/var/dev-a", Some(me)).unwrap());
+        assert!(!read_claims(&dir).contains_key("/var/dev-a"));
+
+        // Idempotent second call returns false.
+        assert!(!Claim::release_at_home_in(&dir, "/var/dev-a", Some(me)).unwrap());
+
+        // Owner=None releases unconditionally.
+        assert!(Claim::release_at_home_in(&dir, "/var/dev-b", None).unwrap());
+        assert!(read_claims(&dir).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
