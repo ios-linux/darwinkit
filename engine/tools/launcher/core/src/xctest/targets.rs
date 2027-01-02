@@ -776,6 +776,77 @@ pub fn in_device(p: &str) -> String {
     }
 }
 
+/// Resolves the Mach-O executable inside a flat iOS `.xctest` bundle (`<B>.xctest/<Exec>`)
+/// or macOS-layout bundle (`<B>.xctest/Contents/MacOS/<Exec>`).
+pub fn test_bundle_executable(bundle: &Path) -> PathBuf {
+    let flat_plist = bundle.join("Info.plist");
+    let macos_plist = bundle.join("Contents/Info.plist");
+    let exe_name = read_plist(&flat_plist)
+        .or_else(|_| read_plist(&macos_plist))
+        .ok()
+        .and_then(|d| d.get("CFBundleExecutable")?.as_string().map(String::from))
+        .unwrap_or_else(|| stem(bundle));
+    let flat = bundle.join(&exe_name);
+    if flat.is_file() {
+        flat
+    } else {
+        let macos = bundle.join("Contents/MacOS").join(&exe_name);
+        if macos.is_file() {
+            macos
+        } else {
+            flat
+        }
+    }
+}
+
+/// Discovers test identifiers (`<target_name>/<Class>/<test>`) directly from a `.xctest` bundle's
+/// Mach-O binary in-process without booting a simulator.
+pub fn discover_bundle_tests(bundle: &Path, target_name: &str) -> Result<Vec<String>> {
+    let exe = test_bundle_executable(bundle);
+    let discovered = super::symbols::discover_binary_tests(&exe)
+        .with_context(|| format!("Mach-O test discovery failed for {}", exe.display()))?;
+    Ok(discovered
+        .tests
+        .into_iter()
+        .map(|t| format!("{target_name}/{}/{}", t.class, t.name))
+        .collect())
+}
+
+/// Resolves a target [`Spec`]'s `.xctest` bundle on the host filesystem and discovers its tests
+/// in-process via Mach-O symbol inspection.
+pub fn discover_target_tests(spec: &Spec, products_root: &Path) -> Result<Vec<String>> {
+    let raw_bundle = spec.s("TestBundlePath").unwrap_or_default();
+    anyhow::ensure!(!raw_bundle.is_empty(), "target {} has no TestBundlePath", spec.name);
+    let root_s = products_root.display().to_string();
+    let host_s = spec
+        .s("TestHostPath")
+        .map(|h| h.replace("__TESTROOT__", &root_s))
+        .unwrap_or_default();
+    let resolved = raw_bundle
+        .replace("__TESTROOT__", &root_s)
+        .replace("__TESTHOST__", &host_s);
+    let local = PathBuf::from(super::undv(&resolved));
+    discover_bundle_tests(&local, &spec.name)
+}
+
+/// Runs in-process Mach-O test discovery across all targets named by CLI [`super::args::Args`]
+/// (`--xctestrun`, `--app`, `--test-bundle`, or `--ui-test-runner`).
+pub fn discover_args_tests(a: &super::args::Args) -> Result<Vec<String>> {
+    let (root, mut ts) = if let Some(x) = &a.xctestrun {
+        load_xctestrun(Path::new(x), a.products.as_deref().map(Path::new))?
+    } else {
+        explicit_targets(a.app.as_deref(), &a.test_bundle, a.ui_test_runner.as_deref(), &a.xcb)?
+    };
+    if !a.target.is_empty() {
+        ts.retain(|t| a.target.contains(&t.name));
+    }
+    let mut all = Vec::new();
+    for t in &ts {
+        all.extend(discover_target_tests(t, &root)?);
+    }
+    Ok(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -822,5 +893,64 @@ commands:
         .to_vec();
         assert_eq!(target_objects(&objs, Path::new("/b"), &tests, "my_tests", "MultiPackageTests"), objs[2..4].to_vec());
         assert_eq!(target_objects(&objs, Path::new("/b"), &tests, "AlphaTests", "MultiPackageTests"), [&objs[..2], &objs[3..4]].concat());
+    }
+
+    #[test]
+    fn discover_bundle_tests_reads_info_plist_and_macho_symbols() {
+        let dir = std::env::temp_dir().join(format!("xct-discover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundle = dir.join("DemoTests.xctest");
+        std::fs::create_dir_all(&bundle).unwrap();
+        plist::Value::Dictionary(bundle_info("DemoTests", Path::new("/nonexistent")))
+            .to_file_xml(bundle.join("Info.plist"))
+            .unwrap();
+
+        // Build minimal thin arm64 Mach-O with one ObjC test and one Swift test
+        let syms = ["-[ObjcSuite testAlpha]", "_$s9DemoTests10SwiftSuiteC8testBetayyF"];
+        let mut strtab = vec![0u8];
+        let mut strx = Vec::new();
+        for s in syms {
+            strx.push(strtab.len() as u32);
+            strtab.extend_from_slice(s.as_bytes());
+            strtab.push(0);
+        }
+        let mut bin = Vec::new();
+        bin.extend_from_slice(&crate::macho::MH_MAGIC_64.to_le_bytes());
+        bin.extend_from_slice(&crate::macho::CPU_TYPE_ARM64.to_le_bytes());
+        bin.extend_from_slice(&0u32.to_le_bytes());
+        bin.extend_from_slice(&crate::macho::MH_BUNDLE.to_le_bytes());
+        bin.extend_from_slice(&1u32.to_le_bytes()); // ncmds
+        bin.extend_from_slice(&24u32.to_le_bytes()); // sizeofcmds
+        bin.extend_from_slice(&0u32.to_le_bytes());
+        bin.extend_from_slice(&0u32.to_le_bytes());
+        // LC_SYMTAB
+        let symoff = 56u32;
+        let stroff = symoff + (syms.len() as u32) * 16;
+        bin.extend_from_slice(&2u32.to_le_bytes());
+        bin.extend_from_slice(&24u32.to_le_bytes());
+        bin.extend_from_slice(&symoff.to_le_bytes());
+        bin.extend_from_slice(&(syms.len() as u32).to_le_bytes());
+        bin.extend_from_slice(&stroff.to_le_bytes());
+        bin.extend_from_slice(&(strtab.len() as u32).to_le_bytes());
+        for (i, sx) in strx.into_iter().enumerate() {
+            bin.extend_from_slice(&sx.to_le_bytes());
+            bin.push(0x0f);
+            bin.push(1);
+            bin.extend_from_slice(&0u16.to_le_bytes());
+            bin.extend_from_slice(&(0x1000u64 + (i as u64) * 16).to_le_bytes());
+        }
+        bin.extend_from_slice(&strtab);
+        std::fs::write(bundle.join("DemoTests"), &bin).unwrap();
+
+        let ids = discover_bundle_tests(&bundle, "DemoTests").unwrap();
+        assert_eq!(ids, vec!["DemoTests/ObjcSuite/testAlpha", "DemoTests/SwiftSuite/testBeta()"]);
+
+        let spec = Spec {
+            name: "DemoTests".into(),
+            d: dict_of(&[("TestBundlePath", Value::String("__TESTROOT__/DemoTests.xctest".into()))]),
+            ..Default::default()
+        };
+        assert_eq!(discover_target_tests(&spec, &dir).unwrap(), ids);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

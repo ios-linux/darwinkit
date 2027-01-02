@@ -44,6 +44,9 @@ class Engine {
   ws = null;
   alive = true;
   retry = 0;
+  reconnectTimer = 0;
+  wsReconnects = 0;
+  resizeUpdates = 0;
   canH264 = "VideoDecoder" in window && window.isSecureContext;
   duo = null;
   duoLoading = false;
@@ -97,10 +100,17 @@ class Engine {
     this.bindInput(o.canvas);
     document.addEventListener("paste", this.onPaste);
     this.timers.push(window.setInterval(() => this.stats(), 1000));
-    // a bigger window asks for a sharper stream (reconnect when the wanted width changes by a third)
+    // A resized window requests a sharper/smaller stream in-band without tearing down the WebSocket (0 WS reconnects on resize).
     this.timers.push(window.setInterval(() => {
       const w = this.wantWidth();
-      if ((this.lastW && Math.abs(w - this.lastW) / this.lastW > 0.33) || (this.connW && Math.abs(w - this.connW) / this.connW > 0.33)) this.connect();
+      const base = this.connW || this.lastW;
+      if (base && Math.abs(w - base) / base > 0.33 && this.ws && this.ws.readyState === 1) {
+        this.connW = w;
+        this.resizeUpdates++;
+        const msg = { t: "resize", w };
+        if (this.duoOK) msg.w2 = Math.round((w * 0.6) / 16) * 16;
+        this.send(msg);
+      }
       this.lastW = w;
     }, 2000));
     window.__x86simEngine = this;
@@ -142,7 +152,15 @@ class Engine {
 
   save() { try { localStorage.setItem("x86sim_prefs", JSON.stringify({ v: 2, codec: this.codec, quality: this.quality, fps: this.fps, volume: this.volume })); } catch {} }
   setQuality(q) { this.quality = q; this.save(); this.connect(); }
-  setCodec(c) { this.codec = c; this.save(); this.connect(); }
+  setCodec(c) {
+    if (c === "h264" && !this.canH264) {
+      this.emit("toast", "This browser can't decode H.264: using JPEG");
+      c = "jpeg";
+    }
+    this.codec = c;
+    this.save();
+    this.connect();
+  }
   setFps(f) { this.fps = f; this.save(); this.connect(); }
   setVolume(v) { this.volume = v; if (this.gain) this.gain.gain.value = v; this.save(); }
 
@@ -245,22 +263,31 @@ class Engine {
     this.decCodec = "";
   }
   async onH264(key, w, hh, t, data, arrive) {
+    if (!this.canH264) { this.codec = "jpeg"; return this.connect(); }
     if (this.needKey && !key) return;
     if (key) {
       const c = this.codecOf(data);
       if (c && (c !== this.decCodec || !this.dec || this.dec.state === "closed")) {
         if (!this.dec || this.dec.state === "closed") this.newDecoder();
+        const dec = this.dec;
         const cfg = { codec: c, optimizeForLatency: true, codedWidth: w, codedHeight: hh };
         const sup = await VideoDecoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
+        if (!this.alive || this.dec !== dec || dec.state === "closed") return;
         if (!sup.supported) { this.emit("toast", "This browser can't decode H.264: using JPEG"); this.codec = "jpeg"; return this.connect(); }
-        this.dec.configure(cfg);
+        dec.configure(cfg);
         this.decCodec = c;
       }
       this.needKey = false;
     }
     if (!this.dec || this.dec.state !== "configured") { this.needKey = true; return; }
     if (this.dec.decodeQueueSize > 4 && !key) { this.needKey = true; this.send({ t: "key-frame" }); return; }
-    this.arrivals?.set(t, arrive);
+    if (this.arrivals) {
+      if (this.arrivals.size >= 64) {
+        const oldest = this.arrivals.keys().next().value;
+        if (oldest !== undefined) this.arrivals.delete(oldest);
+      }
+      this.arrivals.set(t, arrive);
+    }
     this.dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: t, data }));
   }
   onJpeg(data, arrive) {
@@ -284,6 +311,7 @@ class Engine {
     if (this.canOpus) {
       const cfg = { codec: "opus", sampleRate: 48000, numberOfChannels: 2 };
       const sup = await AudioDecoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
+      if (!this.alive || this.actx !== actx) { actx.close().catch(() => {}); return; }
       if (sup.supported) {
         this.adec = new AudioDecoder({ output: (d) => { this.playAudioData(d); d.close(); }, error: (e) => { console.warn("audio", e); this.adec = null; if (this.soundOn) { this.soundStop(); this.soundStart(); } } });
         this.adec.configure(cfg);
@@ -343,10 +371,14 @@ class Engine {
     }
   }
   async micStart() {
+    let stream = null;
+    let ctx = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      const ctx = new AudioContext({ latencyHint: "interactive" });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      if (!this.alive) { stream.getTracks().forEach((t) => t.stop()); return; }
+      ctx = new AudioContext({ latencyHint: "interactive" });
       await ctx.audioWorklet.addModule("mic.js");
+      if (!this.alive) { stream.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {}); return; }
       const node = new AudioWorkletNode(ctx, "x86sim-mic", { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" });
       node.port.onmessage = (e) => {
         if (!this.ws || this.ws.readyState !== 1) return;
@@ -357,7 +389,12 @@ class Engine {
       };
       ctx.createMediaStreamSource(stream).connect(node);
       this.mic = { stream, ctx, node };
-    } catch (e) { this.emit("toast", "Microphone: " + (e.message || e.name)); this.mic = null; }
+    } catch (e) {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      if (ctx) ctx.close().catch(() => {});
+      this.emit("toast", "Microphone: " + (e.message || e.name));
+      this.mic = null;
+    }
     this.emit("onAudio", this.soundOn, !!this.mic);
   }
   micStop() {
@@ -368,6 +405,7 @@ class Engine {
 
   // ---- the socket
   connect() {
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = 0; }
     if (this.ws) { this.ws.onclose = null; this.ws.close(); }
     if (!this.alive) return;
     this.needKey = true;
@@ -380,8 +418,11 @@ class Engine {
     ws.onopen = () => { this.retry = 0; if (this.soundOn) { this.nextT = 0; this.send({ t: "audio", on: true, codec: this.aCodec }); } };
     ws.onmessage = (ev) => {
       const arrive = performance.now();
-      if (typeof ev.data === "string") return this.onText(JSON.parse(ev.data));
+      if (typeof ev.data === "string") {
+        try { return this.onText(JSON.parse(ev.data)); } catch { return; }
+      }
       const buf = ev.data;
+      if (!(buf instanceof ArrayBuffer) || buf.byteLength < 14) return;
       const dv = new DataView(buf);
       const kind = dv.getUint8(0), key = dv.getUint8(1) === 1, fw = dv.getUint16(2, true), fh = dv.getUint16(4, true);
       const t = Number(dv.getBigUint64(6, true));
@@ -395,8 +436,9 @@ class Engine {
     };
     ws.onclose = () => {
       if (!this.alive) return;
+      this.wsReconnects++;
       this.setScreen("reconnecting");
-      setTimeout(() => this.connect(), Math.min(5000, 500 * 2 ** this.retry++));
+      this.reconnectTimer = window.setTimeout(() => { this.reconnectTimer = 0; this.connect(); }, Math.min(5000, 500 * 2 ** this.retry++));
     };
   }
   onText(m) {
@@ -422,9 +464,11 @@ class Engine {
         if (this.duo) this.send({ t: "key-frame", s: "outer" });
       }
       this.emit("onState", m);
-    } else if (m.t === "expired") {
+    } else if (m.t === "expired" || m.t === "revoked") {
       this.setScreen("expired");
       this.alive = false;
+      if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = 0; }
+      if (this.ws) { this.ws.onclose = null; this.ws.close(); }
     } else if (m.t === "error") this.emit("toast", m.error);
   }
 
@@ -654,6 +698,8 @@ class Engine {
 
   close() {
     this.alive = false;
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = 0; }
+    if (this.fingerWait) { clearTimeout(this.fingerWait); this.fingerWait = 0; }
     if (this.pointerMode) this.send({ t: "pointer", a: "remove" });
     this.releaseAll();
     if (this.mic) this.micStop();

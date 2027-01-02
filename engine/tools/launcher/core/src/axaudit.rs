@@ -16,7 +16,21 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-pub const RULES: &[&str] = &["missing-label", "label-not-readable", "hit-region", "contrast", "text-clipped", "dynamic-type", "duplicate-label", "hidden-interactive", "trait-mismatch"];
+pub const RULES: &[&str] = &[
+    "missing-label",
+    "label-not-readable",
+    "hit-region",
+    "contrast",
+    "text-clipped",
+    "dynamic-type",
+    "duplicate-label",
+    "hidden-interactive",
+    "trait-mismatch",
+    "overlapping-frames",
+    "zero-size-interactive",
+    "rtl-layout",
+    "dark-mode-contrast",
+];
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct Finding {
@@ -63,10 +77,183 @@ pub struct Report {
 pub struct AuditOpts {
     /// re-check at the largest accessibility text size (changes the phone's content size for a few seconds)
     pub dynamic_type: bool,
+    /// check RTL layout invariants (overflow, clipped trailing edges, unmirrored directional icons)
+    pub rtl: bool,
+    /// re-check contrast in Dark Mode (temporarily toggles simulator appearance to dark, then restores)
+    pub dark_mode: bool,
     /// every layer (home screen, SpringBoard, status bar), not only the app in front
     pub all: bool,
     /// only these rules (default: all)
     pub rules: Vec<String>,
+}
+
+/// One element change detected by [`semantic_ui_diff`].
+#[derive(Debug, Clone, Serialize, Default, schemars::JsonSchema)]
+pub struct UiDiffChange {
+    pub identity: String,
+    pub role: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diffs: Vec<String>,
+    pub shift_pt: f64,
+}
+
+/// Semantic UI diff between two accessibility [`Snapshot`]s (label/value/state changes & layout shifts).
+#[derive(Debug, Clone, Serialize, Default, schemars::JsonSchema)]
+pub struct UiDiff {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<UiDiffChange>,
+    pub layout_shifts: usize,
+    pub max_shift_pt: f64,
+}
+
+impl UiDiff {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+    }
+
+    pub fn text(&self) -> String {
+        if self.is_empty() {
+            return "ui_diff: no semantic UI changes".into();
+        }
+        let mut s = format!(
+            "ui_diff: +{} added, -{} removed, ~{} changed (layout_shifts={}, max_shift={:.1}pt)\n",
+            self.added.len(),
+            self.removed.len(),
+            self.changed.len(),
+            self.layout_shifts,
+            self.max_shift_pt
+        );
+        for a in &self.added {
+            s += &format!("  + {a}\n");
+        }
+        for r in &self.removed {
+            s += &format!("  - {r}\n");
+        }
+        for c in &self.changed {
+            s += &format!("  ~ {} ({}): {}\n", c.identity, c.role, c.diffs.join(", "));
+        }
+        s
+    }
+}
+
+fn semantic_key(e: &El) -> String {
+    if let Some(id) = e.id.as_deref().filter(|s| !s.is_empty()) {
+        return format!("{}#id:{id}", e.app);
+    }
+    if let Some(k) = e.key.as_deref().filter(|s| !s.is_empty()) {
+        return format!("{}#key:{k}", e.app);
+    }
+    let lbl = e.label.as_deref().unwrap_or("").trim();
+    if !lbl.is_empty() {
+        return format!("{}#{}:{lbl}", e.app, e.role);
+    }
+    format!("{}#ref:{}", e.app, e.r)
+}
+
+/// Computes a semantic diff between `before` and `after`, matching elements by stable identity
+/// (`id`, `key`, `(app, role, label)`, fallback `ref`) rather than raw list index.
+pub fn semantic_ui_diff(before: &Snapshot, after: &Snapshot) -> UiDiff {
+    let mut bmap: HashMap<String, &El> = HashMap::new();
+    let mut amap: HashMap<String, &El> = HashMap::new();
+    for e in before.elements.iter().filter(|e| !e.offscreen && !e.covered) {
+        bmap.entry(semantic_key(e)).or_insert(e);
+    }
+    for e in after.elements.iter().filter(|e| !e.offscreen && !e.covered) {
+        amap.entry(semantic_key(e)).or_insert(e);
+    }
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut changed = Vec::new();
+    let mut layout_shifts = 0usize;
+    let mut max_shift_pt = 0.0f64;
+
+    let mut keys: Vec<String> = bmap.keys().chain(amap.keys()).cloned().collect();
+    keys.sort();
+    keys.dedup();
+
+    for k in keys {
+        match (bmap.get(&k), amap.get(&k)) {
+            (None, Some(a)) => added.push(format!("{k} ({})", a.role)),
+            (Some(b), None) => removed.push(format!("{k} ({})", b.role)),
+            (Some(b), Some(a)) => {
+                let mut diffs = Vec::new();
+                if b.label != a.label {
+                    diffs.push(format!("label {:?} -> {:?}", b.label, a.label));
+                }
+                if b.value != a.value {
+                    diffs.push(format!("value {:?} -> {:?}", b.value, a.value));
+                }
+                if b.enabled != a.enabled {
+                    diffs.push(format!("enabled {} -> {}", b.enabled, a.enabled));
+                }
+                if b.selected != a.selected {
+                    diffs.push(format!("selected {} -> {}", b.selected, a.selected));
+                }
+                if b.focused != a.focused {
+                    diffs.push(format!("focused {} -> {}", b.focused, a.focused));
+                }
+                let shift = (0..4)
+                    .map(|i| (a.frame[i] - b.frame[i]).abs())
+                    .fold(0.0f64, f64::max);
+                if shift > 2.0 {
+                    layout_shifts += 1;
+                    if shift > max_shift_pt {
+                        max_shift_pt = shift;
+                    }
+                    diffs.push(format!(
+                        "frame [{:.0},{:.0},{:.0},{:.0}] -> [{:.0},{:.0},{:.0},{:.0}]",
+                        b.frame[0], b.frame[1], b.frame[2], b.frame[3],
+                        a.frame[0], a.frame[1], a.frame[2], a.frame[3]
+                    ));
+                }
+                if !diffs.is_empty() {
+                    changed.push(UiDiffChange {
+                        identity: k,
+                        role: a.role.clone(),
+                        diffs,
+                        shift_pt: (shift * 10.0).round() / 10.0,
+                    });
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    UiDiff {
+        added,
+        removed,
+        changed,
+        layout_shifts,
+        max_shift_pt: (max_shift_pt * 10.0).round() / 10.0,
+    }
+}
+
+fn rect_overlap_area(a: &[f64; 4], b: &[f64; 4]) -> f64 {
+    let x0 = a[0].max(b[0]);
+    let y0 = a[1].max(b[1]);
+    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+    if x1 > x0 && y1 > y0 {
+        (x1 - x0) * (y1 - y0)
+    } else {
+        0.0
+    }
+}
+
+fn asymmetric_directional_icon(label: &str) -> bool {
+    let low = label.trim().to_ascii_lowercase();
+    [
+        "chevron.left",
+        "chevron.right",
+        "arrow.left",
+        "arrow.right",
+        "arrow.backward",
+        "arrow.forward",
+        "ic_arrow_left",
+        "ic_arrow_right",
+    ]
+    .iter()
+    .any(|tok| low.contains(tok))
 }
 
 /// The screen in RGB, its size, and points -> pixels
@@ -276,9 +463,20 @@ pub fn check(snap: &Snapshot, px: Option<&Pixels>, opts: &AuditOpts) -> (Vec<Fin
                 ));
             }
         }
+        // zero-size-interactive: visible enabled interactive control collapsed to <= 0.5 pt
+        if on("zero-size-interactive") && interactive(&e.role) && e.enabled && e.layer != "status" && (e.frame[2] <= 0.5 || e.frame[3] <= 0.5) {
+            out.push(finding(
+                e,
+                "zero-size-interactive",
+                "error",
+                format!("interactive {} has zero/collapsed frame ({:.1} x {:.1} pt)", e.role, e.frame[2], e.frame[3]),
+                "give the control a non-zero intrinsic size or explicit minimum frame so users and VoiceOver can activate it",
+                json!({"width": e.frame[2], "height": e.frame[3]}),
+            ));
+        }
         // hit-region
         if let (true, Some(min)) = (on("hit-region"), min_hit) {
-            if interactive(&e.role) && e.role != "icon" && e.enabled && e.layer != "status" && (e.frame[2] < min - 0.5 || e.frame[3] < min - 0.5) {
+            if interactive(&e.role) && e.role != "icon" && e.enabled && e.layer != "status" && e.frame[2] > 0.5 && e.frame[3] > 0.5 && (e.frame[2] < min - 0.5 || e.frame[3] < min - 0.5) {
                 out.push(finding(
                     e,
                     "hit-region",
@@ -354,6 +552,81 @@ pub fn check(snap: &Snapshot, px: Option<&Pixels>, opts: &AuditOpts) -> (Vec<Fin
                     "add the button trait (accessibilityTraits.insert(.button) / .accessibilityAddTraits(.isButton)) or use a Button",
                     Value::Null,
                 ));
+            }
+        }
+        // rtl-layout: horizontal screen overflow / clipping and unmirrored directional symbols
+        if on("rtl-layout") && opts.rtl && e.layer != "status" && snap.screen.0 > 0.0 {
+            let left_clip = e.frame[0] < -1.0;
+            let right_clip = e.frame[0] + e.frame[2] > snap.screen.0 + 1.0;
+            if left_clip || right_clip {
+                out.push(finding(
+                    e,
+                    "rtl-layout",
+                    "warning",
+                    format!(
+                        "{} overflows screen width {:.0} pt in RTL layout (x={:.0}..{:.0})",
+                        e.role,
+                        snap.screen.0,
+                        e.frame[0],
+                        e.frame[0] + e.frame[2]
+                    ),
+                    "use leading/trailing constraints (leadingAnchor/trailingAnchor, HStack/padding(.leading)) instead of fixed left/right offsets",
+                    json!({"screen_w": snap.screen.0, "left_clip": left_clip, "right_clip": right_clip}),
+                ));
+            }
+            if !label.is_empty() && asymmetric_directional_icon(label) {
+                out.push(finding(
+                    e,
+                    "rtl-layout",
+                    "info",
+                    format!("directional icon label \"{label}\" may need RTL mirroring (imageFlippedForRightToLeftLayoutDirection)"),
+                    "prefer semantic directional assets or enable flipsForRightToLeftLayoutDirection",
+                    json!({"directional": true}),
+                ));
+            }
+        }
+    }
+    // overlapping-frames: pairs of visible interactive controls colliding in the same layer/app
+    if on("overlapping-frames") {
+        let mut inter: Vec<&El> = els
+            .iter()
+            .copied()
+            .filter(|e| interactive(&e.role) && e.enabled && e.layer != "status" && e.frame[2] > 0.5 && e.frame[3] > 0.5)
+            .collect();
+        inter.sort_by(|a, b| a.frame[1].total_cmp(&b.frame[1]).then(a.frame[0].total_cmp(&b.frame[0])));
+        for i in 0..inter.len() {
+            let a = inter[i];
+            let area_a = a.frame[2] * a.frame[3];
+            for b in inter.iter().skip(i + 1) {
+                if a.app != b.app || a.layer != b.layer || (!a.oid.is_empty() && a.oid == b.oid) {
+                    continue;
+                }
+                if b.frame[1] >= a.frame[1] + a.frame[3] {
+                    break;
+                }
+                let inter_area = rect_overlap_area(&a.frame, &b.frame);
+                if inter_area <= 0.0 {
+                    continue;
+                }
+                let min_area = area_a.min(b.frame[2] * b.frame[3]);
+                let frac = inter_area / min_area.max(1.0);
+                if frac > 0.20 {
+                    let sev = if frac >= 0.50 { "error" } else { "warning" };
+                    out.push(finding(
+                        a,
+                        "overlapping-frames",
+                        sev,
+                        format!(
+                            "overlaps @{} {} by {:.0}% ({:.0} sq pt)",
+                            b.r,
+                            b.role,
+                            frac * 100.0,
+                            inter_area
+                        ),
+                        "separate interactive controls using stack spacing or Auto Layout constraints so touch targets do not collide",
+                        json!({"other_ref": b.r, "other_frame": b.frame, "overlap_ratio": (frac * 100.0).round() / 100.0}),
+                    ));
+                }
             }
         }
     }
@@ -432,6 +705,45 @@ fn content_size(inst: &Instance, value: Option<&str>) -> Result<String> {
     Ok(t.trim().lines().last().unwrap_or("").to_string())
 }
 
+fn appearance(inst: &Instance, value: Option<&str>) -> Result<String> {
+    let mut a = vec!["appearance".to_string()];
+    a.extend(value.map(String::from));
+    let t = crate::devctl::run_captured(&inst.dir, "ui", &a, &|| false).map_err(|e| anyhow::anyhow!("appearance: {e}"))?;
+    Ok(t.trim().lines().last().unwrap_or("").to_string())
+}
+
+/// Dark Mode contrast pass: temporarily switches simulator appearance to dark, runs contrast audit, and restores.
+fn dark_mode_contrast(inst: &Instance, opts: &AuditOpts) -> Result<Vec<Finding>> {
+    let was = appearance(inst, None).unwrap_or_else(|_| "light".into());
+    let was = if was.is_empty() { "light".to_string() } else { was };
+    let need_switch = !was.eq_ignore_ascii_case("dark");
+    if need_switch {
+        appearance(inst, Some("dark"))?;
+        ax::settle(inst, Duration::from_millis(500), Duration::from_secs(5));
+    }
+    let res = (|| -> Result<Vec<Finding>> {
+        let snap = axinspect::inspect(inst, false)?;
+        let div = inst.scale.round().max(1.0) as u32;
+        let px = ax::screenshot(inst, div).ok().and_then(|(png, _, _)| Pixels::from_png(&png, snap.screen));
+        let sub_opts = AuditOpts {
+            all: opts.all,
+            rules: vec!["contrast".into()],
+            ..Default::default()
+        };
+        let (mut fs, _) = check(&snap, px.as_ref(), &sub_opts);
+        for f in &mut fs {
+            f.rule = "dark-mode-contrast".into();
+            f.message = format!("[dark mode] {}", f.message);
+        }
+        Ok(fs)
+    })();
+    if need_switch {
+        let _ = appearance(inst, Some(&was));
+        ax::settle(inst, Duration::from_millis(400), Duration::from_secs(4));
+    }
+    res
+}
+
 pub const LARGEST: &str = "accessibility-extra-extra-extra-large";
 
 /// The audit of the phone's screen now
@@ -454,6 +766,12 @@ pub fn audit(inst: &Instance, opts: &AuditOpts) -> Result<Report> {
         notes.push(format!("{}: no hit-region check (the focus engine / the watch's own sizes)", snap.platform));
     }
     let (mut findings, checked) = check(&snap, px.as_ref(), opts);
+    if opts.dark_mode && on("dark-mode-contrast") && snap.platform != "xros" {
+        match dark_mode_contrast(inst, opts) {
+            Ok(mut f) => findings.append(&mut f),
+            Err(e) => notes.push(format!("dark mode contrast check failed: {e:#}")),
+        }
+    }
     if opts.dynamic_type && on("dynamic-type") {
         match dynamic_type(inst, &snap, opts) {
             Ok(mut f) => findings.append(&mut f),
@@ -635,6 +953,45 @@ mod tests {
         assert_eq!(bg, [255, 255, 255]);
         assert_eq!(fg, [0xAA, 0xAA, 0xAA]);
         assert!((r - 2.32).abs() < 0.05, "{r}");
+    }
+
+    #[test]
+    fn full_matrix_overlap_zero_size_rtl_and_semantic_ui_diff() {
+        let mut snap = Snapshot {
+            platform: "ios".into(),
+            screen: (390.0, 844.0),
+            front: vec!["a".into()],
+            ..Default::default()
+        };
+        snap.elements = vec![
+            el("e1", "button", Some("Buy"), [10.0, 100.0, 100.0, 44.0]),
+            el("e2", "button", Some("Cancel"), [40.0, 105.0, 100.0, 44.0]),
+            el("e3", "button", Some("Collapsed"), [10.0, 200.0, 0.0, 44.0]),
+            el("e4", "button", Some("chevron.left"), [350.0, 300.0, 60.0, 44.0]),
+        ];
+        let opts = AuditOpts {
+            rtl: true,
+            ..Default::default()
+        };
+        let (f, _) = check(&snap, None, &opts);
+        assert!(f.iter().any(|x| x.rule == "overlapping-frames" && x.r.as_deref() == Some("e1")));
+        assert!(f.iter().any(|x| x.rule == "zero-size-interactive" && x.r.as_deref() == Some("e3") && x.severity == "error"));
+        assert!(f.iter().any(|x| x.rule == "rtl-layout" && x.r.as_deref() == Some("e4") && x.message.contains("overflows")));
+        assert!(f.iter().any(|x| x.rule == "rtl-layout" && x.r.as_deref() == Some("e4") && x.message.contains("mirroring")));
+
+        // Semantic UI diff detects added, removed, value change, and layout shift
+        let mut after = snap.clone();
+        after.elements.retain(|e| e.r != "e3");
+        after.elements[0].frame[1] += 24.0;
+        after.elements[0].enabled = false;
+        after.elements.push(el("e5", "text", Some("Error banner"), [10.0, 500.0, 300.0, 30.0]));
+        let diff = semantic_ui_diff(&snap, &after);
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.removed.len(), 1);
+        assert_eq!(diff.changed.len(), 1);
+        assert_eq!(diff.layout_shifts, 1);
+        assert!((diff.max_shift_pt - 24.0).abs() < 0.01);
+        assert!(diff.text().contains("layout_shifts=1"));
     }
 
     #[test]

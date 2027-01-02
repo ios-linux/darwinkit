@@ -197,6 +197,21 @@ pub struct Args {
     pub shard_timeout: Option<f64>,
     #[arg(long, default_value = "pool")]
     pub shard_pool: String,
+    /// dynamic LPT work-stealing across shard devices (eliminates slow-device stragglers)
+    #[arg(long)]
+    pub shard_work_stealing: bool,
+    /// previous results.json / shards.json / flat duration map for duration-weighted sharding
+    #[arg(long)]
+    pub duration_history: Option<String>,
+    /// reset per-class OverlayFS upperdir + flush cfprefsd/Keychain between test classes
+    #[arg(long)]
+    pub class_reset: bool,
+    /// O(log N) order-dependent flake bisector targeting a failing test identifier
+    #[arg(long)]
+    pub bisect_flake: Option<String>,
+    /// discover tests in-process directly from Mach-O symbols without booting a simulator
+    #[arg(long)]
+    pub discover_macho: bool,
     #[arg(value_name = "XCTESTRUN", hide = true)]
     pub pos: Vec<String>,
     /// the command line as given (parallel workers on clones, shards re-run it)
@@ -570,8 +585,24 @@ fn merged(sums: &[Summary], ok: bool) -> Summary {
 /// The run: summaries per device and the exit status
 fn run(argv: &[String], dev0: &Path, con: &Console) -> Result<(Vec<Summary>, i32)> {
     let mut a = Args::parse_args(argv)?;
+    if a.bisect_flake.is_some() {
+        return Ok((vec![], super::bisect::main(&a, dev0, con)?));
+    }
     if a.shards.is_some() || !a.shard_on.is_empty() {
         return Ok((vec![], super::shard::main(&a, con)?));
+    }
+    if a.discover_macho && a.enumerate_tests {
+        let ids = targets::discover_args_tests(&a)?;
+        match a.json.as_deref() {
+            Some("-") => println!("{}", serde_json::to_string_pretty(&serde_json::json!({"mode": "macho", "tests": ids}))?),
+            Some(j) => write_json(j, &serde_json::json!({"mode": "macho", "tests": ids}))?,
+            None => {
+                for id in &ids {
+                    println!("{id}");
+                }
+            }
+        }
+        return Ok((vec![], if ids.is_empty() { 2 } else { 0 }));
     }
     if a.spm_project.is_none() {
         // (the stand-in's package built by Swift Build, its bundles run: the package names the bundle's project)
@@ -699,6 +730,21 @@ mod tests {
         let a = Args::parse_args(&v(&["-only-testing:T/C", "--skip-testing=T/D", "x.xctestrun", "--parallel-testing=NO", "--timeout", "30"])).unwrap();
         assert_eq!((a.only_testing.clone(), a.skip_testing.clone(), a.xctestrun.as_deref(), a.parallel(), a.timeout), (v(&["T/C"]), v(&["T/D"]), Some("x.xctestrun"), Some(false), 30.0));
         assert_eq!(Args::parse_args(&v(&["--parallel-testing"])).unwrap().parallel(), Some(true));
+        let nextgen = Args::parse_args(&v(&[
+            "--shard-work-stealing",
+            "--duration-history",
+            "prev.json",
+            "--class-reset",
+            "--bisect-flake",
+            "T/C/testFlaky",
+            "--discover-macho",
+        ]))
+        .unwrap();
+        assert!(nextgen.shard_work_stealing);
+        assert_eq!(nextgen.duration_history.as_deref(), Some("prev.json"));
+        assert!(nextgen.class_reset);
+        assert_eq!(nextgen.bisect_flake.as_deref(), Some("T/C/testFlaky"));
+        assert!(nextgen.discover_macho);
         assert!(Args::parse_args(&v(&["bogus"])).is_err());
         assert_eq!(strip_args(&v(&["--out", "o", "--json=x", "-a", "--quiet"]), &["--out", "--json"], &["--quiet"]), v(&["-a"]));
     }

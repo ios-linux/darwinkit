@@ -528,6 +528,254 @@ fn wait_ide_authorized(ide: &Ide, alive: &dyn Fn() -> Result<bool>, max_wait: Du
     !exitf.exists()
 }
 
+/// Canonical OverlayFS data mount path shared with the device clone runtime (Seam C).
+pub const CANONICAL_DEVICE_DATA_MOUNT: &str = "/var/x86sim/device/data";
+
+/// System preference domains preserved during per-class resets so SpringBoard/UIKit/Accessibility
+/// remain healthy across test classes.
+const PRESERVED_SYSTEM_PREFS: [&str; 5] = [
+    ".GlobalPreferences.plist",
+    "com.apple.SpringBoard.plist",
+    "com.apple.UIKit.plist",
+    "com.apple.Accessibility.plist",
+    "com.apple.Preferences.plist",
+];
+
+/// Configuration for per-class OverlayFS state reset and `cfprefsd`/Keychain flush (Seam C).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClassResetConfig {
+    /// Device mutable data directory on the host (`<dev>/data`) or canonical mount target.
+    pub data_root: PathBuf,
+    /// Canonical in-namespace mount target (`/var/x86sim/device/data`).
+    pub canonical_mount: PathBuf,
+    /// Read-only M3 golden clone OverlayFS lowerdir (NEVER mutated by per-class reset!).
+    pub overlay_lower: Option<PathBuf>,
+    /// Isolated writable per-class OverlayFS upperdir (cleared & recreated on reset).
+    pub overlay_upper: Option<PathBuf>,
+    /// Isolated writable per-class OverlayFS workdir (cleared & recreated on reset).
+    pub overlay_work: Option<PathBuf>,
+    pub flush_cfprefsd: bool,
+    pub flush_keychain: bool,
+    pub preserve_system_prefs: bool,
+}
+
+impl ClassResetConfig {
+    /// Derives a safe [`ClassResetConfig`] for a simulator device directory without colliding with
+    /// M3's read-only OverlayFS golden clone layer (`overlay/lower`).
+    pub fn for_device(dev: &Path) -> Self {
+        let data_root = dev.join("data");
+        let lower = dev.join("overlay/lower");
+        let upper = dev.join("overlay/class-upper");
+        let work = dev.join("overlay/class-work");
+        let has_class_overlay = lower.is_dir() && upper.is_dir() && work.is_dir();
+        Self {
+            data_root,
+            canonical_mount: PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT),
+            overlay_lower: has_class_overlay.then_some(lower),
+            overlay_upper: has_class_overlay.then_some(upper),
+            overlay_work: has_class_overlay.then_some(work),
+            flush_cfprefsd: true,
+            flush_keychain: true,
+            preserve_system_prefs: true,
+        }
+    }
+}
+
+/// Summary of actions performed by [`reset_between_classes`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClassResetReport {
+    pub mode: String,
+    pub overlay_remounted: bool,
+    pub cfprefsd_flushed: bool,
+    pub keychain_flushed: bool,
+    pub removed_files: usize,
+    pub removed_dirs: usize,
+}
+
+/// Platform hooks for daemon cache flushing (`cfprefsd`, `securityd`) and OverlayFS remounting.
+pub trait ClassResetDriver {
+    fn flush_daemon(&self, daemon: &str) -> Result<bool>;
+    fn remount_overlay(&self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<bool>;
+}
+
+/// Live simulator driver that restarts `cfprefsd`/`securityd` in the device and remounts an
+/// isolated per-class OverlayFS layer when active.
+struct LiveClassResetDriver<'a> {
+    rtroot: &'a Path,
+    d: &'a crate::simctl::Dev,
+}
+
+impl ClassResetDriver for LiveClassResetDriver<'_> {
+    fn flush_daemon(&self, daemon: &str) -> Result<bool> {
+        // Evict in-memory daemon caches cleanly via simctl kill or launchctl kickstart.
+        let pid_match = crate::simctl::pidof(self.d, daemon, 0.5).ok().flatten();
+        if let Some(pid) = pid_match {
+            let _ = crate::simctl::request(self.d, "kill", json!({"pid": pid}), 15);
+            return Ok(true);
+        }
+        let lc = self.rtroot.join("bin/launchctl");
+        if lc.is_file() {
+            let _ = crate::simctl::request(
+                self.d,
+                "spawn",
+                json!({"path": dv(&lc), "args": ["kickstart", "-k", format!("system/{daemon}")], "env": {}}),
+                15,
+            );
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn remount_overlay(&self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<bool> {
+        // Only invoke mount(8) when target is an active mountpoint and process has CAP_SYS_ADMIN.
+        let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let target_str = target.display().to_string();
+        if !mountinfo.lines().any(|l| l.split_whitespace().nth(4) == Some(target_str.as_str())) {
+            return Ok(false);
+        }
+        let _ = std::process::Command::new("umount").args(["-l"]).arg(target).status();
+        let opts = format!("lowerdir={},upperdir={},workdir={}", lower.display(), upper.display(), work.display());
+        let st = std::process::Command::new("mount")
+            .args(["-t", "overlay", "overlay", "-o", &opts])
+            .arg(target)
+            .status();
+        Ok(st.is_ok_and(|s| s.success()))
+    }
+}
+
+fn path_has_parent_traversal(p: &Path) -> bool {
+    p.components().any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+fn clear_dir_contents(dir: &Path, report: &mut ClassResetReport) -> Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        if p.is_dir() && !p.is_symlink() {
+            std::fs::remove_dir_all(&p)?;
+            report.removed_dirs += 1;
+        } else {
+            std::fs::remove_file(&p)?;
+            report.removed_files += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Resets per-class simulator state between XCTest classes (Seam C):
+/// 1. Flushes `cfprefsd` and Keychain (`securityd`) daemon caches so preferences/Keychain entries
+///    never leak between test classes.
+/// 2. When isolated per-class OverlayFS `upperdir`/`workdir` are configured, validates they NEVER
+///    alias or contain M3's read-only golden `lowerdir`, clears `upperdir`/`workdir`, and remounts.
+/// 3. Otherwise scrubs mutable app data containers (`Containers/Data/Application`,
+///    `Containers/Shared/AppGroup`), Keychain SQLite stores (`Library/Keychains/keychain-2*.db*`),
+///    and non-system `Library/Preferences/*.plist` while preserving installed `.app` bundles and
+///    critical simulator system preferences.
+pub fn reset_between_classes(cfg: &ClassResetConfig, driver: &dyn ClassResetDriver) -> Result<ClassResetReport> {
+    if path_has_parent_traversal(&cfg.data_root) || path_has_parent_traversal(&cfg.canonical_mount) {
+        bail!("class reset refuses path containing '..' traversal");
+    }
+    let mut report = ClassResetReport::default();
+
+    if cfg.flush_cfprefsd {
+        report.cfprefsd_flushed = driver.flush_daemon("com.apple.cfprefsd.xpc.agent").unwrap_or(false)
+            || driver.flush_daemon("cfprefsd").unwrap_or(false);
+    }
+    if cfg.flush_keychain {
+        report.keychain_flushed = driver.flush_daemon("com.apple.securityd").unwrap_or(false)
+            || driver.flush_daemon("securityd").unwrap_or(false);
+    }
+
+    if let (Some(lower), Some(upper), Some(work)) = (&cfg.overlay_lower, &cfg.overlay_upper, &cfg.overlay_work) {
+        if path_has_parent_traversal(lower) || path_has_parent_traversal(upper) || path_has_parent_traversal(work) {
+            bail!("class reset refuses overlay path with '..' traversal");
+        }
+        // Hard Seam C invariant: NEVER clear, alias, or nest M3's read-only OverlayFS golden lowerdir.
+        if upper == lower || work == lower || lower.starts_with(upper) || lower.starts_with(work) {
+            bail!(
+                "class reset refuses to touch golden lowerdir {} via upper={} work={}",
+                lower.display(),
+                upper.display(),
+                work.display()
+            );
+        }
+        let target = if cfg.canonical_mount.is_dir() { &cfg.canonical_mount } else { &cfg.data_root };
+        clear_dir_contents(upper, &mut report)?;
+        clear_dir_contents(work, &mut report)?;
+        std::fs::create_dir_all(upper)?;
+        std::fs::create_dir_all(work)?;
+        report.overlay_remounted = driver.remount_overlay(lower, upper, work, target)?;
+        report.mode = if report.overlay_remounted { "overlayfs-remount".into() } else { "overlayfs-upper-reset".into() };
+        return Ok(report);
+    }
+
+    report.mode = "container-and-daemon-flush".into();
+    let root = if cfg.data_root.is_dir() {
+        &cfg.data_root
+    } else if cfg.canonical_mount.is_dir() {
+        &cfg.canonical_mount
+    } else {
+        return Ok(report);
+    };
+
+    // Scrub Keychain databases (preserving directory structure).
+    if cfg.flush_keychain {
+        let kc_dir = root.join("Library/Keychains");
+        if kc_dir.is_dir() {
+            for entry in std::fs::read_dir(&kc_dir)? {
+                let p = entry?.path();
+                let name = file_name(&p);
+                if name.starts_with("keychain-2") || name.starts_with("trust-store") {
+                    if p.is_file() || p.is_symlink() {
+                        std::fs::remove_file(&p)?;
+                        report.removed_files += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Scrub non-system preference plists so NSUserDefaults state resets between classes.
+    if cfg.flush_cfprefsd {
+        let pref_dir = root.join("Library/Preferences");
+        if pref_dir.is_dir() {
+            for entry in std::fs::read_dir(&pref_dir)? {
+                let p = entry?.path();
+                let name = file_name(&p);
+                if cfg.preserve_system_prefs && PRESERVED_SYSTEM_PREFS.contains(&name.as_str()) {
+                    continue;
+                }
+                if name.ends_with(".plist") && (p.is_file() || p.is_symlink()) {
+                    std::fs::remove_file(&p)?;
+                    report.removed_files += 1;
+                }
+            }
+        }
+    }
+
+    // Scrub per-app mutable data containers while leaving Containers/Bundle/Application untouched.
+    for container_group in ["Containers/Data/Application", "Containers/Shared/AppGroup"] {
+        let base = root.join(container_group);
+        if !base.is_dir() {
+            continue;
+        }
+        for app_entry in std::fs::read_dir(&base)? {
+            let app_dir = app_entry?.path();
+            if !app_dir.is_dir() {
+                continue;
+            }
+            for sub in ["Documents", "tmp", "Library/Caches", "Library/Preferences", "Library/Application Support"] {
+                clear_dir_contents(&app_dir.join(sub), &mut report)?;
+            }
+        }
+    }
+
+    Ok(report)
+}
+
 /// The run of a target's test process: what it needs beyond its target
 #[derive(Default, Clone)]
 pub struct Run {
@@ -1899,6 +2147,9 @@ impl<'c> Runner<'c> {
             if self.a.parallel().unwrap_or(t.flag("ParallelizationEnabled")) {
                 return self.run_parallel(t);
             }
+            if self.class_reset_enabled() {
+                return self.run_per_class_isolated(t);
+            }
             return self.run_relaunching(t, &Run::default());
         };
         self.sel(t)?;
@@ -1978,6 +2229,85 @@ impl<'c> Runner<'c> {
         res.rewrites = Some(runs.iter().flat_map(|r| r.rewrites()).collect());
         res.result = if res.tests.iter().any(|x| x.result == "failed") || res.error.is_some() { "failed" } else { "passed" }.into();
         Some(res)
+    }
+
+    fn class_reset_enabled(&self) -> bool {
+        self.a.class_reset
+            || std::env::var("X86SIM_XCTEST_CLASS_RESET")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    }
+
+    fn perform_class_reset(&self, label: &str) {
+        let cfg = ClassResetConfig::for_device(&self.dev);
+        let driver = LiveClassResetDriver { rtroot: &self.rtroot, d: &self.d };
+        match reset_between_classes(&cfg, &driver) {
+            Ok(rep) => self.say(&format!(
+                "class-reset before {label}: mode={} overlay={} cfprefsd={} keychain={} removed={}f/{}d",
+                rep.mode, rep.overlay_remounted, rep.cfprefsd_flushed, rep.keychain_flushed, rep.removed_files, rep.removed_dirs
+            )),
+            Err(e) => eprintln!("x86sim test: class-reset warning before {label}: {e:#}"),
+        }
+    }
+
+    /// Runs each test class of target `t` sequentially with a full Seam C per-class state reset
+    /// (`OverlayFS` upperdir reset or container scrub + `cfprefsd`/Keychain flush) between classes.
+    fn run_per_class_isolated(&self, t: &Spec) -> Option<Target> {
+        let sel = self.sel(t)?;
+        if !sel.0.is_empty() {
+            return self.run_relaunching(t, &Run::default());
+        }
+        // Prefer fast in-process Mach-O discovery; fall back to runtime enumeration when needed.
+        let mut classes: Vec<String> = Vec::new();
+        if let Ok(ids) = super::targets::discover_target_tests(t, &self.root) {
+            for id in ids {
+                let parts: Vec<&str> = id.split('/').collect();
+                if parts.len() >= 2 {
+                    let cls = super::short_class(parts[1]).to_string();
+                    if !classes.contains(&cls) {
+                        classes.push(cls);
+                    }
+                }
+            }
+        }
+        if classes.is_empty() {
+            let listing = self.work.join(format!("{}.classes-reset", safe_name(&t.name)));
+            let quiet = self.quiet.swap(true, Relaxed);
+            let r0 = self.run_target(
+                t,
+                &Run { worker: Some(0), extra_env: vec![("X86SIM_XCTEST_ENUMERATE".into(), dv(&listing))], ..Default::default() },
+            );
+            self.quiet.store(quiet, Relaxed);
+            for f in r0.iter().flat_map(|r| [&r.log, &r.session_log]).flatten() {
+                let _ = std::fs::remove_file(f);
+            }
+            for ln in read_lines(&listing) {
+                if let Some(first) = ln.split_whitespace().next() {
+                    let cls = super::short_class(first).to_string();
+                    if !cls.is_empty() && !classes.contains(&cls) {
+                        classes.push(cls);
+                    }
+                }
+            }
+        }
+        if classes.len() <= 1 {
+            return self.run_relaunching(t, &Run::default());
+        }
+        let t0 = Instant::now();
+        let mut groups = Vec::with_capacity(classes.len());
+        let mut runs = Vec::with_capacity(classes.len());
+        for (idx, cls) in classes.into_iter().enumerate() {
+            if crate::cancel::requested() {
+                break;
+            }
+            if idx > 0 {
+                self.perform_class_reset(&format!("{}/{cls}", t.name));
+            }
+            let g = vec![cls];
+            let r = self.run_relaunching(t, &Run { worker: Some(idx + 1), classes: Some(g.clone()), ..Default::default() });
+            groups.push(g);
+            runs.push(r);
+        }
+        merge_workers(&groups, runs, t0)
     }
 
     /// Parallel testing (-parallel-testing-enabled YES, the .xctestrun's ParallelizationEnabled): the target's classes
@@ -2190,6 +2520,9 @@ impl<'c> Runner<'c> {
             runs
         });
         for (i, g) in groups.iter().enumerate().skip(clones.len() + here) {
+            if self.class_reset_enabled() {
+                self.perform_class_reset(&format!("{}/group-{}", t.name, i + 1));
+            }
             runs.push(self.run_target(t, &Run { worker: Some(i + 1), classes: Some(g.clone()), ..Default::default() }));
             // (no clone for them)
         }
@@ -2617,6 +2950,108 @@ mod tests {
         let f = dir.join("ide.log");
         std::fs::write(&f, "\nline1\n  \nline2\nline3\nline4\n").unwrap();
         assert_eq!(tail_nonempty_lines(&f, 2).as_deref(), Some("line3 | line4"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct MockResetDriver {
+        flushed: Mutex<Vec<String>>,
+        remounts: Mutex<Vec<(PathBuf, PathBuf, PathBuf, PathBuf)>>,
+    }
+
+    impl ClassResetDriver for MockResetDriver {
+        fn flush_daemon(&self, daemon: &str) -> Result<bool> {
+            self.flushed.lock().unwrap().push(daemon.to_string());
+            Ok(true)
+        }
+        fn remount_overlay(&self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<bool> {
+            self.remounts
+                .lock()
+                .unwrap()
+                .push((lower.to_path_buf(), upper.to_path_buf(), work.to_path_buf(), target.to_path_buf()));
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn class_reset_flushes_cfprefsd_keychain_and_app_data_while_preserving_system_prefs() {
+        let dir = std::env::temp_dir().join(format!("x86sim-class-reset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = dir.join("data");
+        std::fs::create_dir_all(data.join("Library/Preferences")).unwrap();
+        std::fs::create_dir_all(data.join("Library/Keychains")).unwrap();
+        std::fs::create_dir_all(data.join("Containers/Data/Application/APP1/Documents")).unwrap();
+        std::fs::create_dir_all(data.join("Containers/Data/Application/APP1/Library/Caches")).unwrap();
+        std::fs::create_dir_all(data.join("Containers/Bundle/Application/APP1/Demo.app")).unwrap();
+
+        std::fs::write(data.join("Library/Preferences/com.apple.SpringBoard.plist"), "sys").unwrap();
+        std::fs::write(data.join("Library/Preferences/com.example.App.plist"), "dirty").unwrap();
+        std::fs::write(data.join("Library/Keychains/keychain-2.db"), "kc").unwrap();
+        std::fs::write(data.join("Library/Keychains/keychain-2.db-wal"), "wal").unwrap();
+        std::fs::write(data.join("Containers/Data/Application/APP1/Documents/state.json"), "{}").unwrap();
+        std::fs::write(data.join("Containers/Data/Application/APP1/Library/Caches/img.bin"), "bin").unwrap();
+        std::fs::write(data.join("Containers/Bundle/Application/APP1/Demo.app/Info.plist"), "bundle").unwrap();
+
+        let cfg = ClassResetConfig::for_device(&dir);
+        assert_eq!(cfg.canonical_mount, PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT));
+        let drv = MockResetDriver { flushed: Mutex::new(vec![]), remounts: Mutex::new(vec![]) };
+        let rep = reset_between_classes(&cfg, &drv).unwrap();
+
+        assert_eq!(rep.mode, "container-and-daemon-flush");
+        assert!(rep.cfprefsd_flushed);
+        assert!(rep.keychain_flushed);
+        assert!(!rep.overlay_remounted);
+        assert_eq!(rep.removed_files, 5);
+        // Dirty app state & keychain DBs removed
+        assert!(!data.join("Library/Preferences/com.example.App.plist").exists());
+        assert!(!data.join("Library/Keychains/keychain-2.db").exists());
+        assert!(!data.join("Library/Keychains/keychain-2.db-wal").exists());
+        assert!(!data.join("Containers/Data/Application/APP1/Documents/state.json").exists());
+        assert!(!data.join("Containers/Data/Application/APP1/Library/Caches/img.bin").exists());
+        // System preferences and installed .app bundle strictly preserved
+        assert!(data.join("Library/Preferences/com.apple.SpringBoard.plist").exists());
+        assert!(data.join("Containers/Bundle/Application/APP1/Demo.app/Info.plist").exists());
+        let flushed = drv.flushed.lock().unwrap();
+        assert!(flushed.iter().any(|d| d.contains("cfprefsd")));
+        assert!(flushed.iter().any(|d| d.contains("securityd")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn class_reset_overlay_clears_upper_and_never_touches_golden_lower() {
+        let dir = std::env::temp_dir().join(format!("x86sim-class-ovl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lower = dir.join("overlay/lower");
+        let upper = dir.join("overlay/class-upper");
+        let work = dir.join("overlay/class-work");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&lower).unwrap();
+        std::fs::create_dir_all(&upper).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(lower.join("golden.txt"), "immutable-m3-clone").unwrap();
+        std::fs::write(upper.join("dirty.txt"), "class1-state").unwrap();
+        std::fs::write(work.join("tmp"), "work").unwrap();
+
+        let cfg = ClassResetConfig::for_device(&dir);
+        assert_eq!(cfg.overlay_lower.as_deref(), Some(lower.as_path()));
+        assert_eq!(cfg.overlay_upper.as_deref(), Some(upper.as_path()));
+        assert_eq!(cfg.overlay_work.as_deref(), Some(work.as_path()));
+
+        let drv = MockResetDriver { flushed: Mutex::new(vec![]), remounts: Mutex::new(vec![]) };
+        let rep = reset_between_classes(&cfg, &drv).unwrap();
+        assert_eq!(rep.mode, "overlayfs-remount");
+        assert!(rep.overlay_remounted);
+        // M3 golden lowerdir is untouched; per-class upper/work are cleared.
+        assert_eq!(std::fs::read_to_string(lower.join("golden.txt")).unwrap(), "immutable-m3-clone");
+        assert!(!upper.join("dirty.txt").exists());
+        assert!(!work.join("tmp").exists());
+        assert_eq!(drv.remounts.lock().unwrap().len(), 1);
+
+        // Safety gate: aliasing upperdir onto golden lowerdir MUST error and NOT delete anything.
+        let mut bad = cfg.clone();
+        bad.overlay_upper = Some(lower.clone());
+        assert!(reset_between_classes(&bad, &drv).is_err());
+        assert!(lower.join("golden.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

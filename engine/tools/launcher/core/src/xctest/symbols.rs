@@ -624,6 +624,191 @@ pub fn ips_os(platform: &str, version: &str, build: &str) -> String {
     format!("{} {version} ({build})", if platform == "ios" { "iPhone OS" } else { platform })
 }
 
+// ---- In-process Mach-O test-symbol discovery (`FEAT-S-DX` / Wave S)
+
+/// Kind of test symbol discovered in-process from a Mach-O `.xctest` binary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestSymbolKind {
+    ObjcXCTest,
+    SwiftXCTest,
+    SwiftTesting,
+}
+
+/// One test case discovered directly from a Mach-O binary without booting a simulator.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct DiscoveredTest {
+    pub class: String,
+    pub name: String,
+    pub kind: TestSymbolKind,
+}
+
+/// Output of in-process Mach-O test-symbol discovery.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DiscoveredTests {
+    pub tests: Vec<DiscoveredTest>,
+    pub has_swift_testing_section: bool,
+}
+
+/// Reads a Swift 5 length-prefixed identifier (`<decimal-len><ident>`) at the start of `s`.
+fn take_swift_ident(s: &str) -> Option<(&str, &str)> {
+    let digit_end = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digit_end == 0 {
+        return None;
+    }
+    let len: usize = s[..digit_end].parse().ok()?;
+    if len == 0 {
+        return None;
+    }
+    let rest = &s[digit_end..];
+    if rest.len() < len || !rest.is_char_boundary(len) {
+        return None;
+    }
+    Some((&rest[..len], &rest[len..]))
+}
+
+/// Parses a Swift 5 mangled XCTest method symbol of the form
+/// `_$s<len><Module><len><Class>C<len><testMethod>yy[Ya][K]F` -> `(module, class, method)`.
+/// Skips `@objc` thunks (`...FTo`) and methods with parameters.
+pub fn parse_swift_xctest_symbol(sym: &str) -> Option<(String, String, String)> {
+    let body = sym.strip_prefix("_$s").or_else(|| sym.strip_prefix("$s"))?;
+    let (module, rest) = take_swift_ident(body)?;
+    let (class_name, rest) = take_swift_ident(rest)?;
+    let rest = rest.strip_prefix('C')?;
+    let (method, suffix) = take_swift_ident(rest)?;
+    if !method.starts_with("test") || method.len() <= 4 {
+        return None;
+    }
+    if !method.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    if matches!(suffix, "yyF" | "yyKF" | "yyYaF" | "yyYaKF") {
+        Some((module.to_string(), class_name.to_string(), method.to_string()))
+    } else {
+        None
+    }
+}
+
+/// Parses a Swift Testing container/entry symbol (`__$test_container__`) when emitted in `LC_SYMTAB`.
+fn parse_swift_testing_symbol(sym: &str) -> Option<(String, String)> {
+    let body = sym.strip_prefix("_$s").or_else(|| sym.strip_prefix("$s"))?;
+    let (module, rest) = take_swift_ident(body)?;
+    let marker = "__$test_container__";
+    let idx = rest.find(marker)?;
+    // Try extracting an enclosing type before the marker; otherwise fall back to the module name.
+    let prefix = &rest[..idx];
+    let suite = take_swift_ident(prefix).map(|(id, _)| id).filter(|id| !id.is_empty()).unwrap_or(module);
+    let after = &rest[idx + marker.len()..];
+    let func = take_swift_ident(after)
+        .map(|(id, _)| id)
+        .or_else(|| {
+            let trimmed = after.trim_start_matches(|c: char| !c.is_ascii_alphabetic() && c != '_');
+            let end = trimmed.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+            (end > 0).then_some(&trimmed[..end])
+        })?;
+    Some((suite.to_string(), format!("{func}()")))
+}
+
+/// Scans a Mach-O binary slice (thin 64-bit or Fat/Universal arm64 slice) in-process and discovers
+/// Objective-C XCTest methods, Swift XCTest methods, and Swift Testing metadata/symbols without
+/// launching a simulator process. Fully bounds-checked against truncated or malformed binaries.
+pub fn discover_macho_tests(bytes: &[u8]) -> DiscoveredTests {
+    let (base, size) = crate::macho::arm64_slice(bytes).unwrap_or((0, bytes.len()));
+    let Some(end) = base.checked_add(size) else { return DiscoveredTests::default() };
+    let Some(slice) = bytes.get(base..end) else { return DiscoveredTests::default() };
+    if slice.len() < 32 || crate::macho::le32(slice, 0) != Some(crate::macho::MH_MAGIC_64) {
+        return DiscoveredTests::default();
+    }
+    let Some(ncmds) = crate::macho::le32(slice, 16) else { return DiscoveredTests::default() };
+
+    let mut has_swift_testing_section = false;
+    let mut o = 32usize;
+    for _ in 0..ncmds {
+        let (Some(cmd), Some(cmdsize)) = (
+            crate::macho::le32(slice, o),
+            crate::macho::le32(slice, o + 4).map(|v| v as usize),
+        ) else {
+            break;
+        };
+        if cmdsize < 8 {
+            break;
+        }
+        let Some(next_o) = o.checked_add(cmdsize) else { break };
+        if next_o > slice.len() {
+            break;
+        }
+        // LC_SEGMENT_64 (0x19): inspect section_64 headers (80 bytes each starting at o + 72)
+        if cmd == 0x19 && cmdsize >= 72 {
+            let nsects = crate::macho::le32(slice, o + 64).unwrap_or(0) as usize;
+            for s in 0..nsects {
+                let Some(so) = s.checked_mul(80).and_then(|d| o.checked_add(72)?.checked_add(d)) else { break };
+                if so.checked_add(80).is_none_or(|x| x > next_o) {
+                    break;
+                }
+                if let Some(sect_raw) = slice.get(so..so + 16) {
+                    let sect_name = sect_raw.split(|b| *b == 0).next().unwrap_or(b"");
+                    if sect_name == b"__swift5_tests" {
+                        has_swift_testing_section = true;
+                    }
+                }
+            }
+        }
+        o = next_o;
+    }
+
+    let (_, syms) = parse_macho_syms(bytes);
+    let mut seen: std::collections::BTreeMap<(String, String), DiscoveredTest> = std::collections::BTreeMap::new();
+    for (_, name) in &syms {
+        // 1. Objective-C XCTest: `-[ClassName testFoo]` (0-arg test methods only, no ':')
+        if let Some((cls, method)) = super::objc_test(name) {
+            if method.starts_with("test")
+                && method.len() > 4
+                && !method.contains(':')
+                && !seen.contains_key(&(cls.clone(), format!("{method}()")))
+            {
+                seen.entry((cls.clone(), method.clone())).or_insert(DiscoveredTest {
+                    class: cls,
+                    name: method,
+                    kind: TestSymbolKind::ObjcXCTest,
+                });
+            }
+            continue;
+        }
+        // 2. Swift XCTest: `_$s<M><C>C<testFoo>yy[Ya][K]F`
+        if let Some((_module, cls, method)) = parse_swift_xctest_symbol(name) {
+            let display = format!("{method}()");
+            // Prefer SwiftXCTest entry if an ObjC symbol with the same bare name was not already present,
+            // or normalize duplicates against bare ObjC method names.
+            seen.remove(&(cls.clone(), method.clone()));
+            seen.entry((cls.clone(), display.clone())).or_insert(DiscoveredTest {
+                class: cls,
+                name: display,
+                kind: TestSymbolKind::SwiftXCTest,
+            });
+            continue;
+        }
+        // 3. Swift Testing container symbols
+        if let Some((suite, func)) = parse_swift_testing_symbol(name) {
+            seen.entry((suite.clone(), func.clone())).or_insert(DiscoveredTest {
+                class: suite,
+                name: func,
+                kind: TestSymbolKind::SwiftTesting,
+            });
+        }
+    }
+
+    DiscoveredTests {
+        tests: seen.into_values().collect(),
+        has_swift_testing_section,
+    }
+}
+
+/// Reads `binary` from disk and runs [`discover_macho_tests`].
+pub fn discover_binary_tests(binary: &Path) -> anyhow::Result<DiscoveredTests> {
+    let bytes = std::fs::read(binary)?;
+    Ok(discover_macho_tests(&bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,5 +992,110 @@ mod tests {
             2u8, 0, 0x20, 0,          // node 6: ts=2, flags=0, addr=0x20, 0 children
         ];
         assert_eq!(parse_export_trie(0x1000, &valid), vec![(0x1020, "_f".to_string())]);
+    }
+
+    fn build_synthetic_test_macho(syms: &[&str], with_swift5_tests: bool) -> Vec<u8> {
+        let mut strtab = vec![0u8];
+        let mut strx = Vec::with_capacity(syms.len());
+        for s in syms {
+            strx.push(strtab.len() as u32);
+            strtab.extend_from_slice(s.as_bytes());
+            strtab.push(0);
+        }
+        let seg_cmd_size: u32 = if with_swift5_tests { 72 + 80 } else { 72 };
+        let symtab_cmd_size: u32 = 24;
+        let sizeofcmds = seg_cmd_size + symtab_cmd_size;
+        let symoff = 32 + sizeofcmds;
+        let stroff = symoff + (syms.len() as u32) * 16;
+
+        let mut b = Vec::new();
+        // mach_header_64 (32 bytes)
+        b.extend_from_slice(&crate::macho::MH_MAGIC_64.to_le_bytes());
+        b.extend_from_slice(&crate::macho::CPU_TYPE_ARM64.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes()); // cpusubtype
+        b.extend_from_slice(&crate::macho::MH_BUNDLE.to_le_bytes());
+        b.extend_from_slice(&2u32.to_le_bytes()); // ncmds
+        b.extend_from_slice(&sizeofcmds.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes()); // flags
+        b.extend_from_slice(&0u32.to_le_bytes()); // reserved
+
+        // LC_SEGMENT_64 (__TEXT)
+        let mut seg = vec![0u8; seg_cmd_size as usize];
+        seg[0..4].copy_from_slice(&0x19u32.to_le_bytes());
+        seg[4..8].copy_from_slice(&seg_cmd_size.to_le_bytes());
+        seg[8..14].copy_from_slice(b"__TEXT");
+        if with_swift5_tests {
+            seg[64..68].copy_from_slice(&1u32.to_le_bytes()); // nsects = 1
+            seg[72..72 + 14].copy_from_slice(b"__swift5_tests");
+            seg[88..94].copy_from_slice(b"__TEXT");
+        }
+        b.extend_from_slice(&seg);
+
+        // LC_SYMTAB (24 bytes)
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&symtab_cmd_size.to_le_bytes());
+        b.extend_from_slice(&symoff.to_le_bytes());
+        b.extend_from_slice(&(syms.len() as u32).to_le_bytes());
+        b.extend_from_slice(&stroff.to_le_bytes());
+        b.extend_from_slice(&(strtab.len() as u32).to_le_bytes());
+
+        // nlist_64 entries (16 bytes each)
+        for (i, sx) in strx.into_iter().enumerate() {
+            b.extend_from_slice(&sx.to_le_bytes());
+            b.push(0x0f); // N_SECT | N_EXT
+            b.push(1); // n_sect = 1
+            b.extend_from_slice(&0u16.to_le_bytes());
+            b.extend_from_slice(&(0x1000u64 + (i as u64) * 16).to_le_bytes());
+        }
+        b.extend_from_slice(&strtab);
+        b
+    }
+
+    #[test]
+    fn discover_macho_tests_extracts_objc_swift_and_swift_testing() {
+        let thin = build_synthetic_test_macho(
+            &[
+                "-[LoginTests testValidLogin]",
+                "-[LoginTests testWithArg:]",        // excluded: takes arg
+                "-[LoginTests helperSetup]",         // excluded: not test*
+                "_$s10MyAppTests12ProfileTestsC11testRefreshyyYaKF",
+                "_$s10MyAppTests12ProfileTestsC11testRefreshyyYaKFTo", // @objc thunk skipped
+                "_$s10MyAppTests10LoginTestsC14testValidLoginyyF",
+                "_$s10MyAppTests9AuthSuiteV__$test_container__12checkSessionyyF",
+            ],
+            true,
+        );
+        let d = discover_macho_tests(&thin);
+        assert!(d.has_swift_testing_section);
+        let got: Vec<(String, String, TestSymbolKind)> = d
+            .tests
+            .iter()
+            .map(|t| (t.class.clone(), t.name.clone(), t.kind))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("AuthSuite".into(), "checkSession()".into(), TestSymbolKind::SwiftTesting),
+                ("LoginTests".into(), "testValidLogin()".into(), TestSymbolKind::SwiftXCTest),
+                ("ProfileTests".into(), "testRefresh()".into(), TestSymbolKind::SwiftXCTest),
+            ]
+        );
+
+        // Wrap in a Fat/Universal Mach-O container (arm64 slice at offset 64)
+        let mut fat = Vec::new();
+        fat.extend_from_slice(&crate::macho::FAT_MAGIC.to_be_bytes());
+        fat.extend_from_slice(&1u32.to_be_bytes()); // nfat_arch
+        fat.extend_from_slice(&crate::macho::CPU_TYPE_ARM64.to_be_bytes());
+        fat.extend_from_slice(&0u32.to_be_bytes()); // cpusubtype
+        fat.extend_from_slice(&64u32.to_be_bytes()); // offset
+        fat.extend_from_slice(&(thin.len() as u32).to_be_bytes());
+        fat.extend_from_slice(&14u32.to_be_bytes()); // align
+        fat.resize(64, 0);
+        fat.extend_from_slice(&thin);
+        assert_eq!(discover_macho_tests(&fat), d);
+
+        // Truncated or non-Mach-O inputs never panic
+        assert_eq!(discover_macho_tests(b""), DiscoveredTests::default());
+        assert_eq!(discover_macho_tests(&thin[..20]), DiscoveredTests::default());
     }
 }

@@ -141,6 +141,9 @@ impl Scope {
         }
         let dirs = session_dirs(session);
         let upload_dir = session_upload_dir(session);
+        // Translate any Windows host paths (C:\..., \\?\..., \\wsl$\...) BEFORE SEC-9 session containment
+        // checks so translated paths remain strictly confined inside this session's isolated sandbox dirs.
+        crate::mcp_path::proxy_tool_args(tool, args).map_err(|e| format!("{tool}: {e}"))?;
         check_tool_args(&dirs, &upload_dir, tool, args)?;
         if tool == "batch" {
             if args.get("steps").is_some_and(|v| !v.is_null() && !v.is_array()) {
@@ -798,6 +801,22 @@ mod tests {
         let ipa = session_upload_dir(&sid).join("app1").join("Demo.ipa");
         std::fs::create_dir_all(ipa.parent().unwrap()).unwrap();
         std::fs::write(&ipa, b"PK\x03\x04").unwrap();
+        assert!(s.check("app_install", &mut json!({"path": ipa.to_string_lossy()})).is_ok());
+
+        // Windows host path proxy preserves Wave O0 SEC-9 containment: Windows paths escaping session
+        // upload dirs, traversal, ADS, and SMB UNC paths are all rejected!
+        for win_bad in [
+            r"C:\Users\victim\secret.ipa",
+            r"\\?\C:\Windows\System32\cmd.exe",
+            r"C:\Users\dev\..\..\etc\passwd",
+            r"\\wsl$\Ubuntu\etc\passwd",
+            r"\\evil\share\a.ipa",
+        ] {
+            assert!(
+                s.check("app_install", &mut json!({"path": win_bad})).is_err(),
+                "expected SEC-9 rejection for Windows path {win_bad:?}"
+            );
+        }
         assert!(s.check("app_install", &mut json!({"path": ipa.to_string_lossy()})).is_ok());
 
         // Another session's uploaded archive is rejected

@@ -99,12 +99,29 @@ pub mod platform;
 pub mod sim_backend;
 pub mod aar;
 pub mod applesim;
+/// Deterministic simulator chaos fault-injection runner (`x86sim ctl chaos`, Wave S)
+pub mod chaos;
+/// Host-only 0o700 Unix-socket native DAP adapter with Windows sourceMap translation (`darwinkit debug --dap`)
+pub mod dap;
 pub mod dev;
 pub mod dyldcache;
 /// a command's failure with its exit status (x86sim ctl)
 pub mod exit;
+/// Event-driven cgroups v2 PSI + pidfd_open + reversible bg/cgroup.freeze Jetsam supervisor (Wave S)
+pub mod jetsam;
 pub mod macho;
+/// Windows -> Linux/WSL2 MCP path proxy preserving Wave O0 SEC-9 containment checks
+pub mod mcp_path;
 pub mod safepath;
+/// Self-contained offline HTML DVR trace generator + FRM1/FRM2 frame decoder (`darwinkit-trace.html`)
+#[path = "share/dvr.rs"]
+pub mod share_dvr;
+/// Single multiplexed SSE state stream for the Web Hub
+#[path = "share/sse.rs"]
+pub mod share_sse;
+/// WebRTC preview signaling, TURN ephemeral credentials, RTP H.264 packetizer & PR bug-capture formatter
+#[path = "share/webrtc.rs"]
+pub mod share_webrtc;
 pub mod symbols;
 pub mod xip;
 

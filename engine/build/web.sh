@@ -1,18 +1,21 @@
 #!/bin/sh
 # The hub's page (tools/launcher/web: Rust, Dioxus, compiled to WebAssembly) built into tools/launcher/core/src/share/dist,
 # which x86sim serve embeds. No Node: cargo builds the WebAssembly (the toolchain in web/rust-toolchain.toml),
-# wasm-bindgen-cli (cargo-installed, the version the page's Cargo.lock pins) makes its JS glue, and Tailwind's standalone
-# binary (pinned version and checksum) the CSS. dist is committed, so building the Rust side needs none of this.
+# wasm-bindgen-cli (cargo-installed, the version the page's Cargo.lock pins) makes its JS glue, Binaryen's wasm-opt -Oz
+# (pinned version and checksum) shrinks the WASM bundle deterministically, and Tailwind's standalone binary (pinned
+# version and checksum) builds the CSS. dist is committed, so building the Rust side needs none of this.
 #   build/web.sh           build into dist
 #   build/web.sh --check   build into a scratch dir and fail when it differs from the committed dist (CI)
 # Tools are kept in $X86SIM_WEB_TOOLS (default ~/.cache/x86sim/web-tools); the build in $CARGO_TARGET_DIR (default
-# tools/launcher/web/target).
+# tools/launcher/web/target). Set X86SIM_WASM_OPT=0 to skip wasm-opt during fast local iteration.
 set -eu
 X=$(cd "$(dirname "$0")/.." && pwd)
 W=$X/tools/launcher/web
 T=${X86SIM_WEB_TOOLS:-$HOME/.cache/x86sim/web-tools}
 TW_VERSION=4.3.5
 TW_SHA256=e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc
+BINARYEN_VERSION=123
+BINARYEN_SHA256=e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe
 mkdir -p "$T/bin"
 # Tailwind's standalone CLI (no Node), checked against its release checksum
 tw=$T/bin/tailwindcss-$TW_VERSION
@@ -21,6 +24,31 @@ if [ ! -x "$tw" ]; then
 	echo "$TW_SHA256  $tw.part" | sha256sum -c --quiet
 	chmod +x "$tw.part"
 	mv "$tw.part" "$tw"
+fi
+# Binaryen wasm-opt (pinned release + SHA-256 on x86_64 Linux for byte-reproducible -Oz output)
+wasm_opt=""
+if [ "${X86SIM_WASM_OPT:-1}" != "0" ]; then
+	if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
+		bdir=$T/binaryen-$BINARYEN_VERSION
+		if [ ! -x "$bdir/bin/wasm-opt" ]; then
+			btar=$T/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz.part
+			btmp=$T/binaryen-extract.$$
+			rm -rf "$btar" "$btmp"
+			curl -fsSL -o "$btar" "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+			echo "$BINARYEN_SHA256  $btar" | sha256sum -c --quiet
+			mkdir -p "$btmp"
+			tar -xzf "$btar" -C "$btmp"
+			rm -f "$btar"
+			rm -rf "$bdir"
+			mv "$btmp/binaryen-version_${BINARYEN_VERSION}" "$bdir"
+			rm -rf "$btmp"
+		fi
+		wasm_opt=$bdir/bin/wasm-opt
+	elif command -v wasm-opt >/dev/null 2>&1; then
+		wasm_opt=$(command -v wasm-opt)
+	else
+		echo "web.sh: warning: wasm-opt not found for $(uname -s)/$(uname -m); skipping -Oz optimization" >&2
+	fi
 fi
 # wasm-bindgen-cli: the version the page's lockfile has
 WB=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/version = |"/, ""); print; exit}' "$W/Cargo.lock")
@@ -32,11 +60,12 @@ OUT=$X/tools/launcher/core/src/share/dist
 cd "$W"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$W/target}
 # The same bytes on every machine (CI's --check compares them with the committed dist). The toolchain is
-# web/rust-toolchain.toml's (version and wasm32 target pinned), wasm-bindgen-cli the lockfile's, no wasm-opt. No path
-# of this machine goes into the WebAssembly: each source root is mapped to a fixed name (rustc takes the last mapping
-# that matches, so the general ones come first). Nothing stamps the time; SOURCE_DATE_EPOCH for any build script that
-# would. No compiler wrapper (sccache) between cargo and rustc. Proc macros that bake an absolute path into the binary
-# (manganis asset!()) are kept out: see web/vendor/dioxus-components/README.x86sim.md.
+# web/rust-toolchain.toml's (version and wasm32 target pinned), wasm-bindgen-cli the lockfile's, and Binaryen wasm-opt
+# pinned by version and SHA-256. No path of this machine goes into the WebAssembly: each source root is mapped to a
+# fixed name (rustc takes the last mapping that matches, so the general ones come first). Nothing stamps the time;
+# SOURCE_DATE_EPOCH for any build script that would. No compiler wrapper (sccache) between cargo and rustc. Proc macros
+# that bake an absolute path into the binary (manganis asset!()) are kept out: see
+# web/vendor/dioxus-components/README.x86sim.md.
 TC=$(rustup show active-toolchain | cut -d' ' -f1)
 rustup target list --installed --toolchain "$TC" | grep -qx wasm32-unknown-unknown || rustup target add --toolchain "$TC" wasm32-unknown-unknown
 RUSTUP_TC=$(rustc --print sysroot)
@@ -47,6 +76,23 @@ cargo build --locked --release --target wasm32-unknown-unknown --quiet
 rm -rf "$OUT.new"
 mkdir -p "$OUT.new"
 "$T/bin/wasm-bindgen" --target web --no-typescript --out-dir "$OUT.new" --out-name hub "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/x86sim-hub-web.wasm"
+if [ -n "$wasm_opt" ]; then
+	raw_kb=$(du -k "$OUT.new/hub_bg.wasm" | cut -f1)
+	"$wasm_opt" -Oz \
+		--enable-bulk-memory \
+		--enable-nontrapping-float-to-int \
+		--enable-sign-ext \
+		--enable-mutable-globals \
+		--enable-reference-types \
+		--enable-multivalue \
+		--enable-simd \
+		--strip-debug \
+		--strip-producers \
+		"$OUT.new/hub_bg.wasm" -o "$OUT.new/hub_bg.wasm.opt"
+	mv "$OUT.new/hub_bg.wasm.opt" "$OUT.new/hub_bg.wasm"
+	opt_kb=$(du -k "$OUT.new/hub_bg.wasm" | cut -f1)
+	echo "web.sh: wasm-opt -Oz: ${raw_kb} KB -> ${opt_kb} KB"
+fi
 "$tw" --input style.css --output "$OUT.new/app.css" --minify 2>/dev/null
 cp index.html js/engine.js js/pairview.js js/duo3d.js js/mic.js js/boot.js assets/icon.png "$OUT.new/"
 if [ "${1:-}" = --check ]; then
