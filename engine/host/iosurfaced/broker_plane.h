@@ -298,6 +298,7 @@ static int64_t brokerNowSec(void) {
 	return 0;
 }
 
+#ifndef BROKER_PLANE_TEST
 // All broker pool state and timers are serialized on dispatch_get_main_queue() (see iosurfaced.m).
 static dispatch_source_t brokerPoolTimer;
 static bool brokerPoolTimerArmed;
@@ -329,6 +330,9 @@ static void brokerPoolSyncTimer(void) {
 	                          DISPATCH_TIME_FOREVER, 1 * NSEC_PER_SEC);
 	brokerPoolTimerArmed = true;
 }
+#else
+static void brokerPoolSyncTimer(void) {}
+#endif
 
 static void brokerPoolDropAt(size_t idx, bool notifyGpu) {
 	BrokerPoolEntry e = brokerPool[idx];

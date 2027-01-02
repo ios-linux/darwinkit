@@ -6668,9 +6668,10 @@ pub struct State {
     queue_last_cb: HashMap<u64, CommandBuffer>,
     /// Tail CBs detached from queues deleted via `OBJ_DEL` while still in flight.
     orphaned_in_flight_cbs: Vec<CommandBuffer>,
-    /// Per-buffer reference counts for currently in-flight GPU command buffers (decremented on each
-    /// CB's completion so pipelined frames release individual buffers immediately without an idle bubble).
-    in_flight_buf_counts: Arc<Mutex<IdMap<u32>>>,
+    /// Per-buffer reference counts for currently in-flight GPU command buffers (direct/non-wait
+    /// blocking references vs conservative `sync.exposed` references on unsignaled `C_WAIT` CBs).
+    /// Decremented on each CB's completion after GPU work and host readbacks finish.
+    in_flight_buf_counts: Arc<Mutex<IdMap<InFlightBufCount>>>,
     /// Lock-free hint avoiding `in_flight_buf_counts.lock().clear()` when already empty.
     in_flight_buf_counts_nonempty: Arc<std::sync::atomic::AtomicBool>,
     /// Per-event count of in-flight GPU CBs that encoded `C_SIGNAL` on that event.
@@ -6846,6 +6847,98 @@ enum Kind {
     TexProxy,
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct InFlightBufCount {
+    /// Count of in-flight CBs that MUST drain on `BUF_WRITE` / mirror sync: any non-wait CB
+    /// referencing the buffer (directly or via `sync.exposed`), or any `C_WAIT` CB directly
+    /// referencing the buffer (`cb_access.reads`, `writes`, `gpu_written`, `proxy_ranges`).
+    blocking: u32,
+    /// Count of in-flight CBs with an unsignaled `C_WAIT` that ONLY include this buffer
+    /// conservatively via `self.sync.exposed`. Does NOT trigger `drain_in_flight_guest_cbs()`
+    /// in `BUF_WRITE` (preventing cross-queue `C_SIGNAL` deadlocks), while still marking the
+    /// buffer non-idle for `pre_snapshot` diff elision.
+    wait_exposed: u32,
+}
+
+/// Classifies buffers tracked by a GPU CB into `(blocking_bufs, wait_exposed_bufs)`:
+/// - Direct references (`reads`, `writes`, `gpu_written`, `proxy_bufs`) ALWAYS go into `blocking`.
+/// - Conservatively `exposed` buffers go into `blocking` on non-wait CBs, and into `wait_exposed`
+///   when `cb_has_unsignaled_wait` is true so `BUF_WRITE` ahead of a cross-queue signaling CB
+///   never deadlocks draining the waiting CB.
+fn classify_cb_tracked_bufs<'a>(
+    track_sync: bool,
+    cb_has_unsignaled_wait: bool,
+    reads: impl IntoIterator<Item = &'a u64>,
+    writes: impl IntoIterator<Item = &'a u64>,
+    exposed: impl IntoIterator<Item = &'a u64>,
+    gpu_written: impl IntoIterator<Item = &'a u64>,
+    proxy_bufs: impl IntoIterator<Item = &'a u64>,
+) -> (Vec<u64>, Vec<u64>) {
+    let mut blocking = Vec::new();
+    let mut wait_exposed = Vec::new();
+    let mut seen = IdSet::default();
+    if track_sync {
+        for &b in reads.into_iter().chain(writes) {
+            if seen.insert(b) {
+                blocking.push(b);
+            }
+        }
+    }
+    for &b in gpu_written.into_iter().chain(proxy_bufs) {
+        if seen.insert(b) {
+            blocking.push(b);
+        }
+    }
+    if track_sync {
+        for &b in exposed {
+            if seen.insert(b) {
+                if cb_has_unsignaled_wait {
+                    wait_exposed.push(b);
+                } else {
+                    blocking.push(b);
+                }
+            }
+        }
+    }
+    (blocking, wait_exposed)
+}
+
+fn inc_in_flight_bufs(map: &mut IdMap<InFlightBufCount>, blocking: &[u64], wait_exposed: &[u64]) {
+    for &b in blocking {
+        map.entry(b).or_default().blocking += 1;
+    }
+    for &b in wait_exposed {
+        map.entry(b).or_default().wait_exposed += 1;
+    }
+}
+
+fn dec_in_flight_bufs(map: &mut IdMap<InFlightBufCount>, blocking: &[u64], wait_exposed: &[u64]) {
+    for &b in blocking {
+        if let Some(c) = map.get_mut(&b) {
+            c.blocking = c.blocking.saturating_sub(1);
+            if c.blocking == 0 && c.wait_exposed == 0 {
+                map.remove(&b);
+            }
+        }
+    }
+    for &b in wait_exposed {
+        if let Some(c) = map.get_mut(&b) {
+            c.wait_exposed = c.wait_exposed.saturating_sub(1);
+            if c.blocking == 0 && c.wait_exposed == 0 {
+                map.remove(&b);
+            }
+        }
+    }
+}
+
+fn buf_has_blocking_in_flight(map: &IdMap<InFlightBufCount>, buf_id: u64) -> bool {
+    map.get(&buf_id).is_some_and(|c| c.blocking > 0)
+}
+
+fn buf_has_any_in_flight(map: &IdMap<InFlightBufCount>, buf_id: u64) -> bool {
+    map.get(&buf_id).is_some_and(|c| c.blocking > 0 || c.wait_exposed > 0)
+}
+
 fn check_func_new_const_count(nconst: u32, remaining_bytes: usize) -> Res<()> {
     if (nconst as u64)
         .checked_mul(16)
@@ -6873,8 +6966,11 @@ fn validate_buf_fd_bounds(fd: std::os::unix::io::RawFd, off: u64, length: u64) -
         return Err(format!("buf_new negative file size {}", st.st_size));
     }
     let file_size = st.st_size as u64;
+    // Non-private mmap maps `length.max(1)` bytes starting at `off`; require at least `length.max(1)`
+    // bytes of backing file so a 0-length / EOF-offset mmap can never fault with SIGBUS.
+    let need_len = length.max(1);
     let end = off
-        .checked_add(length)
+        .checked_add(need_len)
         .ok_or_else(|| format!("buf_new offset+length overflow: off={off} length={length}"))?;
     if end > file_size {
         return Err(format!(
@@ -7268,7 +7364,7 @@ fn pending_helper_wait_epoch(queue_epochs: &IdMap<u64>, queue: u64, helper_epoch
 
 /// Returns `Some(helper_epoch)` when `queue` has not yet waited on the latest async helper blit epoch,
 /// recording the updated epoch for `queue` so subsequent commits on the same queue skip redundant waits.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(all(test, unix))]
 fn helper_wait_epoch(queue_epochs: &mut IdMap<u64>, queue: u64, helper_epoch: u64) -> Option<u64> {
     let ep = pending_helper_wait_epoch(queue_epochs, queue, helper_epoch)?;
     queue_epochs.insert(queue, ep);
@@ -8264,7 +8360,7 @@ impl State {
                 // When neither push-readback nor mirror tracking is active (`!push_readback && mirrors.is_empty()`),
                 // `in_flight_bufs` does not record buffer reads, so conservatively drain whenever any CB is in flight.
                 if self.in_flight_gpu_cbs.count() > 0
-                    && (self.buf_is_in_flight(id)
+                    && (self.buf_needs_drain_in_flight(id)
                         || self.pending_gpu_written_bufs.contains(&id)
                         || (!(self.push_readback && !self.copied_bufs.is_empty()) && self.mirrors.is_empty()))
                 {
@@ -8592,6 +8688,12 @@ impl State {
             self.kinds.insert(id, (Kind::BufOwn, length));
             return Ok(false);
         };
+        if length == 0 {
+            let b = own_buffer(&self.device, 0)?;
+            self.objs.insert(id, Obj::Buf(b));
+            self.kinds.insert(id, (Kind::BufOwn, 0));
+            return Ok(false);
+        }
         let st = validate_buf_fd_bounds(fd.as_raw_fd(), off, length)?;
         if is_private {
             // MTLStorageModePrivate buffers have no legal CPU access: never import, mirror, or mark copied.
@@ -9835,7 +9937,25 @@ impl State {
         Ok(())
     }
 
-    /// Returns true when `buf_id` is still referenced by at least one unretired GPU CB on this connection.
+    /// Returns true when `buf_id` has a direct or non-wait in-flight GPU CB reference that must
+    /// be drained before CPU `BUF_WRITE` / mirror sync (excludes conservative `sync.exposed`-only
+    /// references on unsignaled `C_WAIT` CBs to prevent cross-queue `SharedEvent` deadlocks).
+    fn buf_needs_drain_in_flight(&self, buf_id: u64) -> bool {
+        if self.in_flight_gpu_cbs.count() == 0
+            || !self
+                .in_flight_buf_counts_nonempty
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return false;
+        }
+        let m = self
+            .in_flight_buf_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        buf_has_blocking_in_flight(&m, buf_id)
+    }
+
+    /// Returns true when `buf_id` is referenced (directly or conservatively) by any unretired GPU CB.
     fn buf_is_in_flight(&self, buf_id: u64) -> bool {
         if self.in_flight_gpu_cbs.count() == 0
             || !self
@@ -9844,13 +9964,11 @@ impl State {
         {
             return false;
         }
-        self.in_flight_buf_counts
+        let m = self
+            .in_flight_buf_counts
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&buf_id)
-            .copied()
-            .unwrap_or(0)
-            > 0
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        buf_has_any_in_flight(&m, buf_id)
     }
 
     /// Reaps completed async helper tracking vectors so long soaks do not grow `helper_written_*`
@@ -13511,8 +13629,8 @@ impl State {
             // Serialize before mutating a mirrored buffer or its shared `sent` snapshot while a prior
             // pipelined CB referencing that mirror is still executing on the GPU.
             if self.in_flight_gpu_cbs.count() > 0
-                && (to_gpu_ids.iter().any(|&mid| self.buf_is_in_flight(mid))
-                    || to_host_ids.iter().any(|&mid| self.buf_is_in_flight(mid)))
+                && (to_gpu_ids.iter().any(|&mid| self.buf_needs_drain_in_flight(mid))
+                    || to_host_ids.iter().any(|&mid| self.buf_needs_drain_in_flight(mid)))
             {
                 self.drain_in_flight_guest_cbs();
             }
@@ -13644,40 +13762,26 @@ impl State {
         let token = if hang_on { crate::hang::committed(self.conn, id, sum) } else { 0 };
         // Collect unique buffer IDs referenced by this CB so completion releases only this CB's
         // references (enabling per-buffer pre_snapshot diffing & non-stalling BUF_WRITE under pipelining).
-        let mut cb_tracked_bufs: Vec<u64> = Vec::new();
-        {
-            let mut seen = IdSet::default();
-            if track_sync {
-                for &b in self
-                    .cb_access
-                    .reads
-                    .iter()
-                    .chain(self.cb_access.writes.iter())
-                    .chain(self.sync.exposed.iter())
-                {
-                    if seen.insert(b) {
-                        cb_tracked_bufs.push(b);
-                    }
-                }
-            }
-            for &b in cb_gpu_written_bufs.iter().chain(proxy_ranges.keys()) {
-                if seen.insert(b) {
-                    cb_tracked_bufs.push(b);
-                }
-            }
-        }
+        let (cb_blocking_bufs, cb_wait_exposed_bufs) = classify_cb_tracked_bufs(
+            track_sync,
+            cb_has_unsignaled_wait,
+            &self.cb_access.reads,
+            &self.cb_access.writes,
+            &self.sync.exposed,
+            &cb_gpu_written_bufs,
+            proxy_ranges.keys(),
+        );
         let buf_counts_ref = self.in_flight_buf_counts.clone();
         let buf_counts_nonempty_ref = self.in_flight_buf_counts_nonempty.clone();
-        if !cb_tracked_bufs.is_empty() {
+        if !cb_blocking_bufs.is_empty() || !cb_wait_exposed_bufs.is_empty() {
             let mut m = buf_counts_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            for &b in &cb_tracked_bufs {
-                *m.entry(b).or_insert(0) += 1;
-            }
+            inc_in_flight_bufs(&mut m, &cb_blocking_bufs, &cb_wait_exposed_bufs);
             buf_counts_nonempty_ref.store(true, std::sync::atomic::Ordering::Release);
         }
         let buf_counts_done = buf_counts_ref.clone();
         let buf_counts_nonempty_done = buf_counts_nonempty_ref.clone();
-        let cb_tracked_bufs_err = cb_tracked_bufs.clone();
+        let cb_blocking_bufs_err = cb_blocking_bufs.clone();
+        let cb_wait_exposed_bufs_err = cb_wait_exposed_bufs.clone();
         let cb_signaled_events: Vec<u64> = cb_signaled.keys().copied().collect();
         let ev_sig_counts_ref = self.in_flight_event_signals.clone();
         if !cb_signaled_events.is_empty() {
@@ -13691,7 +13795,7 @@ impl State {
         // Track per-surface in-flight GPU ops across connections so CPU SIMD broker blits on
         // sibling connections (e.g. backboardd compositing double-buffered IOSurfaces at 2x)
         // never race with active GPU work on the SAME surface and never stall on unrelated surfaces.
-        let cb_tracked_planes = self.collect_cb_broker_planes(&cmds, &cb_gpu_touched_roots, &cb_tracked_bufs);
+        let cb_tracked_planes = self.collect_cb_broker_planes(&cmds, &cb_gpu_touched_roots, &cb_blocking_bufs);
         cmds.clear();
         if cmds.capacity() > 4096 {
             cmds.shrink_to(4096);
@@ -13715,23 +13819,16 @@ impl State {
             let _plane_ref_guard = PlaneRefGuard(cb_tracked_planes);
             // Release per-buffer in-flight refcounts after GPU + readback copies finish (via drop guard).
             struct BufRefGuard {
-                map: Arc<Mutex<IdMap<u32>>>,
+                map: Arc<Mutex<IdMap<InFlightBufCount>>>,
                 nonempty: Arc<std::sync::atomic::AtomicBool>,
-                ids: Vec<u64>,
+                blocking: Vec<u64>,
+                wait_exposed: Vec<u64>,
             }
             impl Drop for BufRefGuard {
                 fn drop(&mut self) {
-                    if !self.ids.is_empty() {
+                    if !self.blocking.is_empty() || !self.wait_exposed.is_empty() {
                         let mut m = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        for &b in &self.ids {
-                            if let Some(c) = m.get_mut(&b) {
-                                if *c <= 1 {
-                                    m.remove(&b);
-                                } else {
-                                    *c -= 1;
-                                }
-                            }
-                        }
+                        dec_in_flight_bufs(&mut m, &self.blocking, &self.wait_exposed);
                         if m.is_empty() {
                             self.nonempty.store(false, std::sync::atomic::Ordering::Release);
                         }
@@ -13741,7 +13838,8 @@ impl State {
             let _buf_ref_guard = BufRefGuard {
                 map: buf_counts_done,
                 nonempty: buf_counts_nonempty_done,
-                ids: cb_tracked_bufs,
+                blocking: cb_blocking_bufs,
+                wait_exposed: cb_wait_exposed_bufs,
             };
             struct EvSigRefGuard {
                 map: Arc<Mutex<IdMap<u32>>>,
@@ -13890,17 +13988,9 @@ impl State {
             }
         })
         .inspect_err(|_| {
-            if !cb_tracked_bufs_err.is_empty() {
+            if !cb_blocking_bufs_err.is_empty() || !cb_wait_exposed_bufs_err.is_empty() {
                 let mut m = buf_counts_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                for &b in &cb_tracked_bufs_err {
-                    if let Some(c) = m.get_mut(&b) {
-                        if *c <= 1 {
-                            m.remove(&b);
-                        } else {
-                            *c -= 1;
-                        }
-                    }
-                }
+                dec_in_flight_bufs(&mut m, &cb_blocking_bufs_err, &cb_wait_exposed_bufs_err);
                 if m.is_empty() {
                     buf_counts_nonempty_ref.store(false, std::sync::atomic::Ordering::Release);
                 }
@@ -13930,17 +14020,9 @@ impl State {
         // a commit that fails runs no handler: its entry goes now
         cb.commit()
             .inspect_err(|_| {
-                if !cb_tracked_bufs_err.is_empty() {
+                if !cb_blocking_bufs_err.is_empty() || !cb_wait_exposed_bufs_err.is_empty() {
                     let mut m = buf_counts_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    for &b in &cb_tracked_bufs_err {
-                        if let Some(c) = m.get_mut(&b) {
-                            if *c <= 1 {
-                                m.remove(&b);
-                            } else {
-                                *c -= 1;
-                            }
-                        }
-                    }
+                    dec_in_flight_bufs(&mut m, &cb_blocking_bufs_err, &cb_wait_exposed_bufs_err);
                     if m.is_empty() {
                         buf_counts_nonempty_ref.store(false, std::sync::atomic::Ordering::Release);
                     }
@@ -19852,15 +19934,69 @@ mod tests {
 
         assert!(validate_buf_fd_bounds(fd, 0, 4096).is_ok());
         assert!(validate_buf_fd_bounds(fd, 1024, 3072).is_ok());
+        assert!(validate_buf_fd_bounds(fd, 0, 0).is_ok());
         assert!(validate_buf_fd_bounds(fd, 0, 4097).is_err());
         assert!(validate_buf_fd_bounds(fd, 4096, 1).is_err());
+        // length == 0 at EOF would mmap length.max(1) past EOF -> SIGBUS; must be rejected.
+        assert!(validate_buf_fd_bounds(fd, 4096, 0).is_err());
         assert!(validate_buf_fd_bounds(fd, u64::MAX, 1).is_err());
         drop(f);
         let _ = std::fs::remove_file(&path);
 
+        // 0-byte regular file with length == 0 must also be rejected for mmap safety.
+        let empty_path = std::env::temp_dir().join(format!("mtlvk-buf-empty-{}.bin", std::process::id()));
+        let empty_f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&empty_path)
+            .unwrap();
+        assert!(validate_buf_fd_bounds(empty_f.as_raw_fd(), 0, 0).is_err());
+        drop(empty_f);
+        let _ = std::fs::remove_file(&empty_path);
+
         // Non-regular file (/dev/null) must be rejected before mmap.
         let devnull = std::fs::File::open("/dev/null").unwrap();
         assert!(validate_buf_fd_bounds(devnull.as_raw_fd(), 0, 0).is_err());
+    }
+
+    #[test]
+    fn wait_cb_conservative_exposed_buf_does_not_block_buf_write_while_direct_and_non_wait_do() {
+        let mut counts: IdMap<InFlightBufCount> = IdMap::default();
+        let empty: [u64; 0] = [];
+        let exposed = [10u64, 20u64];
+
+        // 1) Queue Q1 commits CB1 with unsignaled C_WAIT that directly uses buf 10, while buf 20
+        //    is only pulled in conservatively via `sync.exposed`.
+        let (blk_cb1, wexp_cb1) = classify_cb_tracked_bufs(true, true, &[10u64], &empty, &exposed, &empty, &empty);
+        assert_eq!(blk_cb1, vec![10u64]);
+        assert_eq!(wexp_cb1, vec![20u64]);
+        inc_in_flight_bufs(&mut counts, &blk_cb1, &wexp_cb1);
+
+        // Direct reference on C_WAIT CB (buf 10) MUST block BUF_WRITE; conservative-only exposed
+        // reference on C_WAIT CB (buf 20) MUST NOT block BUF_WRITE (prevents cross-queue SharedEvent
+        // deadlock when Q2's signaling CB2 sends BUF_WRITE(20) ahead of CB_COMMIT(CB2)), while
+        // still marking buf 20 non-idle for `pre_snapshot` diff elision.
+        assert!(buf_has_blocking_in_flight(&counts, 10));
+        assert!(buf_has_any_in_flight(&counts, 10));
+        assert!(!buf_has_blocking_in_flight(&counts, 20));
+        assert!(buf_has_any_in_flight(&counts, 20));
+
+        // 2) A normal non-wait CB2 referencing buf 20 via `sync.exposed` MUST still block BUF_WRITE.
+        let (blk_cb2, wexp_cb2) = classify_cb_tracked_bufs(true, false, &empty, &empty, &[20u64], &empty, &empty);
+        assert_eq!(blk_cb2, vec![20u64]);
+        assert!(wexp_cb2.is_empty());
+        inc_in_flight_bufs(&mut counts, &blk_cb2, &wexp_cb2);
+        assert!(buf_has_blocking_in_flight(&counts, 20));
+        assert!(buf_has_any_in_flight(&counts, 20));
+
+        // 3) Completing CB2 drops buf 20 back to non-blocking wait_exposed only; completing CB1 empties map.
+        dec_in_flight_bufs(&mut counts, &blk_cb2, &wexp_cb2);
+        assert!(!buf_has_blocking_in_flight(&counts, 20));
+        assert!(buf_has_any_in_flight(&counts, 20));
+        dec_in_flight_bufs(&mut counts, &blk_cb1, &wexp_cb1);
+        assert!(counts.is_empty());
     }
 
     #[test]
