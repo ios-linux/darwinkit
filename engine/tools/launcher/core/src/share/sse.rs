@@ -536,9 +536,34 @@ impl SseSubscription {
     }
 }
 
+fn pct_decode_query_val(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Ready-to-wire HTTP handler helper for `GET /api/hub/events[?channels=...&phone=...]` in `share/server.rs`.
-/// Parses query params + `Last-Event-ID`, opens an [`SseSubscription`], and writes the SSE stream
-/// (returning HTTP `503 Service Unavailable` cleanly when `MAX_SUBSCRIBERS` is saturated).
+/// Parses query params (with percent-decoding for `phone=` and `channels=`) + `Last-Event-ID`, opens an
+/// [`SseSubscription`], and writes the SSE stream (returning HTTP `503 Service Unavailable` cleanly when
+/// `MAX_SUBSCRIBERS` is saturated).
 pub fn handle_sse_upgrade(
     hub: &Arc<SseHub>,
     writer: &mut impl Write,
@@ -554,8 +579,8 @@ pub fn handle_sse_upgrade(
         for pair in q.split('&') {
             if let Some((k, v)) = pair.split_once('=') {
                 match k {
-                    "channels" => channels_csv = Some(v.to_string()),
-                    "phone" => phone = Some(v.to_string()),
+                    "channels" => channels_csv = Some(pct_decode_query_val(v)),
+                    "phone" => phone = Some(pct_decode_query_val(v)),
                     _ => {}
                 }
             }
@@ -745,6 +770,7 @@ mod tests {
         let sent = handle_sse_upgrade(&hub, &mut wire, Some("channels=pools"), None, Duration::from_secs(1), &stop, &[]).unwrap();
         t.join().unwrap();
         assert_eq!(sent, 1);
+        assert_eq!(pct_decode_query_val("iPhone%2016+Pro"), "iPhone 16 Pro");
         assert!(String::from_utf8(wire).unwrap().contains("event: pools"));
     }
 }

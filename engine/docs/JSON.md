@@ -342,6 +342,7 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 | `notes` | [string] | optional |  |
 | `phone` | string | always |  |
 | `platform` | string | always |  |
+| `rtl_toggled` | boolean | always | whether simulator locale was live-toggled to RTL during the audit (false: requires locale + relaunch) |
 | `rules` | [string] | always |  |
 | `schema` | 1 | always | the layout version of this JSON |
 | `screen` | [number, number] | always |  |

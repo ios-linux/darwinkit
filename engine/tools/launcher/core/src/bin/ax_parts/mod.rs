@@ -184,7 +184,12 @@ fn run(mut args: Vec<String>) -> Result<()> {
             }
         }
         "audit" => {
-            let o = x86sim_core::axaudit::AuditOpts { dynamic_type, all, rules: rules.map(|r| r.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default() };
+            let o = x86sim_core::axaudit::AuditOpts {
+                dynamic_type,
+                all,
+                rules: rules.map(|r| r.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default(),
+                ..Default::default()
+            };
             let r = x86sim_core::axaudit::audit(&inst, &o)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&r)?);

@@ -68,9 +68,7 @@ pub struct Report {
     pub infos: usize,
     pub findings: Vec<Finding>,
     pub rules: Vec<String>,
-    /// Whether the simulator locale was live-toggled to RTL during this audit (always `false`
-    /// today because iOS `devctl locale` takes effect on the next app launch; RTL checks audit
-    /// the current layout & directional symbols honestly).
+    /// whether simulator locale was live-toggled to RTL during the audit (false: requires locale + relaunch)
     pub rtl_toggled: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,

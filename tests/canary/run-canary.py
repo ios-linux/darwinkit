@@ -73,11 +73,21 @@ class CanaryResult:
 
 
 def has_staged_ios_sdk(env: dict[str, str] | None = None) -> bool:
-    """Returns True only when a real iOS / iPhoneSimulator SDK directory is staged on the runner."""
+    """Returns True only when a real iOS / iPhoneSimulator SDK directory is staged on the runner.
+
+    Checks `DARWIN_SDK_BUNDLE` (aligned with `.github/workflows/canary-farm.yml`) as well as
+    `DARWINKIT_IOS_SDK`, `IPHONESIMULATOR_SDK`, `IOS_SDK_PATH`, `SDKROOT`, and the default
+    SwiftPM Darwin SDK bundle path (`${XDG_CONFIG_HOME:-$HOME/.config}/swiftpm/swift-sdks/darwin.artifactbundle`)
+    when inspecting live host environment (`env is None`).
+    """
     e = env if env is not None else os.environ
-    for key in ("DARWINKIT_IOS_SDK", "IPHONESIMULATOR_SDK", "IOS_SDK_PATH", "SDKROOT"):
+    for key in ("DARWIN_SDK_BUNDLE", "DARWINKIT_IOS_SDK", "IPHONESIMULATOR_SDK", "IOS_SDK_PATH", "SDKROOT"):
         val = (e.get(key) or "").strip()
         if val and Path(val).is_dir():
+            return True
+    if env is None:
+        xdg = (e.get("XDG_CONFIG_HOME") or "").strip() or str(Path.home() / ".config")
+        if (Path(xdg) / "swiftpm" / "swift-sdks" / "darwin.artifactbundle").is_dir():
             return True
     return False
 
@@ -286,8 +296,16 @@ def run_single_canary(
 
     # Pre-check SDK/toolchain availability BEFORE cloning huge repositories when neither SDK nor
     # build toolchain is staged on this runner, reporting honest skip status (NEVER faking "passed").
-    probe_cmd, probe_skip = plan_real_build_command(app["build_tool"], Path("."))
-    if probe_skip is not None and app["build_tool"] != "gradle-kmp":
+    if app["build_tool"] == "gradle-kmp":
+        if not shutil.which("java"):
+            probe_skip: str | None = "skipped_missing_toolchain"
+        elif not has_staged_ios_sdk():
+            probe_skip = "skipped_missing_sdk"
+        else:
+            probe_skip = None
+    else:
+        _, probe_skip = plan_real_build_command(app["build_tool"], Path("."))
+    if probe_skip is not None:
         checks["build"] = probe_skip
         return CanaryResult(
             id=app["id"],
@@ -441,6 +459,10 @@ def run_self_tests(manifest_path: Path) -> int:
         assert cmd is None and skip in ("skipped_missing_sdk", "skipped_missing_toolchain"), (
             f"expected honest skip for {tool} without SDK, got cmd={cmd!r} skip={skip!r}"
         )
+    # Verify DARWIN_SDK_BUNDLE detection matches M8 canary-farm.yml
+    with tempfile.TemporaryDirectory(prefix="dk-sdk-bundle-") as sdk_dir:
+        assert has_staged_ios_sdk(env={"DARWIN_SDK_BUNDLE": sdk_dir}) is True
+        assert has_staged_ios_sdk(env={"DARWIN_SDK_BUNDLE": sdk_dir + "/missing"}) is False
 
     # Verify Seam D CLI flags (--tier, --apps, --timeout, --out)
     with tempfile.TemporaryDirectory(prefix="dk-canary-selftest-") as td:

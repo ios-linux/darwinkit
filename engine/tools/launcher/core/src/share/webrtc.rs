@@ -496,7 +496,7 @@ impl WebRtcVideoPipeline {
             self.last_t_ns.saturating_add(16_666_667)
         };
         self.last_t_ns = effective_t_ns;
-        let ts_90khz = ((effective_t_ns / 1_000_000).wrapping_mul(90)) as u32;
+        let ts_90khz = ((u128::from(effective_t_ns) * 90) / 1_000_000) as u32;
         self.frame_count += 1;
 
         #[cfg(unix)]

@@ -550,7 +550,10 @@ pub struct OverlayMeta {
     pub upperdir: PathBuf,
     pub workdir: PathBuf,
     pub merged: PathBuf,
-    pub canonical_mount: PathBuf,
+    #[serde(default)]
+    pub host_data: Option<PathBuf>,
+    #[serde(default)]
+    pub canonical_mount: Option<PathBuf>,
     #[serde(default)]
     pub userxattr: bool,
     #[serde(default)]
@@ -596,18 +599,28 @@ pub struct ClassResetConfig {
 }
 
 impl ClassResetConfig {
+    fn default_canonical_mount() -> PathBuf {
+        if Path::new(CANONICAL_DEVICE_DATA_MOUNT).is_dir() {
+            PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT)
+        } else if Path::new(CANONICAL_DATA_MOUNT_USERNS_FALLBACK).is_dir() {
+            PathBuf::from(CANONICAL_DATA_MOUNT_USERNS_FALLBACK)
+        } else {
+            PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT)
+        }
+    }
+
     /// Derives a safe [`ClassResetConfig`] for a simulator device directory aligned with M3
     /// `boot::overlay`: reads `<dev>/overlay/meta.json` when present (supporting external golden
-    /// `lowerdir` and `/opt/x86sim/device/data` userns fallback) and falls back cleanly to legacy
-    /// `<dev>/overlay/{lower,class-upper,class-work}` layouts.
+    /// `lowerdir`, optional `host_data`, nullable `canonical_mount`, and `/opt/x86sim/device/data`
+    /// userns fallback) and falls back cleanly to legacy `<dev>/overlay/{lower,class-upper,class-work}` layouts.
     pub fn for_device(dev: &Path) -> Self {
         let data_root = dev.join("data");
         let meta_path = dev.join("overlay/meta.json");
         if let Ok(raw) = std::fs::read_to_string(&meta_path) {
             if let Ok(meta) = serde_json::from_str::<OverlayMeta>(&raw) {
                 return Self {
-                    data_root,
-                    canonical_mount: meta.canonical_mount,
+                    data_root: meta.host_data.unwrap_or(data_root),
+                    canonical_mount: meta.canonical_mount.unwrap_or_else(Self::default_canonical_mount),
                     overlay_lower: Some(meta.lowerdir),
                     overlay_upper: Some(meta.upperdir),
                     overlay_work: Some(meta.workdir),
@@ -626,13 +639,7 @@ impl ClassResetConfig {
         let upper = dev.join("overlay/class-upper");
         let work = dev.join("overlay/class-work");
         let has_class_overlay = lower.is_dir() && upper.is_dir() && work.is_dir();
-        let canonical_mount = if Path::new(CANONICAL_DEVICE_DATA_MOUNT).is_dir() {
-            PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT)
-        } else if Path::new(CANONICAL_DATA_MOUNT_USERNS_FALLBACK).is_dir() {
-            PathBuf::from(CANONICAL_DATA_MOUNT_USERNS_FALLBACK)
-        } else {
-            PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT)
-        };
+        let canonical_mount = Self::default_canonical_mount();
         Self {
             data_root,
             canonical_mount,
@@ -723,12 +730,20 @@ fn launchd_labels_for_daemon(daemon: &str) -> &'static [&'static str] {
 }
 
 /// Live simulator driver that kickstarts `cfprefsd`/`securityd`/`lsd`/`containermanagerd` via
-/// `launchctl kickstart -k system/<label>` and verifies mount state via `/proc/self/mountinfo`.
+/// `launchctl kickstart -k system/<label>` and verifies both live-simulator state (protecting
+/// Darling's child userns OverlayFS invisible in host `/proc/self/mountinfo`) and mountinfo state.
 struct LiveClassResetDriver<'a> {
+    dev: &'a Path,
     rtroot: &'a Path,
     d: &'a crate::simctl::Dev,
     data: &'a Path,
     work: &'a Path,
+}
+
+impl LiveClassResetDriver<'_> {
+    fn simulator_active(&self) -> bool {
+        crate::devlife::running(self.dev) || crate::boot::booting(self.dev) || self.d.running()
+    }
 }
 
 impl ClassResetDriver for LiveClassResetDriver<'_> {
@@ -779,9 +794,21 @@ impl ClassResetDriver for LiveClassResetDriver<'_> {
                         .and_then(|s| s.trim().parse::<i32>().ok());
                     let _ = std::fs::remove_file(&out);
                     let _ = std::fs::remove_file(&exit_path);
-                    if code == Some(0) {
-                        flushed = true;
-                        break;
+                    match code {
+                        Some(0) => {
+                            flushed = true;
+                            break;
+                        }
+                        Some(rc) => {
+                            last_err = Some(anyhow!(
+                                "launchctl kickstart -k system/{label} exited with code {rc}"
+                            ));
+                        }
+                        None => {
+                            last_err = Some(anyhow!(
+                                "launchctl kickstart -k system/{label} timed out waiting for exit status"
+                            ));
+                        }
                     }
                 }
                 Err(e) => {
@@ -800,11 +827,23 @@ impl ClassResetDriver for LiveClassResetDriver<'_> {
     }
 
     fn is_mounted(&self, target: &Path) -> bool {
+        // Darling mounts OverlayFS inside a child user+mount namespace invisible in host
+        // `/proc/self/mountinfo`. Treat any running or booting simulator as live/mounted so
+        // `reset_between_classes` NEVER wipes `upperdir`/`workdir` underneath live inodes.
+        if self.simulator_active() {
+            return true;
+        }
         let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
         is_overlay_mounted_in_mountinfo(&mountinfo, target)
     }
 
     fn unmount_overlay(&self, target: &Path) -> Result<bool> {
+        if self.simulator_active() {
+            bail!(
+                "refusing to unmount overlay while simulator {} is running/booting",
+                self.dev.display()
+            );
+        }
         if !self.is_mounted(target) {
             return Ok(false);
         }
@@ -2538,6 +2577,7 @@ impl<'c> Runner<'c> {
     fn perform_class_reset(&self, label: &str) {
         let cfg = ClassResetConfig::for_device(&self.dev);
         let driver = LiveClassResetDriver {
+            dev: &self.dev,
             rtroot: &self.rtroot,
             d: &self.d,
             data: &self.data,
@@ -3382,7 +3422,8 @@ mod tests {
             upperdir: upper.clone(),
             workdir: work.clone(),
             merged: merged.clone(),
-            canonical_mount: PathBuf::from(CANONICAL_DATA_MOUNT_USERNS_FALLBACK),
+            host_data: Some(dir.join("data")),
+            canonical_mount: Some(PathBuf::from(CANONICAL_DATA_MOUNT_USERNS_FALLBACK)),
             userxattr: true,
             created_at_epoch: 1_700_000_000,
         };
@@ -3395,6 +3436,28 @@ mod tests {
         assert_eq!(cfg.overlay_merged.as_deref(), Some(merged.as_path()));
         assert_eq!(cfg.canonical_mount, PathBuf::from(CANONICAL_DATA_MOUNT_USERNS_FALLBACK));
         assert!(cfg.overlay_userxattr);
+
+        // Also verify exact M3 OverlayLayout JSON with `"canonical_mount": null` and `host_data` deserializes cleanly.
+        let m3_null_json = serde_json::json!({
+            "lowerdir": external_lower,
+            "upperdir": upper,
+            "workdir": work,
+            "merged": merged,
+            "host_data": dir.join("data"),
+            "canonical_mount": null,
+            "userxattr": true,
+            "created_at_epoch": 1_700_000_001
+        });
+        std::fs::write(dir.join("overlay/meta.json"), m3_null_json.to_string()).unwrap();
+        let cfg_null = ClassResetConfig::for_device(&dir);
+        assert_eq!(cfg_null.overlay_lower.as_deref(), Some(external_lower.as_path()));
+        assert_eq!(cfg_null.overlay_upper.as_deref(), Some(upper.as_path()));
+        assert_eq!(cfg_null.data_root, dir.join("data"));
+        assert!(
+            cfg_null.canonical_mount == PathBuf::from(CANONICAL_DEVICE_DATA_MOUNT)
+                || cfg_null.canonical_mount == PathBuf::from(CANONICAL_DATA_MOUNT_USERNS_FALLBACK)
+        );
+        std::fs::write(dir.join("overlay/meta.json"), serde_json::to_string(&meta).unwrap()).unwrap();
 
         // Case 1: Live mounted overlay (unmount_for_full_reset=false) MUST NOT wipe upperdir!
         let live_drv = MockResetDriver::new(true);

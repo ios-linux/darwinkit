@@ -72,7 +72,8 @@ pub struct DecodedFrame {
     pub bgra: Vec<u8>,
     /// Regions damaged since the previous frame (empty on full keyframes or identical frames).
     pub dirty_rects: Vec<DirtyRect>,
-    /// True for `FRM1` frames and `FRM2` full keyframes (`rect_count == 0`).
+    /// True for `FRM1` frames and `FRM2` keyframes (`(flags & FRM2_FLAG_KEYFRAME) != 0`;
+    /// `rect_count == 0` is an unchanged heartbeat).
     pub is_keyframe: bool,
 }
 

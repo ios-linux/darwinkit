@@ -340,6 +340,22 @@ pub fn drive_work_stealing(
         }
     });
 
+    // If all workers exited early (e.g. `replacement == None` on every device), drain any
+    // remaining unpopped units from `WorkStealingQueue` into `results` so callers record them
+    // cleanly in `not_run` rather than silently dropping them (LOW-5).
+    while let Some((unit_id, unit, _)) = queue.pop_next() {
+        say(&format!(
+            "work-steal unit {unit_id} ({}): not run (no healthy shard devices remaining)",
+            unit.key
+        ));
+        results.lock().unwrap().push((
+            unit_id,
+            None,
+            PathBuf::from("unassigned"),
+            Some("no healthy shard devices remaining".into()),
+        ));
+    }
+
     let mut out = results.into_inner().unwrap();
     out.sort_by_key(|r| r.0);
     (out, attempts.into_inner().unwrap())
@@ -1117,5 +1133,27 @@ mod tests {
         assert_eq!(ran.len(), 2);
         assert!(ran.iter().all(|r| r.1.is_some()));
         assert!(attempts.iter().any(|a| a.infra.is_some()));
+    }
+
+    #[test]
+    fn work_stealing_drains_remaining_units_into_not_run_when_all_devices_die() {
+        let units = units_of(&ids(&["T/A/testA()", "T/B/testB()", "T/C/testC()"]), false);
+        let hist = DurationHistory::default();
+        let runner = |_: usize, _: usize, _: &Path, _: &[String]| (None, "device-stopped");
+        let say = |_: &str| {};
+        let mut f = Fake { dead: [PathBuf::from("/dead")].into(), spare: vec![] };
+        let (ran, _) = drive_work_stealing(
+            &runner,
+            &mut f,
+            1,
+            &units,
+            &hist,
+            &|s| share_args(s, false),
+            vec!["/dead".into()],
+            &say,
+        );
+        // Unit 1 failed with no replacement; units 2 and 3 must be drained into `ran` as not_run (`None`).
+        assert_eq!(ran.len(), 3);
+        assert!(ran.iter().all(|r| r.1.is_none() && r.3.is_some()));
     }
 }

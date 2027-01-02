@@ -132,6 +132,7 @@ pub fn da_lines_from_segments(segments: &[Value]) -> indexmap::IndexMap<i64, i64
         col: i64,
         count: i64,
         has_count: bool,
+        is_region_entry: bool,
         is_gap: bool,
     }
 
@@ -148,6 +149,7 @@ pub fn da_lines_from_segments(segments: &[Value]) -> indexmap::IndexMap<i64, i64
             col: sg[1].as_i64().unwrap_or(0),
             count: sg[2].as_i64().unwrap_or(0),
             has_count: sg[3].as_bool().unwrap_or(false),
+            is_region_entry: sg[4].as_bool().unwrap_or(false),
             is_gap: sg.get(5).and_then(Value::as_bool).unwrap_or(false),
         });
     }
@@ -166,9 +168,16 @@ pub fn da_lines_from_segments(segments: &[Value]) -> indexmap::IndexMap<i64, i64
             }
         }
 
-        let mut line_count: Option<i64> = None;
+        // LLVM `LineCoverageStats` parity (`llvm/lib/ProfileData/Coverage/CoverageMapping.cpp`):
+        // 1. Suppress `wrapped` when a segment replaces column 1 OR when the line starts with a
+        //    skipped region entry (`!has_count && is_region_entry`, even when indented at col > 1).
+        // 2. Only fold `LineSegments` where `!is_gap && has_count && is_region_entry` so non-entry
+        //    restoration segments (closing `}` of uncovered branches or gap-region exits) never
+        //    mark uncovered/unmapped lines as covered.
         let starts_at_col1 = segs.first().is_some_and(|s| s.col == 1);
-        if !starts_at_col1 {
+        let starts_skipped = segs.first().is_some_and(|s| !s.has_count && s.is_region_entry);
+        let mut line_count: Option<i64> = None;
+        if !starts_at_col1 && !starts_skipped {
             if let Some(w) = wrapped {
                 if w.has_count && !w.is_gap {
                     line_count = Some(w.count);
@@ -176,7 +185,7 @@ pub fn da_lines_from_segments(segments: &[Value]) -> indexmap::IndexMap<i64, i64
             }
         }
         for s in &segs {
-            if s.has_count && !s.is_gap {
+            if !s.is_gap && s.has_count && s.is_region_entry {
                 line_count = Some(match line_count {
                     Some(cur) => cur.max(s.count),
                     None => s.count,
@@ -588,5 +597,41 @@ LH:4
 end_of_record
 ";
         assert_eq!(lcov, expected);
+    }
+
+    #[test]
+    fn da_lines_llvm_parity_for_uncovered_close_brace_gap_exit_and_indented_skipped() {
+        // 1) Uncovered branch closing `}` at col 2 restoring outer count 5 (non-entry):
+        //    line 10 starts covered (5) then enters uncovered branch (0), line 11 inherits 0,
+        //    line 12 closing `}` has non-entry restoration `[12, 2, 5, true, false, false]` -> MUST stay 0!
+        // 2) Gap-region exit line:
+        //    line 20 enters gap region `[20, 10, 0, true, false, true]`,
+        //    line 21 restores outer count `[21, 2, 5, true, false, false]` (non-entry) -> MUST stay unmapped!
+        // 3) Indented skipped region (`col > 1`):
+        //    line 30 is covered (5), line 31 begins skipped region at col 5 `[31, 5, 0, false, true, false]`
+        //    -> `wrapped` MUST be suppressed so line 31 is unmapped!
+        let segs: Vec<Value> = serde_json::from_value(serde_json::json!([
+            [10, 1, 5, true, true, false],
+            [10, 12, 0, true, true, false],
+            [12, 2, 5, true, false, false],
+            [13, 1, 0, false, false, false],
+            [20, 1, 5, true, true, false],
+            [20, 10, 0, true, false, true],
+            [21, 2, 5, true, false, false],
+            [22, 1, 0, false, false, false],
+            [30, 1, 5, true, true, false],
+            [31, 5, 0, false, true, false],
+            [32, 1, 0, false, false, false]
+        ]))
+        .unwrap();
+
+        let da = da_lines_from_segments(&segs);
+        assert_eq!(da.get(&10), Some(&5));
+        assert_eq!(da.get(&11), Some(&0));
+        assert_eq!(da.get(&12), Some(&0), "closing brace of uncovered branch must stay count=0");
+        assert_eq!(da.get(&20), Some(&5));
+        assert_eq!(da.get(&21), None, "gap-region non-entry exit line must stay unmapped");
+        assert_eq!(da.get(&30), Some(&5));
+        assert_eq!(da.get(&31), None, "indented skipped region (col > 1) must suppress wrapped count");
     }
 }
